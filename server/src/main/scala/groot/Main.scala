@@ -68,6 +68,7 @@ object Main extends IOApp.Simple:
           host(initCfg.server.host.trim)
           port(initCfg.server.port)
           maxBodyBytes(initCfg.server.maxBodyBytes)
+          if initCfg.server.accessLog then accessLog()
           cors {
             val origins = initCfg.server.cors.allowOrigins.split(",").map(_.trim).filter(_.nonEmpty).toVector
             allowOrigins(origins.headOption.getOrElse("*"), origins.drop(1)*)
@@ -107,6 +108,7 @@ object Main extends IOApp.Simple:
         ChromeRoutes.register(chrome)
         NotifyRoutes.register(notify, Some(notifyTriggers))
         command[PlainText]("health") {
+          logSkip()
           handle { IO.pure(PlainText("ok")) }
         }
       }
