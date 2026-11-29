@@ -6,6 +6,7 @@ import framework.runtime.LogConfig
 import framework.validation.Validator
 import groot.adb.AdbConfig
 import groot.chrome.ChromeConfig
+import groot.cloudflare.CloudflareConfig
 import groot.fs.FsConfig
 import groot.fxtwitter.FxTwitterConfig
 import groot.github.GitHubConfig
@@ -40,7 +41,8 @@ final case class ApplicationConfig(
     wine: WineSettings = WineSettings(),
     widget: WidgetConfig = WidgetConfig(),
     kv: KvConfig = KvConfig(),
-    adb: AdbConfig = AdbConfig()
+    adb: AdbConfig = AdbConfig(),
+    cloudflare: CloudflareConfig = CloudflareConfig()
 ) derives JsonModel, Validator
 
 object ApplicationConfig:
