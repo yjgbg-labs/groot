@@ -1,0 +1,190 @@
+package groot.cloudflare
+
+import framework.http.ErrorBody
+import framework.rpc.CommandsScope
+import framework.rpcDsl.*
+import io.circe.Json
+
+object CloudflareRoutes:
+  def register(service: CloudflareService)(using CommandsScope): Unit = commands("cloudflare") {
+    description("Manage Cloudflare accounts, zones, DNS records, Workers, D1 databases and raw REST/GraphQL APIs")
+    exposeOn(cli, codemode, graaljs)
+
+    val invalid = response.json[ErrorBody](400) { description("Invalid Cloudflare parameter or missing account/zone context") }
+    val unauth = response.json[ErrorBody](401) { description("Not logged in to Cloudflare or API token invalid/expired") }
+    val forbidden = response.json[ErrorBody](403) { description("Cloudflare API token lacks required permission") }
+    val missing = response.json[ErrorBody](404) { description("Cloudflare zone, DNS record, Worker or D1 database not found") }
+    val conflict = response.json[ErrorBody](409) { description("Cloudflare resource conflict (e.g. duplicate DNS record)") }
+    val large = response.json[ErrorBody](413) { description("Worker bundle or Cloudflare response exceeds configured byte limit") }
+    val rateLimited = response.json[ErrorBody](429) { description("Cloudflare API rate limit exceeded") }
+    val upstream = response.json[ErrorBody](502) { description("Cloudflare API or GraphQL upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Cloudflare API request timed out") }
+
+    recover { case e: CloudflareFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_cloudflare"         => invalid(b)
+        case "cloudflare_unauthenticated" => unauth(b)
+        case "cloudflare_forbidden"       => forbidden(b)
+        case "cloudflare_not_found"       => missing(b)
+        case "cloudflare_conflict"        => conflict(b)
+        case "cloudflare_limit"           => large(b)
+        case "cloudflare_rate_limited"    => rateLimited(b)
+        case "cloudflare_timeout"         => timedOut(b)
+        case _                            => upstream(b)
+    }
+
+    command[WhoamiResult]("login") {
+      exposeOn(cli)
+      description("Verify a Cloudflare User or Account API Token, discover accounts/zones and persist to $GROOT_HOME/cloudflare/state.json")
+      val token = param[String]("token", "Cloudflare API Token") { minLength(10) }
+      val accountId = param[Option[String]]("accountId", "Optional default Cloudflare account ID override")
+      val defaultZone = param[Option[String]]("defaultZone", "Optional default zone domain name or zone ID")
+      handle { service.login(token.value, accountId.value, defaultZone.value) }
+    }
+
+    command[LogoutResult]("logout") {
+      exposeOn(cli)
+      description("Clear the persisted Cloudflare API Token and cached context from $GROOT_HOME/cloudflare/state.json")
+      handle { service.logout }
+    }
+
+    command[WhoamiResult]("whoami") {
+      description("Inspect the active Cloudflare API Token status, discovered accounts, default account ID and default zone")
+      handle { service.whoami }
+    }
+
+    command[ApiResponse]("api") {
+      description("Send an authenticated Cloudflare v4 REST API request; supports {account_id}/{zone_id} path placeholders and pagination")
+      val input = body[ApiRequest]("HTTP method, v4 path, query, headers, JSON/raw body, unwrapResult flag and optional accountId/zone overrides")
+      handle { service.api(input.value) }
+    }
+
+    command[Json]("graphql") {
+      description("Execute an authenticated Cloudflare Analytics GraphQL query and return its data object")
+      val input = body[GraphqlRequest]("GraphQL query string and variables map")
+      handle { service.graphql(input.value) }
+    }
+
+    commands("account") {
+      description("List accessible Cloudflare accounts and switch the default account")
+      command[Vector[AccountSummary]]("list") {
+        description("List Cloudflare accounts accessible by the active API Token")
+        handle { service.accountList }
+      }
+      command[DefaultAccountResult]("use") {
+        description("Verify and persist the default Cloudflare accountId in $GROOT_HOME/cloudflare/state.json")
+        val accountId = param[String]("accountId", "Cloudflare 32-hex account ID") { minLength(1) }
+        handle { service.accountUse(accountId.value) }
+      }
+    }
+
+    commands("zone") {
+      description("List Cloudflare zones, inspect zone metadata and purge edge cache")
+      command[Vector[ZoneSummary]]("list") {
+        description("List zones with status, plan and nameservers")
+        val status = param[Option[String]]("status", "Optional zone status filter (e.g. active, pending)")
+        val name = param[Option[String]]("name", "Optional exact domain name filter")
+        handle { service.zoneList(status.value, name.value) }
+      }
+      command[ZoneDetail]("get") {
+        description("Read zone details by domain name or zoneId (defaults to active default zone)")
+        val zone = param[Option[String]]("zone", "Domain name (e.g. example.com) or 32-hex zoneId")
+        handle { service.zoneGet(zone.value) }
+      }
+      command[CloudflareActionAck]("purgeCache") {
+        description("Purge Cloudflare edge cache (purgeEverything or selective files/hosts/prefixes/tags)")
+        val input = body[PurgeCacheRequest]("Target zone (optional) and purgeEverything or selective cache keys")
+        handle { service.zonePurgeCache(input.value) }
+      }
+    }
+
+    commands("dns") {
+      description("List, create, update, idempotently upsert and delete Cloudflare DNS records")
+      command[Vector[DnsRecord]]("list") {
+        description("List DNS records in a zone with optional type, name and content filters")
+        val zone = param[Option[String]]("zone", "Domain name or zoneId; inferred from name suffix or default zone when omitted")
+        val recordType = param[Option[String]]("recordType", "Optional DNS record type filter (e.g. A, AAAA, CNAME, TXT, MX)")
+        val name = param[Option[String]]("name", "Optional full hostname filter")
+        val content = param[Option[String]]("content", "Optional record content filter")
+        handle { service.dnsList(zone.value, recordType.value, name.value, content.value) }
+      }
+      command[DnsUpsertResult]("upsert") {
+        description("Idempotently create or update a single DNS record matching (name, recordType)")
+        val input = body[DnsMutationRequest]("Record name ('@', relative subdomain or FQDN), recordType, content, proxied, ttl, priority and comment")
+        handle { service.dnsUpsert(input.value) }
+      }
+      command[DnsRecord]("create") {
+        description("Create a new DNS record (allows multiple records sharing the same name and type)")
+        val input = body[DnsMutationRequest]("Record name ('@', relative subdomain or FQDN), recordType, content, proxied, ttl, priority and comment")
+        handle { service.dnsCreate(input.value) }
+      }
+      command[DnsRecord]("update") {
+        description("Update an existing DNS record by recordId")
+        val input = body[DnsUpdateRequest]("Target recordId and updated DNS record fields")
+        handle { service.dnsUpdate(input.value) }
+      }
+      command[CloudflareActionAck]("delete") {
+        description("Delete a DNS record by recordId or unique (name, recordType)")
+        val recordId = param[Option[String]]("recordId", "DNS record ID")
+        val name = param[Option[String]]("name", "Record name when recordId is omitted")
+        val recordType = param[Option[String]]("recordType", "Record type when recordId is omitted")
+        val zone = param[Option[String]]("zone", "Optional domain name or zoneId")
+        handle { service.dnsDelete(recordId.value, name.value, recordType.value, zone.value) }
+      }
+    }
+
+    commands("worker") {
+      description("List, inspect, deploy ES module Workers, manage secrets and delete Workers with route cleanup")
+      command[Vector[WorkerSummary]]("list") {
+        description("List Workers in the account with attached custom domains and routes")
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.workerList(accountId.value) }
+      }
+      command[WorkerDetail]("get") {
+        description("Read Worker compatibility settings, bindings, observability, custom domains and routes")
+        val name = param[String]("name", "Worker script name") { minLength(1) }
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.workerGet(name.value, accountId.value) }
+      }
+      command[WorkerDeployResult]("deploy") {
+        description("Deploy an ES Module Worker from inline code or local scriptPath with bindings and optional customDomains")
+        val input = body[WorkerDeployRequest]("Worker name, inline code or scriptPath, compatibility settings, bindings, observability and customDomains")
+        handle { service.workerDeploy(input.value) }
+      }
+      command[CloudflareActionAck]("delete") {
+        description("Delete a Worker script and optionally clean up attached custom domains, routes and 100:: placeholder DNS records")
+        val name = param[String]("name", "Worker script name") { minLength(1) }
+        val cleanRoutesAndDomains = param[Boolean]("cleanRoutesAndDomains", "Remove attached custom domains, routes and 100:: placeholder records first") { default(true) }
+        val force = param[Boolean]("force", "Force deletion even when referenced by service bindings") { default(false) }
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.workerDelete(name.value, cleanRoutesAndDomains.value, force.value, accountId.value) }
+      }
+      command[CloudflareActionAck]("secretPut") {
+        description("Create or update an encrypted secret_text binding on a Worker")
+        val input = body[WorkerSecretPutRequest]("Target workerName, secretName and plaintext secretValue")
+        handle { service.workerSecretPut(input.value) }
+      }
+      command[CloudflareActionAck]("secretDelete") {
+        description("Delete a secret binding from a Worker")
+        val workerName = param[String]("workerName", "Worker script name") { minLength(1) }
+        val secretName = param[String]("secretName", "Secret variable name") { minLength(1) }
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.workerSecretDelete(workerName.value, secretName.value, accountId.value) }
+      }
+    }
+
+    commands("d1") {
+      description("List D1 SQLite databases and execute parameterized SQL queries")
+      command[Vector[D1DatabaseSummary]]("list") {
+        description("List D1 databases in the account with UUID and file size")
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.d1List(accountId.value) }
+      }
+      command[Vector[D1StatementResult]]("query") {
+        description("Execute a parameterized SQL query against a D1 database (by name or UUID)")
+        val input = body[D1QueryRequest]("Target D1 database name or UUID, SQL query string and optional positional params")
+        handle { service.d1Query(input.value) }
+      }
+    }
+  }
