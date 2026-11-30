@@ -5,6 +5,7 @@ import framework.model.JsonModel
 import framework.runtime.LogConfig
 import framework.validation.Validator
 import groot.adb.AdbConfig
+import groot.autobot.AutobotConfig
 import groot.chrome.ChromeConfig
 import groot.cloudflare.CloudflareConfig
 import groot.fs.FsConfig
@@ -42,7 +43,8 @@ final case class ApplicationConfig(
     widget: WidgetConfig = WidgetConfig(),
     kv: KvConfig = KvConfig(),
     adb: AdbConfig = AdbConfig(),
-    cloudflare: CloudflareConfig = CloudflareConfig()
+    cloudflare: CloudflareConfig = CloudflareConfig(),
+    autobot: AutobotConfig = AutobotConfig()
 ) derives JsonModel, Validator
 
 object ApplicationConfig:
