@@ -20,7 +20,6 @@ import groot.shell.ShellConfig
 import groot.sqlite.SqliteConfig
 import groot.telegram.TelegramConfig
 import groot.widget.WidgetConfig
-import groot.wine.WineSettings
 import java.nio.file.{Files, Path}
 
 final case class ConfigFailure(code: String, message: String) extends RuntimeException(message)
@@ -39,7 +38,6 @@ final case class ApplicationConfig(
     fxTwitter: FxTwitterConfig = FxTwitterConfig(),
     telegram: TelegramConfig = TelegramConfig(),
     chrome: ChromeConfig = ChromeConfig(),
-    wine: WineSettings = WineSettings(),
     widget: WidgetConfig = WidgetConfig(),
     kv: KvConfig = KvConfig(),
     adb: AdbConfig = AdbConfig(),

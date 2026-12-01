@@ -7,9 +7,9 @@ test("the installed bundle loads outside the repository and executes dynamically
   const directory = await mkdtemp("/tmp/opencode/plugin-bundle-");
   const api = fixture();
   try {
-    const root = new URL("../../", import.meta.url).pathname;
+    const root = new URL("../../../", import.meta.url).pathname;
     const config = Bun.TOML.parse(await Bun.file(`${root}/mise.toml`).text()) as { tasks: Record<string, { run: string }> };
-    const child = Bun.spawn(["sh", "-e", "-c", config.tasks["pluging-deploy"]!.run], {
+    const child = Bun.spawn(["sh", "-e", "-c", config.tasks["opencode-deploy"]!.run], {
       cwd: root, stdout: "pipe", stderr: "pipe",
       env: { ...process.env, INSTALL_ONLY: "1", CHECK_ONLY: "0", OPENCODE_PLUGIN_DIR: directory },
     });

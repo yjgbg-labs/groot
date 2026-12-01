@@ -118,7 +118,7 @@ val app = httpApp {
 Omitting `cors` disables CORS. An empty `cors {}` enables all origins, the methods
 listed above and all request headers, with no exposed response headers, no
 credentials and a one-hour preflight cache. Groot's `Main` uses the configuration
-shown above, so frontend pages can call Chrome, Wine and the other public APIs.
+shown above, so frontend pages can call Chrome and the other public APIs.
 
 - `allowOrigins` accepts `"*"` or exact origins such as
   `allowOrigins("http://localhost:5173", "https://htpc.example")`. Origins include
