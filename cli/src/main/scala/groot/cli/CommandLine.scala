@@ -109,9 +109,10 @@ object CommandLine:
     }
     if node.children.nonEmpty then
       lines ++= Vector("", "Commands:")
+      val width = node.children.keys.map(_.length).max
       node.children.foreach { (name, child) =>
         val description = if child.description.nonEmpty then child.description else child.operation.fold("")(_.description)
-        lines += s"  $name  ${description.takeWhile(_ != '\n')}".stripTrailing()
+        lines += s"  ${name.padTo(width, ' ')}  ${description.takeWhile(_ != '\n')}".stripTrailing()
       }
     lines ++= Vector("", "  --help, -h  Show help")
     lines.mkString("\n")

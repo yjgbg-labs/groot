@@ -41,7 +41,7 @@ const document = {
       },
       delete: { operationId: "inventory.parts.remove", responses: { "204": { description: "Removed" } } },
     },
-    "/message": { get: { operationId: "greeting", responses } },
+    "/message": { get: { operationId: "greeting", summary: "Say hello", responses } },
     "/note": { post: {
       operationId: "inventory.notes.save", responses,
       requestBody: { required: true, content: { "text/plain": { schema: { type: "string", minLength: 1 } } } },
@@ -111,8 +111,14 @@ try {
       assert.equal(requests.length, before, "Invalid input must not invoke the operation");
     }
     const initialRequests = requests.length;
-    assert.match(await ok(["--help"]), /inventory  Inventory commands/);
-    assert.match(await ok([]), /greeting/);
+    const rootHelp = await ok(["--help"]);
+    assert.match(rootHelp, /^  greeting   Say hello$/m);
+    assert.match(rootHelp, /^  inventory  Inventory commands$/m);
+    assert.match(rootHelp, /^  numbers$/m);
+    assert.equal(await ok([]), rootHelp);
+    const inventoryHelp = await ok(["inventory"]);
+    assert.match(inventoryHelp, /^  missing$/m);
+    assert.match(inventoryHelp, /^  parts    Manage parts$/m);
     assert.match(await ok(["inventory", "parts"]), /Manage parts/);
     const help = await ok(["inventory", "parts", "revise", "--help"]);
     assert.ok(help.startsWith(`Usage: ${basename(binary)} inventory parts revise`));
