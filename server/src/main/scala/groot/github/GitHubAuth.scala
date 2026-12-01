@@ -20,7 +20,7 @@ final class GitHubAuth private (
 ):
   def requireToken: IO[String] = state.get.flatMap {
     case Some(s) if s.token.nonEmpty => IO.pure(s.token)
-    case _ => IO.raiseError(GitHubFailure("github_unauthenticated", "Not logged in to GitHub; run 'groot-cli github login'"))
+    case _ => IO.raiseError(GitHubFailure("github_unauthenticated", "Not logged in to GitHub; run 'groot github login'"))
   }
 
   def logout: IO[LogoutResult] = mutex.lock.surround {

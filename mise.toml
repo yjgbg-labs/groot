@@ -347,17 +347,17 @@ if [ "${INSTALL_ONLY:-0}" != 1 ]; then
   export COURSIER_REPOSITORIES=https://repo.maven.apache.org/maven2
   mkdir -p cli/dist
   mise exec "java@$JDK_VERSION" -- scala-cli --power package cli/project.scala cli/src/main/scala \
-    --native --native-version 0.5.12 --jvm system --server=false --main-class groot.cli.NativeCli -o cli/dist/groot-cli --force
+    --native --native-version 0.5.12 --jvm system --server=false --main-class groot.cli.NativeCli -o cli/dist/groot --force
   bun cli/test/native-cli.ts
   bun test cli/test
 fi
-test -s cli/dist/groot-cli
+test -s cli/dist/groot
 [ "${CHECK_ONLY:-0}" != 1 ] || exit 0
 mkdir -p "$CLI_BIN_DIR"
-destination="$CLI_BIN_DIR/groot-cli"
-chmod 755 cli/dist/groot-cli
-mv -Tf cli/dist/groot-cli "$destination"
-printf 'Installed groot-cli %s\n' "$destination"
+destination="$CLI_BIN_DIR/groot"
+chmod 755 cli/dist/groot
+mv -Tf cli/dist/groot "$destination"
+printf 'Installed groot %s\n' "$destination"
 '''
 
 [tasks.pluging-deploy]

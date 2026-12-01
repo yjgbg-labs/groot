@@ -166,7 +166,7 @@ final class FxTwitterService(
 
 object FxTwitterService:
   val defaultBaseUri: Uri = Uri.unsafeFromString("https://api.fxtwitter.com")
-  val userAgent = "groot-http/1.0 (+https://github.com/yjgbg-labs/toolhub)"
+  val userAgent = "groot-http/1.0 (+https://github.com/yjgbg-labs/groot)"
   val maxResponseBytes: Int = 4 * 1024 * 1024
 
   private val idDirectRe = "^(\\d{2,20})$".r

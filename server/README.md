@@ -327,7 +327,7 @@ command[Shell]("local-info") {
 ```
 
 The server returns the script unchanged with `Content-Type: application/x-sh`;
-OpenAPI describes it as a string. Running `groot-cli local-info` executes the
+OpenAPI describes it as a string. Running `groot local-info` executes the
 complete successful response locally with `/bin/sh -c`, inheriting the CLI's
 working directory, environment and standard input/output/error. Output appears
 as the script runs, and the CLI exits with the script's exit status.
@@ -552,7 +552,7 @@ in a `routes` block containing the relevant endpoints. Nested grouping belongs
 to RPC `commands`.
 
 Scheduled job names now use `?name=...` instead of a path segment. Consequently,
-CLI calls use `groot-cli schedule log --name example`, and Code Mode/client inputs
+CLI calls use `groot schedule log --name example`, and Code Mode/client inputs
 use `{ name: "example" }`. The health endpoint is now `GET /health`.
 
 Run server checks from the repository root with `mise run server-test` and

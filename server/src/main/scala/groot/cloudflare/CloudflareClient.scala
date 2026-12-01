@@ -289,7 +289,7 @@ object CloudflareClient:
     if stripped.isEmpty then
       throw CloudflareFailure(
         "cloudflare_unauthenticated",
-        "Not logged in to Cloudflare; run 'groot-cli cloudflare login --token ...'"
+        "Not logged in to Cloudflare; run 'groot cloudflare login --token ...'"
       )
     if !tokenAllowedChars.matches(stripped) then
       throw CloudflareFailure("invalid_cloudflare", "Malformed Cloudflare API token")

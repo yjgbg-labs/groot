@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const binary = resolve("cli/dist/groot-cli");
+const binary = resolve("cli/dist/groot");
 const headers = { "Content-Type": "Application/X-Sh; charset=utf-8" };
 const scriptResponse = (script: string) => new Response(script, { headers });
 

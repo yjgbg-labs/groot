@@ -6,14 +6,14 @@ Linux 服务端直接启动本机 Chromium，通过一个实例级 CDP WebSocket
 ## 实例与标签页
 
 ```sh
-groot-cli chrome instance start --instanceName demo --headless true
-groot-cli chrome instance list
-groot-cli chrome tab new --instanceName demo --tabName main
-groot-cli chrome tab list --instanceName demo
-groot-cli chrome tab activate --instanceName demo --tabName main
-groot-cli chrome tab delete --instanceName demo --tabName main
-groot-cli chrome instance stop --instanceName demo
-groot-cli chrome instance purge --instanceName demo
+groot chrome instance start --instanceName demo --headless true
+groot chrome instance list
+groot chrome tab new --instanceName demo --tabName main
+groot chrome tab list --instanceName demo
+groot chrome tab activate --instanceName demo --tabName main
+groot chrome tab delete --instanceName demo --tabName main
+groot chrome instance stop --instanceName demo
+groot chrome instance purge --instanceName demo
 ```
 
 - `start(instanceName, kiosk=false, headless=false)`：默认普通窗口，`kiosk=true` 全屏，`headless=true` 无窗口；两者不能同时为 true。
@@ -71,7 +71,7 @@ console.log(shot.path);
 返回值必须可 JSON 序列化；这里没有 GraalJS 的 `tools.*`。
 
 ```sh
-groot-cli chrome page evaluate --instanceName demo --tabName main --body 'document.title'
+groot chrome page evaluate --instanceName demo --tabName main --body 'document.title'
 ```
 
 ```js
@@ -83,7 +83,7 @@ const title = await tools.chrome.page.evaluate({instanceName: "demo", tabName: "
 ## Cookies
 
 ```sh
-groot-cli chrome cookies --instanceName demo --domain example.com
+groot chrome cookies --instanceName demo --domain example.com
 ```
 
 通过 CDP 获取包含 HttpOnly 的 Cookie。domain 为纯主机名，大小写不敏感，匹配该域及其子域，

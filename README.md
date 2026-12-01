@@ -1,4 +1,4 @@
-# Groot CLI
+# Groot
 
 项目包含四个组件，通过 HTTP/OpenAPI 与 SSE 协作：
 
@@ -34,7 +34,7 @@ CLI 的动态协议实现直接编入 Native 可执行文件；插件打成独�
 | `mise run server-test` | Scala 服务端测试和服务部署检查 |
 | `mise run chrome-test` | 真实 headless Chromium 生命周期和页面自动化集成测试 |
 | `mise run server-deploy` | 服务端测试、JAR 构建、user service 安装及健康检查 |
-| `mise run cli-deploy` | Native 编译、CLI/安装检查及安装 `groot-cli` |
+| `mise run cli-deploy` | Native 编译、CLI/安装检查及安装 `groot` |
 | `mise run agy-test` | Antigravity 插件 Scala 单元测试 |
 | `mise run agy-deploy` | Native 编译、端到端测试及安装 Antigravity `groot` 插件与内置 skills |
 | `mise run pluging-deploy` | 插件依赖安装、类型检查、bundle 构建、测试及安装 OpenCode 插件 |
@@ -59,7 +59,7 @@ JDK 25 下仍可能出现 `scala.runtime.LazyVals` 的 `Unsafe` 弃用警告：M
 
 server/cli/plugin 在本机完成构建与安装，交付方式为构建、测试后直接安装到目标目录：
 
-- CLI：将 `cli/dist/groot-cli` 移动到 `~/.local/bin/groot-cli`。
+- CLI：将 `cli/dist/groot` 移动到 `~/.local/bin/groot`。
 - 服务端：将 `server/dist/groot.jar` 安装到 `$SERVER_INSTALL_ROOT/server/groot.jar`，然后重启 user service 并检查健康状态。
 - 插件：将 `plugin/dist/index.js` 直接安装为 `$OPENCODE_PLUGIN_DIR/groot.ts`。
 - Widget：Mac 通过 SSH 在 `WIDGET_MAC_HOST` 构建并安装至 `~/Applications/GrootWidget.app`；Windows 通过 `shell.execute` 的 `windows` 环境构建并安装至 `%LOCALAPPDATA%\GrootWidget\app`，详见 [widget/README.md](widget/README.md)。
@@ -70,19 +70,19 @@ server/cli/plugin 在本机完成构建与安装，交付方式为构建、测�
 默认安装位置可通过同名环境变量覆盖：
 
 - `SERVER_INSTALL_ROOT`：`~/.local/share/groot-http`；`SERVER_SERVICE`：`groot-http.service`
-- `CLI_BIN_DIR`：`~/.local/bin`，命令入口为其中的 `groot-cli` 普通可执行文件。
+- `CLI_BIN_DIR`：`~/.local/bin`，命令入口为其中的 `groot` 普通可执行文件。
 - `AGY_PLUGIN_DIR`：`~/.gemini/config/plugins/groot`，Antigravity 插件包（含 Scala Native `bin/groot-agy`、`mcp_config.json`、`hooks.json`、`rules/AGENTS.md` 与 `skills/`）。
 - `OPENCODE_PLUGIN_DIR`：`~/.config/opencode/plugins`，插件入口为其中的 `groot.ts` 独立 bundle。
 - `GROOT_HOME`：`~/.config/groot`，保存调度、任务、状态、SQLite 和 Widget 数据。
 
-CLI 安装会移走 `cli/dist/groot-cli`，再次安装前需重新构建；服务端和插件保留 `dist` 产物。
+CLI 安装会移走 `cli/dist/groot`，再次安装前需重新构建；服务端和插件保留 `dist` 产物。
 
 已有安装升级时，先停止并禁用原 user service，将数据迁移到上述目录（或用对应环境变量指定已有目录），
 同步更新调度脚本的绝对路径，再部署 `groot-http.service`。OpenCode 插件 ID 为 `groot`，升级时替换原插件入口及显式配置。
 客户端环境变量统一为 `GROOT_BASE_URL`、`GROOT_PORT`；插件还支持 `GROOT_OPENAPI_URL` 和 `GROOT_TOKEN`。
 Wine helper 的程序集名为 `Groot.Wine.Helper`，使用 `wine-deploy` 协调更新 helper 与服务端。
 
-开发环境使用 Bun、groot-cli、mise、JDK 25、Scala CLI 和 curl；
+开发环境使用 Bun、groot、mise、JDK 25、Scala CLI 和 curl；
 通过 `mise exec java@temurin-25 -- …` 选择 JDK 并执行命令。
 `config.env` 的 `JDK_VERSION` 默认 `temurin-25`，可覆盖为包含发行商的具体版本。
 systemd 使用 mise 的绝对路径启动 Java；部署时先准备并验证 JDK，服务启动时关闭自动安装。
@@ -96,9 +96,9 @@ Linux Chrome 实例、标签页与页面自动化见 [docs/chrome.md](docs/chrom
 Windows EXE 一次性执行、原生/.NET/COM 库函数调用见 [docs/wine.md](docs/wine.md)。
 
 ```sh
-groot-cli --help
-groot-cli health
-groot-cli schedule new --name hello --body '{"script":"/home/user/.config/groot/scripts/hello.js","every":"1h"}'
+groot --help
+groot health
+groot schedule new --name hello --body '{"script":"/home/user/.config/groot/scripts/hello.js","every":"1h"}'
 mise run -j 2 server-test
 ```
 
@@ -121,7 +121,7 @@ JSON 数据保持原文，多行 `data:` 合并为多行文本；心跳注释和
 `retry` 字段不打印。流结束时退出，按 `Ctrl+C` 可中断；连接断开后不自动重连。
 命令请求不设置总传输时限，以支持长时间、间歇性事件流；OpenAPI 发现仍限时 30 秒。
 
-服务端可返回 `Shell("...")`（`application/x-sh`）。`groot-cli` 完整接收成功响应后，
+服务端可返回 `Shell("...")`（`application/x-sh`）。`groot` 完整接收成功响应后，
 在本机用 `/bin/sh -c` 执行脚本，继承当前目录、环境及标准输入/输出/错误，
 并使用脚本的退出码退出。示例见 [服务端 Shell 返回类型](server/README.md#client-side-shell-scripts)。
 
@@ -178,7 +178,7 @@ Groot Server 在服务端通过可组合的 Scala `PartialFunction`（`NotifyDel
 Code Mode 与 GraalJS 统一使用隐式绑定当前会话的 `notify.when`、`notify.at`、`notify.list`、`notify.cancel`；`notify.send` 仅对 CLI 暴露用于手动调试：
 
 ```sh
-groot-cli notify send --targetSessionId ses_xxx --message "构建已完成"
+groot notify send --targetSessionId ses_xxx --message "构建已完成"
 ```
 
 - `message` 必须非空，UTF-8 上限为 64 KiB；未匹配任何投递偏函数的会话 ID 返回 `400 invalid_notify`。
@@ -267,10 +267,10 @@ groot-cli notify send --targetSessionId ses_xxx --message "构建已完成"
 旧四个顶层命令已移除。升级时同步更新定时任务脚本的调用名、`env` 和 `script` 字段。
 
 ```sh
-groot-cli shell env list
-groot-cli shell env add --body '{"name":"build","shell":"bash","target":"builder@host","idle":"5m"}'
-groot-cli shell execute --body '{"env":"build","script":"uname -a","timeout":"10s"}'
-groot-cli shell env delete --name build
+groot shell env list
+groot shell env add --body '{"name":"build","shell":"bash","target":"builder@host","idle":"5m"}'
+groot shell execute --body '{"env":"build","script":"uname -a","timeout":"10s"}'
+groot shell env delete --name build
 ```
 
 ```js
@@ -315,7 +315,7 @@ if (result.exitCode !== 0) throw Error(result.stderr || `bash exit ${result.exit
 使用现有 SSH 密钥和 known_hosts，非交互认证并严格校验主机密钥。
 
 ```sh
-groot-cli shell execute --body '{"env":"windows","script":"Get-Date; Get-Process | Select-Object -First 3","timeout":"30s"}'
+groot shell execute --body '{"env":"windows","script":"Get-Date; Get-Process | Select-Object -First 3","timeout":"30s"}'
 ```
 
 ```js
@@ -341,7 +341,7 @@ if (result.exitCode !== 0) throw Error(result.stderr || `PowerShell exit ${resul
 `mac` 环境使用 `/bin/zsh`（已实测 5.9），默认经 Headscale SSH 连接 `weichenglong@100.64.0.5:22`。
 
 ```sh
-groot-cli shell execute --body '{"env":"mac","script":"print -r -- $ZSH_VERSION; sw_vers","timeout":"30s"}'
+groot shell execute --body '{"env":"mac","script":"print -r -- $ZSH_VERSION; sw_vers","timeout":"30s"}'
 ```
 
 ```js
@@ -365,7 +365,7 @@ if (result.exitCode !== 0) throw Error(result.stderr || `Zsh exit ${result.exitC
 R6S 运行 Armbian/Debian 13，默认 shell 为 Bash 5.2。`r6s` 环境通过 Headscale SSH 连接 `router@100.64.0.7:22`。
 
 ```sh
-groot-cli shell execute --body '{"env":"r6s","script":"printf \"%s\\n\" \"$BASH_VERSION\"; uname -a","timeout":"30s"}'
+groot shell execute --body '{"env":"r6s","script":"printf \"%s\\n\" \"$BASH_VERSION\"; uname -a","timeout":"30s"}'
 ```
 
 ```js
@@ -426,13 +426,13 @@ GraalJS 直接按服务端声明构建工具树。仅暴露给 GraalJS 的命令
 ### GraalJS 脚本任务
 
 ```sh
-groot-cli graaljs submit --body 'console.log("hello")' --cpu 2s --timeout 30s
-groot-cli graaljs list
-groot-cli graaljs status --id gjs_xxx
-groot-cli graaljs logs --id gjs_xxx
-groot-cli graaljs logsFollow --id gjs_xxx
-groot-cli graaljs cancel --id gjs_xxx
-groot-cli graaljs notifyOnFinish --id gjs_xxx
+groot graaljs submit --body 'console.log("hello")' --cpu 2s --timeout 30s
+groot graaljs list
+groot graaljs status --id gjs_xxx
+groot graaljs logs --id gjs_xxx
+groot graaljs logsFollow --id gjs_xxx
+groot graaljs cancel --id gjs_xxx
+groot graaljs notifyOnFinish --id gjs_xxx
 ```
 
 `submit` 必须指定 `cpu` 和 `timeout`，支持正整数加 `ms/s/m/h/d`（另支持可选的隐式上下文参数 `sessionId`、`cwd`：传入后，当前任务内 SDK 调用同名参数的命令时将自动注入并从 JS 入参中隐去）。`cpu` 是 GraalVM
@@ -489,7 +489,7 @@ UTF-8 字符跨写入块也能正确处理；断开日志连接只停止订阅�
 参数定义沿用 `/openapi.json`；GraalJS 内不提供 `search()`。
 
 ```sh
-groot-cli graaljs submit --cpu 2s --timeout 30s --body '
+groot graaljs submit --cpu 2s --timeout 30s --body '
   const [health, jobs] = await Promise.all([
     tools.health(),
     tools.schedule.list()
@@ -621,12 +621,12 @@ await tools.fs.write({
 `sqlite` 整组声明 `exposeOn(cli, codemode, graaljs)`，三端共享服务端的数据库与环境注册表。
 
 ```sh
-groot-cli sqlite env list
-groot-cli sqlite env add --name scratch
-groot-cli sqlite env import --name existing --path /absolute/server/path/data.sqlite3
-groot-cli sqlite execute --env scratch --sql "CREATE TABLE notes(id INTEGER PRIMARY KEY, text TEXT)"
-groot-cli sqlite execute --env scratch --sql "INSERT INTO notes(text) VALUES ('hello'); SELECT * FROM notes"
-groot-cli sqlite env delete --name scratch
+groot sqlite env list
+groot sqlite env add --name scratch
+groot sqlite env import --name existing --path /absolute/server/path/data.sqlite3
+groot sqlite execute --env scratch --sql "CREATE TABLE notes(id INTEGER PRIMARY KEY, text TEXT)"
+groot sqlite execute --env scratch --sql "INSERT INTO notes(text) VALUES ('hello'); SELECT * FROM notes"
+groot sqlite env delete --name scratch
 ```
 
 - `add` 创建空数据库，返回 `{name, path, managed: true}`；同名注册返回 409，不覆盖已有环境。

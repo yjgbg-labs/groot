@@ -5,7 +5,7 @@ import { basename, resolve } from "node:path";
 
 // Deliberately unrelated to Groot's business API. The very same binary is also
 // tested after changing the live contract without rebuilding.
-const binary = resolve(process.argv[2] ?? "cli/dist/groot-cli");
+const binary = resolve(process.argv[2] ?? "cli/dist/groot");
 const directory = await mkdtemp("/tmp/opencode/native-cli-");
 const string = { type: "string" };
 const responses = { "200": { description: "Result", content: { "application/json": { schema: {} } } } };
