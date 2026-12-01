@@ -15,7 +15,6 @@ import groot.shell.{ShellRoutes, ShellService}
 import groot.widget.{WidgetRoutes, WidgetService}
 import groot.kv.{KvRoutes, KvService}
 import groot.chrome.{ChromeRoutes, ChromeService}
-import groot.wine.{WineRoutes, WineService}
 import groot.notify.{NotifyRoutes, NotifyService, NotifyTriggerManager}
 import groot.mihomo.{MihomoRoutes, MihomoService}
 import groot.github.{GitHubRoutes, GitHubService}
@@ -54,13 +53,12 @@ object Main extends IOApp.Simple:
     cloudflare <- CloudflareService.resource(home, config = readCfg.map(_.cloudflare))
     autobot <- AutobotService.resource(config = readCfg.map(_.autobot))
     chrome <- ChromeService.resource(config = readCfg.map(_.chrome))
-    wine <- WineService.resource(readCfg.map(_.wine))
     notify <- NotifyService.resource(config = readCfg.map(_.notifications))
     graaljs <- GraalManager.resource(home.resolve("graaljs"), commands = commands.get, config = cfgSignal.map(_.graaljs))
     notifyTriggers <- NotifyTriggerManager.resource(notify, graaljs, home = home, startLoop = false, config = readCfg.map(_.notifications))
     scheduler <- Scheduler.resource(graaljs, home = home, startLoop = false)
-  yield (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, autobot, chrome, wine, notify, notifyTriggers, graaljs, commands)).use {
-    (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, autobot, chrome, wine, notify, notifyTriggers, graaljs, commands) =>
+  yield (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, autobot, chrome, notify, notifyTriggers, graaljs, commands)).use {
+    (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, autobot, chrome, notify, notifyTriggers, graaljs, commands) =>
       val app = httpApp {
         server {
           host(initCfg.server.host.trim)
@@ -101,7 +99,6 @@ object Main extends IOApp.Simple:
         WidgetRoutes.register(widget)
         KvRoutes.register(kv)
         ChromeRoutes.register(chrome)
-        WineRoutes.register(wine)
         NotifyRoutes.register(notify, Some(notifyTriggers))
         command[PlainText]("health") {
           handle { IO.pure(PlainText("ok")) }

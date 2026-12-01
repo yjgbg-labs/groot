@@ -1,137 +1,6 @@
 [settings]
 jobs = 5
 
-[tasks.wine-install]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun - <<'WINE_INSTALL'
-import {mkdir, readdir, rename, symlink, copyFile} from "node:fs/promises";
-import {join} from "node:path";
-import {createHash} from "node:crypto";
-
-const root = process.env.WINE_RUNTIME_ROOT!;
-if (!root?.startsWith("/")) throw Error("WINE_RUNTIME_ROOT must be absolute");
-const cache = join(root, "packages");
-await mkdir(cache, {recursive: true});
-async function run(args: string[], cwd = root) {
-  const child = Bun.spawn(args, {cwd, stdout: "inherit", stderr: "inherit"});
-  if (await child.exited !== 0) throw Error(`Failed: ${args.join(" ")}`);
-}
-// Download and unpack against host apt metadata without system package changes.
-if (!await Bun.file(join(root, "apt-ready")).exists()) {
-  const wanted = ["wine64", "wine", "xvfb"];
-  const simulation = Bun.spawnSync(["apt-get", "-s", "install", "--no-install-recommends", ...wanted], {env: {...process.env, LC_ALL: "C"}});
-  if (simulation.exitCode) throw Error(simulation.stderr.toString());
-  const packages = [...new Set([...wanted, "libwine", "wine-common", "libz-mingw-w64", "xserver-common",
-    ...[...simulation.stdout.toString().matchAll(/^Inst (\S+)/gm)].map(m => m[1])])];
-  await run(["apt-get", "download", ...packages], cache);
-  for (const file of await readdir(cache)) if (file.endsWith(".deb")) await run(["dpkg-deb", "-x", join(cache, file), root]);
-  await Bun.write(join(root, "apt-ready"), packages.join("\n"));
-}
-// Debian's configured datadir already ends in wine; the relocated lookup appends wine again.
-await symlink(".", join(root, "usr/share/wine/wine")).catch(error => { if (error.code !== "EEXIST") throw error; });
-for (const [arch, toolchain] of [["x86_64", "x86_64"], ["i386", "i686"]]) {
-  await copyFile(join(root, `usr/${toolchain}-w64-mingw32/lib/zlib1.dll`), join(root, `usr/lib/x86_64-linux-gnu/wine/${arch}-windows/zlib1.dll`));
-}
-const manifest = await (await fetch("https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json")).json() as any;
-async function install(directory: string, entry: {url: string, hash: string}) {
-  if (await Bun.file(join(root, directory, ".version")).text().catch(() => "") === entry.url) return;
-  const archive = join(cache, entry.url.split("/").at(-1)!);
-  if (!await Bun.file(archive).exists()) {
-    await run(["curl", "-fsSL", "--retry", "3", "-o", archive + ".tmp", entry.url]);
-    await rename(archive + ".tmp", archive);
-  }
-  const hash = createHash("sha512");
-  for await (const chunk of Bun.file(archive).stream()) hash.update(chunk);
-  if (hash.digest("hex") !== entry.hash.toLowerCase()) throw Error(`SHA-512 mismatch: ${archive}`);
-  const target = join(root, directory);
-  await mkdir(target, {recursive: true});
-  await run(archive.endsWith(".zip") ? ["unzip", "-qo", archive, "-d", target] : ["tar", "-xzf", archive, "-C", target]);
-  await Bun.write(join(target, ".version"), entry.url);
-}
-const sdk = manifest.releases.flatMap((r: any) => r.sdks ?? [r.sdk]).find((s: any) => s.version === process.env.WINE_DOTNET_SDK);
-const runtime = manifest.releases.find((r: any) => r.runtime?.version === process.env.WINE_DOTNET_RUNTIME)?.runtime;
-if (!sdk || !runtime) throw Error("Pinned .NET release not found in official manifest");
-await Promise.all([
-  install("sdk", sdk.files.find((f: any) => f.name === "dotnet-sdk-linux-x64.tar.gz")),
-  install("dotnet-x64", runtime.files.find((f: any) => f.name === "dotnet-runtime-win-x64.zip")),
-  install("dotnet-x86", runtime.files.find((f: any) => f.name === "dotnet-runtime-win-x86.zip")),
-]);
-// Pinned digest from Wine 10.0's dlls/appwiz.cpl/addons.c.
-const mono = join(root, "wine-mono-9.4.0-x86.msi");
-if (!await Bun.file(mono).exists()) {
-  await run(["curl", "-fsSL", "--retry", "3", "-o", mono + ".tmp", "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi"]);
-  await rename(mono + ".tmp", mono);
-}
-const monoHash = createHash("sha256");
-for await (const chunk of Bun.file(mono).stream()) monoHash.update(chunk);
-if (monoHash.digest("hex") !== "cf6173ae94b79e9de13d9a74cdb2560a886fc3d271f9489acb1cfdbd961cacb2") throw Error("Wine Mono MSI checksum mismatch");
-console.log(`Wine and .NET installed in ${root}`);
-WINE_INSTALL
-'''
-
-[tasks.wine-build]
-depends = ["wine-install"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-rm -rf wine/dist/helper
-"$WINE_RUNTIME_ROOT/sdk/dotnet" build wine/Helper.csproj -f net10.0 -c Release -o wine/dist/helper
-for arch in x64 x86; do
-  "$WINE_RUNTIME_ROOT/sdk/dotnet" build wine/Helper.csproj -f net48 -c Release -p:Platform=$arch -p:PlatformTarget=$arch -o wine/dist/helper/framework-$arch
-done
-'''
-
-[tasks.wine-helper-deploy]
-depends = ["wine-build"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun - <<'WINE_DEPLOY'
-import {mkdir, readdir, lstat, cp, mkdtemp, rename, symlink, rm} from "node:fs/promises";
-import {join, dirname, resolve} from "node:path";
-import {createHash} from "node:crypto";
-
-const destination = process.env.WINE_HELPER_ROOT!;
-if (!destination?.startsWith("/")) throw Error("WINE_HELPER_ROOT must be absolute");
-const current = await lstat(destination).catch(error => { if (error.code !== "ENOENT") throw error; return null; });
-if (current && !current.isSymbolicLink()) throw Error("Helper destination must be absent or a managed release symlink");
-const source = resolve("wine/dist/helper");
-async function files(directory: string): Promise<string[]> {
-  const entries = await readdir(join(source,directory),{withFileTypes:true});
-  return (await Promise.all(entries.map(e => e.isDirectory() ? files(join(directory,e.name)) : Promise.resolve([join(directory,e.name)])))).flat();
-}
-const hash = createHash("sha256");
-for (const path of (await files("")).sort()) { hash.update(path + "\0"); hash.update(new Uint8Array(await Bun.file(join(source,path)).arrayBuffer())); }
-const releases = join(dirname(destination), "helper-releases");
-await mkdir(releases, {recursive:true});
-const release = join(releases,hash.digest("hex"));
-if (!await Bun.file(join(release,".complete")).exists()) {
-  const stage = await mkdtemp(join(releases,".stage-"));
-  try { await cp(source,stage,{recursive:true}); await Bun.write(join(stage,".complete"),"groot-wine\n"); await rename(stage,release); }
-  finally { await rm(stage,{recursive:true,force:true}); }
-}
-const link = destination + ".next-" + process.pid;
-await symlink(release,link);
-try { await rename(link,destination); } finally { await rm(link,{force:true}); }
-console.log(`Installed Wine helpers: ${release}`);
-WINE_DEPLOY
-'''
-
-[tasks.wine-deploy]
-depends = ["wine-build"]
-run = '''
-set -eu
-WINE_DEPLOY_HELPER=1 mise run server-deploy
-'''
-
 [tasks.chrome-test]
 run = '''
 set -eu
@@ -263,9 +132,6 @@ Environment=$(quote "CHROME_HOME=$CHROME_HOME")
 Environment=$(quote "CHROME_BINARY=$CHROME_BINARY")
 Environment=$(quote "CHROME_DISPLAY=$CHROME_DISPLAY")
 Environment=$(quote "CHROME_WAYLAND_DISPLAY=$CHROME_WAYLAND_DISPLAY")
-Environment=$(quote "WINE_HOME=$WINE_HOME")
-Environment=$(quote "WINE_RUNTIME_ROOT=$WINE_RUNTIME_ROOT")
-Environment=$(quote "WINE_HELPER_ROOT=$WINE_HELPER_ROOT")
 ExecStart=$(exec_quote "$mise") exec $(exec_quote "java@$JDK_VERSION") -- java --enable-native-access=ALL-UNNAMED -XX:ActiveProcessorCount=4 -jar $(exec_quote "$target")
 UMask=0077
 Restart=on-failure
@@ -276,38 +142,6 @@ TimeoutStopSec=45
 WantedBy=default.target
 EOF
 systemd-analyze --user verify "$stage/$SERVER_SERVICE"
-if [ "${WINE_DEPLOY_HELPER:-0}" = 1 ]; then
-  systemctl --user stop "$SERVER_SERVICE"
-  bun - <<'WINE_DEPLOY'
-import {mkdir, readdir, lstat, cp, mkdtemp, rename, symlink, rm} from "node:fs/promises";
-import {join, dirname, resolve} from "node:path";
-import {createHash} from "node:crypto";
-
-const destination = process.env.WINE_HELPER_ROOT!;
-if (!destination?.startsWith("/")) throw Error("WINE_HELPER_ROOT must be absolute");
-const current = await lstat(destination).catch(error => { if (error.code !== "ENOENT") throw error; return null; });
-if (current && !current.isSymbolicLink()) throw Error("Helper destination must be absent or a managed release symlink");
-const source = resolve("wine/dist/helper");
-async function files(directory: string): Promise<string[]> {
-  const entries = await readdir(join(source,directory),{withFileTypes:true});
-  return (await Promise.all(entries.map(e => e.isDirectory() ? files(join(directory,e.name)) : Promise.resolve([join(directory,e.name)])))).flat();
-}
-const hash = createHash("sha256");
-for (const path of (await files("")).sort()) { hash.update(path + "\0"); hash.update(new Uint8Array(await Bun.file(join(source,path)).arrayBuffer())); }
-const releases = join(dirname(destination), "helper-releases");
-await mkdir(releases, {recursive:true});
-const release = join(releases,hash.digest("hex"));
-if (!await Bun.file(join(release,".complete")).exists()) {
-  const stage = await mkdtemp(join(releases,".stage-"));
-  try { await cp(source,stage,{recursive:true}); await Bun.write(join(stage,".complete"),"groot-wine\n"); await rename(stage,release); }
-  finally { await rm(stage,{recursive:true,force:true}); }
-}
-const link = destination + ".next-" + process.pid;
-await symlink(release,link);
-try { await rename(link,destination); } finally { await rm(link,{force:true}); }
-console.log(`Installed Wine helpers: ${release}`);
-WINE_DEPLOY
-fi
 install -m 644 "$stage/$SERVER_SERVICE" "$unit.tmp.$$"
 mv -f "$unit.tmp.$$" "$unit"
 mv -Tf "$stage/groot.jar" "$target"
@@ -360,17 +194,26 @@ mv -Tf cli/dist/groot "$destination"
 printf 'Installed groot %s\n' "$destination"
 '''
 
-[tasks.pluging-deploy]
+[tasks.opencode-test]
+run = '''
+set -eu
+bun install --cwd plugins/opencode --frozen-lockfile
+bun run --cwd plugins/opencode --bun tsc --noEmit
+bun build plugins/opencode/src/index.ts --target=bun --outfile plugins/opencode/dist/index.js
+bun test plugins/opencode/test
+'''
+
+[tasks.opencode-deploy]
 run = '''
 set -eu
 . ./config.env
 if [ "${INSTALL_ONLY:-0}" != 1 ]; then
-  bun install --cwd plugin --frozen-lockfile
-  bun run --cwd plugin --bun tsc --noEmit
-  bun build plugin/src/index.ts --target=bun --outfile plugin/dist/index.js
-  bun test plugin/test
+  bun install --cwd plugins/opencode --frozen-lockfile
+  bun run --cwd plugins/opencode --bun tsc --noEmit
+  bun build plugins/opencode/src/index.ts --target=bun --outfile plugins/opencode/dist/index.js
+  bun test plugins/opencode/test
 fi
-test -s plugin/dist/index.js
+test -s plugins/opencode/dist/index.js
 [ "${CHECK_ONLY:-0}" != 1 ] || exit 0
 target="$OPENCODE_PLUGIN_DIR/groot.ts"
 if [ -e "$target" ]; then
@@ -380,10 +223,10 @@ mkdir -p "$OPENCODE_PLUGIN_DIR"
 stage=$(mktemp -d "$OPENCODE_PLUGIN_DIR/.install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 printf '// Managed by groot-http deployment\n' > "$stage/groot.ts"
-cat plugin/dist/index.js >> "$stage/groot.ts"
+cat plugins/opencode/dist/index.js >> "$stage/groot.ts"
 chmod 644 "$stage/groot.ts"
 mv -Tf "$stage/groot.ts" "$target"
-printf 'Installed plugin %s\n' "$target"
+printf 'Installed OpenCode plugin %s\n' "$target"
 '''
 
 [tasks.agy-test]
@@ -391,7 +234,7 @@ run = '''
 set -eu
 . ./config.env
 export COURSIER_REPOSITORIES=https://repo.maven.apache.org/maven2
-mise exec "java@$JDK_VERSION" -- scala-cli test agy/project.scala agy/src --jvm system --server=false
+mise exec "java@$JDK_VERSION" -- scala-cli test plugins/agy/project.scala plugins/agy/src --jvm system --server=false
 '''
 
 [tasks.agy-deploy]
@@ -416,22 +259,22 @@ if [ "${INSTALL_ONLY:-0}" != 1 ]; then
     export LD_LIBRARY_PATH="$cache/usr/lib/$multiarch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   fi
   export COURSIER_REPOSITORIES=https://repo.maven.apache.org/maven2
-  mkdir -p agy/dist
-  mise exec "java@$JDK_VERSION" -- scala-cli --power package agy/project.scala agy/src/main/scala \
-    --native --native-version 0.5.12 --jvm system --server=false --main-class groot.agy.Main -o agy/dist/groot-agy --force
-  bun test agy/test
+  mkdir -p plugins/agy/dist
+  mise exec "java@$JDK_VERSION" -- scala-cli --power package plugins/agy/project.scala plugins/agy/src/main/scala \
+    --native --native-version 0.5.12 --jvm system --server=false --main-class groot.agy.Main -o plugins/agy/dist/groot-agy --force
+  bun test plugins/agy/test
 fi
-test -s agy/dist/groot-agy
+test -s plugins/agy/dist/groot-agy
 [ "${CHECK_ONLY:-0}" != 1 ] || exit 0
 parent=$(dirname "$AGY_PLUGIN_DIR")
 mkdir -p "$parent"
 stage=$(mktemp -d "$parent/.groot-agy.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/bin" "$stage/rules" "$stage/skills"
-install -m 755 agy/dist/groot-agy "$stage/bin/groot-agy"
-install -m 644 agy/plugin/plugin.json "$stage/plugin.json"
-install -m 644 agy/plugin/hooks.json "$stage/hooks.json"
-install -m 644 agy/plugin/rules/AGENTS.md "$stage/rules/AGENTS.md"
+install -m 755 plugins/agy/dist/groot-agy "$stage/bin/groot-agy"
+install -m 644 plugins/agy/plugin/plugin.json "$stage/plugin.json"
+install -m 644 plugins/agy/plugin/hooks.json "$stage/hooks.json"
+install -m 644 plugins/agy/plugin/rules/AGENTS.md "$stage/rules/AGENTS.md"
 cp -R skills/. "$stage/skills/"
 cat > "$stage/mcp_config.json" <<EOF
 {

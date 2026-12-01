@@ -1,7 +1,7 @@
 # 原生 Widget
 
 服务端集中管理状态，macOS AppKit 和 Windows WinForms 原生客户端通过一个 SSE 接口接收完整快照。
-客户端代码位于根目录 `widget/`，与 `server/`、`cli/`、`plugin/` 并列。
+客户端代码位于根目录 `widget/`，与 `server/`、`cli/`、`plugins/` 并列。
 
 ## 使用
 

@@ -5,17 +5,17 @@ import { pathToFileURL } from "node:url";
 
 const directory = await mkdtemp("/tmp/opencode/plugin-deploy-");
 afterAll(() => rm(directory, { recursive: true, force: true }));
-const root = new URL("../../", import.meta.url).pathname;
+const root = new URL("../../../", import.meta.url).pathname;
 const config = Bun.TOML.parse(await Bun.file(join(root, "mise.toml")).text()) as { tasks: Record<string, { run: string }> };
-const run = config.tasks["pluging-deploy"]!.run;
+const run = config.tasks["opencode-deploy"]!.run;
 const bundle = 'export default { id: "groot", setup(ctx) { return ctx.options; } };';
 
 async function fixture(name: string) {
   const home = join(directory, name);
   const cwd = join(home, "project");
-  const source = join(cwd, "plugin/dist/index.js");
+  const source = join(cwd, "plugins/opencode/dist/index.js");
   const pluginDir = join(home, "plugins");
-  await mkdir(join(cwd, "plugin/dist"), { recursive: true });
+  await mkdir(join(cwd, "plugins/opencode/dist"), { recursive: true });
   await writeFile(join(cwd, "config.env"), await readFile(join(root, "config.env")));
   await writeFile(source, bundle);
   return {

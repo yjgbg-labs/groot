@@ -9,20 +9,21 @@ server/                 Scala/JVM HTTP 服务端
 cli/                    Scala Native 命令行程序
   src/main/scala/       动态 OpenAPI 命令、同步 HTTP
   test/                 命令行与安装检查
-plugin/                 TypeScript/Bun OpenCode V2 插件
-  src/api/              插件自己的 OpenAPI、校验和传输实现
-  test/                 API、插件、独立 bundle 与部署检查
+plugins/                AI 客户端宿主插件
+  agy/                  Scala Native Antigravity Code Mode 插件与 Hooks
+  opencode/             TypeScript/Bun OpenCode V2 插件
 widget/                 原生桌面悬浮窗客户端
   macos/                Swift/AppKit 客户端与协议测试
-  scripts/              Mac 远程构建和 LaunchAgent 安装
+  windows/              C#/WinForms 客户端与协议测试
+  scripts/              跨端远程构建和登录启动项安装
 AGENTS.md               项目开发与交付约定
-skills/                 OpenCode skills，全局目录链接至此
+skills/                 内置 skills，OpenCode 全局目录链接至此
 config.env              JDK、安装路径及服务参数
 mise.toml               构建、测试和交付编排
 ```
 
-CLI 与插件各自拥有实现与依赖，没有共享代码或 workspace 包引用。
-CLI 的动态协议实现直接编入 Native 可执行文件；插件打成独立 JS bundle。
+CLI 与各宿主插件各自拥有实现与依赖，没有共享代码或 workspace 包引用。
+CLI 与 Antigravity 插件直接编入 Native 可执行文件；OpenCode 插件打成独立 JS bundle。
 服务端使用 Scala 3.9.0 LTS 和 JDK 25，编译器及依赖版本集中在 `server/project.scala`。
 
 ## 项目任务
@@ -37,7 +38,8 @@ CLI 的动态协议实现直接编入 Native 可执行文件；插件打成独�
 | `mise run cli-deploy` | Native 编译、CLI/安装检查及安装 `groot` |
 | `mise run agy-test` | Antigravity 插件 Scala 单元测试 |
 | `mise run agy-deploy` | Native 编译、端到端测试及安装 Antigravity `groot` 插件与内置 skills |
-| `mise run pluging-deploy` | 插件依赖安装、类型检查、bundle 构建、测试及安装 OpenCode 插件 |
+| `mise run opencode-test` | OpenCode 插件依赖安装、类型检查、bundle 构建及测试 |
+| `mise run opencode-deploy` | OpenCode 插件构建、测试及安装至 `$OPENCODE_PLUGIN_DIR` |
 | `mise run widget-test` | 在目标 Mac 编译客户端并运行 Swift 协议测试 |
 | `mise run widget-build` | 测试后构建、签名 macOS app，并取回校验后的归档 |
 | `mise run widget-deploy` | 构建后安装 macOS app、配置和登录启动项 |
@@ -45,11 +47,11 @@ CLI 的动态协议实现直接编入 Native 可执行文件；插件打成独�
 | `mise run widget-windows-build` | 测试后构建 Windows 原生客户端并取回校验后的归档 |
 | `mise run widget-windows-deploy` | 构建后安装 Windows 客户端、连接配置和交互式登录任务 |
 
-`pluging-deploy` 是任务的实际名称。每个组件独立部署，只处理自身制品。
-server/cli/plugin 需要只构建和验证时，可以执行 `CHECK_ONLY=1 mise run <部署任务>`；widget 使用 `widget-build`。
-server/cli/plugin 使用已有本地构建产物时，执行 `INSTALL_ONLY=1 mise run <部署任务>`；
-它跳过组件构建，`server-deploy` 的 `server-test` 依赖仍会执行。
-两个开关同时设置时，只检查本地产物存在且非空，不安装；服务端依赖测试仍会执行。
+每个组件独立部署，只处理自身制品。
+server/cli/plugins 需要只构建和验证时，可以执行 `CHECK_ONLY=1 mise run <部署任务>`；widget 使用 `widget-build`。
+server/cli/plugins 使用已有本地构建产物时，执行 `INSTALL_ONLY=1 mise run <部署任务>`；
+它跳过组件构建，`server-deploy` 的 `server-test` 与 `agy-deploy` 的 `agy-test` 依赖仍会执行。
+两个开关同时设置时，只检查本地产物存在且非空，不安装；前置依赖测试仍会执行。
 
 服务端的负向测试会故意触发 HTTP 500，并捕获、断言预期的请求错误日志。
 测试失败和非预期错误仍会正常输出；部署结果以测试汇总、mise 的任务结果和退出码为准。
@@ -57,11 +59,12 @@ JDK 25 下仍可能出现 `scala.runtime.LazyVals` 的 `Unsafe` 弃用警告：M
 
 ## 本机交付约定
 
-server/cli/plugin 在本机完成构建与安装，交付方式为构建、测试后直接安装到目标目录：
+server/cli/plugins 在本机完成构建与安装，交付方式为构建、测试后直接安装到目标目录：
 
 - CLI：将 `cli/dist/groot` 移动到 `~/.local/bin/groot`。
 - 服务端：将 `server/dist/groot.jar` 安装到 `$SERVER_INSTALL_ROOT/server/groot.jar`，然后重启 user service 并检查健康状态。
-- 插件：将 `plugin/dist/index.js` 直接安装为 `$OPENCODE_PLUGIN_DIR/groot.ts`。
+- Antigravity 插件：将 `plugins/agy/dist/groot-agy`、插件配置及 `skills/` 安装到 `$AGY_PLUGIN_DIR`。
+- OpenCode 插件：将 `plugins/opencode/dist/index.js` 直接安装为 `$OPENCODE_PLUGIN_DIR/groot.ts`。
 - Widget：Mac 通过 SSH 在 `WIDGET_MAC_HOST` 构建并安装至 `~/Applications/GrootWidget.app`；Windows 通过 `shell.execute` 的 `windows` 环境构建并安装至 `%LOCALAPPDATA%\GrootWidget\app`，详见 [widget/README.md](widget/README.md)。
 
 `config.env` 集中配置 JDK 和安装目标；服务端、CLI、插件分别部署。
@@ -80,7 +83,6 @@ CLI 安装会移走 `cli/dist/groot`，再次安装前需重新构建；服务�
 已有安装升级时，先停止并禁用原 user service，将数据迁移到上述目录（或用对应环境变量指定已有目录），
 同步更新调度脚本的绝对路径，再部署 `groot-http.service`。OpenCode 插件 ID 为 `groot`，升级时替换原插件入口及显式配置。
 客户端环境变量统一为 `GROOT_BASE_URL`、`GROOT_PORT`；插件还支持 `GROOT_OPENAPI_URL` 和 `GROOT_TOKEN`。
-Wine helper 的程序集名为 `Groot.Wine.Helper`，使用 `wine-deploy` 协调更新 helper 与服务端。
 
 开发环境使用 Bun、groot、mise、JDK 25、Scala CLI 和 curl；
 通过 `mise exec java@temurin-25 -- …` 选择 JDK 并执行命令。
@@ -93,7 +95,6 @@ Native 编译还需要 Clang 和 libcurl 等开发库，
 ## 使用
 
 Linux Chrome 实例、标签页与页面自动化见 [docs/chrome.md](docs/chrome.md)。
-Windows EXE 一次性执行、原生/.NET/COM 库函数调用见 [docs/wine.md](docs/wine.md)。
 
 ```sh
 groot --help
@@ -681,5 +682,5 @@ mise run server-test
 - `depends` 声明前置任务，共享依赖只执行一次；依赖失败时下游不执行。
 - `run` 继承调用者环境，在项目根目录执行；多行脚本使用 TOML 字面量字符串保留 shell 转义。
 - `config.env` 继续由各任务的 shell 加载，保留环境变量覆盖和现有安装目标。
-- 参数放在任务名前，例如 `mise run --continue-on-error -j 2 server-test ::: pluging-deploy`。
+- 参数放在任务名前，例如 `mise run --continue-on-error -j 2 server-test ::: opencode-deploy`。
 - 工具版本和 JDK 由 mise 管理；完整工作流程见 [mise skill](skills/mise/SKILL.md)。
