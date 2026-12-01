@@ -18,7 +18,7 @@ async function run(args: string[], script?: string, capture = false): Promise<st
 }
 async function windows(script: string, capture = false): Promise<string> {
   const request = JSON.stringify({ env: "windows", script: `$ErrorActionPreference = 'Stop'\n${script}`, timeout: "10m" });
-  const result = JSON.parse(await run(["groot-cli", "shell", "execute", "--body", "-"], request, true)) as { exitCode: number; stdout: string; stderr: string };
+  const result = JSON.parse(await run(["groot", "shell", "execute", "--body", "-"], request, true)) as { exitCode: number; stdout: string; stderr: string };
   if (!capture || result.exitCode !== 0) process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   if (result.exitCode !== 0) throw Error(`Windows command failed (exit ${result.exitCode})`);

@@ -7,14 +7,14 @@ afterAll(() => rm(directory, { recursive: true, force: true }));
 const root = new URL("../../", import.meta.url).pathname;
 const config = Bun.TOML.parse(await Bun.file(join(root, "mise.toml")).text()) as { tasks: Record<string, { run: string }> };
 const run = config.tasks["cli-deploy"]!.run;
-const bytes = await readFile(join(root, "cli/dist/groot-cli"));
+const bytes = await readFile(join(root, "cli/dist/groot"));
 
 async function fixture(name: string) {
   const home = join(directory, name);
   const cwd = join(home, "project");
-  const source = join(cwd, "cli/dist/groot-cli");
+  const source = join(cwd, "cli/dist/groot");
   const bin = join(home, "bin");
-  const target = join(bin, "groot-cli");
+  const target = join(bin, "groot");
   await mkdir(join(cwd, "cli/dist"), { recursive: true });
   await writeFile(join(cwd, "config.env"), await readFile(join(root, "config.env")));
   await writeFile(source, bytes);
@@ -37,7 +37,7 @@ test("Native installation moves the local binary and supports replacing a regula
   expect(result.code, result.output).toBe(0);
   expect((await lstat(api.target)).isFile()).toBe(true);
   expect((await lstat(api.target)).mode & 0o777).toBe(0o755);
-  expect(await readdir(api.bin)).toEqual(["groot-cli"]);
+  expect(await readdir(api.bin)).toEqual(["groot"]);
   expect((await readFile(api.target)).equals(bytes)).toBe(true);
   expect(await Bun.file(api.source).exists()).toBe(false);
   await writeFile(api.source, "replacement binary");
@@ -51,7 +51,7 @@ test("installation replaces the legacy release symlink without modifying its tar
   const release = join(api.home, "releases/old");
   await mkdir(release, { recursive: true });
   await mkdir(api.bin);
-  const oldBinary = join(release, "groot-cli");
+  const oldBinary = join(release, "groot");
   await writeFile(oldBinary, "old binary");
   await symlink(oldBinary, api.target);
   const result = await api.install();

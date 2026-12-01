@@ -181,7 +181,7 @@ object GitHubClient:
     }
     val detail = if errs.nonEmpty then s"$msg: ${errs.mkString("; ")}" else if msg.nonEmpty then msg else s"HTTP $status"
     status match
-      case 401 => GitHubFailure("github_unauthenticated", s"GitHub authentication failed ($detail); run 'groot-cli github login'")
+      case 401 => GitHubFailure("github_unauthenticated", s"GitHub authentication failed ($detail); run 'groot github login'")
       case 403 | 429 if headers.get("x-ratelimit-remaining").contains("0") || headers.contains("retry-after") || detail.toLowerCase(java.util.Locale.ROOT).contains("rate limit") =>
         val reset = headers.get("x-ratelimit-reset").flatMap(_.toLongOption).fold("")(s => s" (resets at ${java.time.Instant.ofEpochSecond(s)})")
         GitHubFailure("github_rate_limited", s"GitHub rate limit exceeded: $detail$reset")
