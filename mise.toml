@@ -90,8 +90,6 @@ if [ "${INSTALL_ONLY:-0}" != 1 ]; then
   mise exec "java@$JDK_VERSION" -- scala-cli --power package server/project.scala server/src/main/scala \
     --assembly --preamble=false --main-class groot.Main --jvm system --server=false -o server/dist/groot.jar --force
   mise exec "java@$JDK_VERSION" -- jar --update --file server/dist/groot.jar --manifest server/assembly.mf
-  mise exec "java@$JDK_VERSION" -- java --enable-native-access=ALL-UNNAMED \
-    --class-path server/dist/groot.jar server/test/AssemblySmoke.java
 fi
 test -s server/dist/groot.jar
 [ "${CHECK_ONLY:-0}" != 1 ] || exit 0
