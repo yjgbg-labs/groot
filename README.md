@@ -94,8 +94,6 @@ Native 编译还需要 Clang 和 libcurl 等开发库，
 
 ## 使用
 
-Linux Chrome 实例、标签页与页面自动化见 [docs/chrome.md](docs/chrome.md)。
-
 ```sh
 groot --help
 groot health
