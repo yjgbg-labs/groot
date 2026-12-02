@@ -14,7 +14,7 @@ description: 管理或排查Windows USB/IP键鼠与音频时使用
 - **Windows 通信通道**：与 Windows 侧的 PowerShell 交互统一经由本地 `windows.sock` 通道完成，不直接临时发起裸 SSH 会话。
 - **事件驱动同步**：检测到 Windows 上线事件时立即触发设备同步，周期性轮询间隔为 `30` 秒（仅作安全兜底）。
 - **非破坏性启动**：服务启动阶段严禁自动执行全量分离或清空客户端持久化 stash。
-- **单次驱动迁移限制**：Windows 端驱动全局迁移属于显式、单向的破坏性操作（会停止全部重试、卸载已挂载端口、清空 stash 并将注册表 `ReattachMaxAttempts` 设为 `0`），只能在维护窗口停用旧实例后按项目 `docs/local-services-migration.md` 规范执行，严禁在日常排障时随意触发。
+- **单次驱动迁移限制**：Windows 端驱动全局迁移属于显式、单向的破坏性操作（会停止全部重试、卸载已挂载端口、清空 stash 并将注册表 `ReattachMaxAttempts` 设为 `0`），只能在维护窗口停用旧实例后显式执行，严禁在日常排障时随意触发。
 
 ## 管理操作与状态判定
 
