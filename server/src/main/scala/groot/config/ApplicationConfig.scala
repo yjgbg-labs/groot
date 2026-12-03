@@ -16,6 +16,7 @@ import groot.http.HttpConfig
 import groot.kv.KvConfig
 import groot.mihomo.MihomoConfig
 import groot.notify.NotifyConfig
+import groot.okx.OkxConfig
 import groot.shell.ShellConfig
 import groot.sqlite.SqliteConfig
 import groot.telegram.TelegramConfig
@@ -42,6 +43,7 @@ final case class ApplicationConfig(
     kv: KvConfig = KvConfig(),
     adb: AdbConfig = AdbConfig(),
     cloudflare: CloudflareConfig = CloudflareConfig(),
+    okx: OkxConfig = OkxConfig(),
     autobot: AutobotConfig = AutobotConfig()
 ) derives JsonModel, Validator
 
