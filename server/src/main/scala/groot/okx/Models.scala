@@ -26,19 +26,12 @@ final case class OkxConfig(
     wsPublicUrl: String =
       sys.env.get("OKX_WS_PUBLIC_URL").map(_.trim).filter(_.nonEmpty).getOrElse("wss://ws.okx.com:8443/ws/v5/public"),
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsPrivateUrl: String =
-      sys.env.get("OKX_WS_PRIVATE_URL").map(_.trim).filter(_.nonEmpty).getOrElse("wss://ws.okx.com:8443/ws/v5/private"),
-    @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
     wsBusinessUrl: String =
       sys.env.get("OKX_WS_BUSINESS_URL").map(_.trim).filter(_.nonEmpty).getOrElse("wss://ws.okx.com:8443/ws/v5/business"),
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
     wsSimulatedPublicUrl: String =
       sys.env.get("OKX_WS_SIMULATED_PUBLIC_URL").map(_.trim).filter(_.nonEmpty)
         .getOrElse("wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999"),
-    @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsSimulatedPrivateUrl: String =
-      sys.env.get("OKX_WS_SIMULATED_PRIVATE_URL").map(_.trim).filter(_.nonEmpty)
-        .getOrElse("wss://wspap.okx.com:8443/ws/v5/private?brokerId=9999"),
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
     wsSimulatedBusinessUrl: String =
       sys.env.get("OKX_WS_SIMULATED_BUSINESS_URL").map(_.trim).filter(_.nonEmpty)
@@ -52,24 +45,46 @@ final case class OkxConfig(
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024,
     @range(0L, 120000L) maxRateLimitWaitMs: Int = 15000,
     @contract[String](OkxContracts.isTradePolicy, "must be one of: live, simulated-only, readonly")
-    tradePolicy: String = sys.env.get("OKX_TRADE_POLICY").map(_.trim).filter(_.nonEmpty).getOrElse("live"),
-    allowWithdrawal: Boolean = true
+    tradePolicy: String = sys.env.get("OKX_TRADE_POLICY").map(_.trim).filter(_.nonEmpty).getOrElse("live")
 ) derives JsonModel, Validator
 
 final case class OkxFailure(code: String, message: String) extends RuntimeException(message)
 
-final case class OkxCredentials(
-    apiKey: String,
-    secretKey: String,
-    passphrase: String,
+final case class OkxAuthSession(
+    accessToken: String,
     simulated: Boolean = false
+)
+
+final case class OAuthClientRegistration(
+    clientId: String,
+    clientSecret: Option[String] = None,
+    issuedAt: Option[Long] = None
+) derives Codec.AsObject, JsonModel
+
+final case class DeviceAuthChallenge(
+    deviceCode: String,
+    userCode: String,
+    verificationUrl: String,
+    expiresIn: Int,
+    intervalSec: Int
+)
+
+final case class OAuthTokenSet(
+    accessToken: String,
+    refreshToken: Option[String],
+    expiresInSec: Long,
+    scopes: Vector[String]
 )
 
 final case class StoredOkxProfile(
     name: String,
-    apiKey: String,
-    secretKey: String,
-    passphrase: String,
+    clientId: String,
+    clientSecret: Option[String] = None,
+    accessToken: String,
+    refreshToken: Option[String] = None,
+    expiresAtEpochSec: Option[Long] = None,
+    scopes: Vector[String] = Vector.empty,
+    apiBase: Option[String] = None,
     simulated: Boolean = false,
     uid: Option[String] = None,
     mainUid: Option[String] = None,
@@ -79,10 +94,10 @@ final case class StoredOkxProfile(
     perm: Option[String] = None,
     label: Option[String] = None,
     updatedAt: Option[String] = None
-) derives Codec.AsObject, JsonModel:
-  def credentials: OkxCredentials = OkxCredentials(apiKey, secretKey, passphrase, simulated)
+) derives Codec.AsObject, JsonModel
 
 final case class StoredOkxState(
+    oauthClients: Map[String, OAuthClientRegistration] = Map.empty,
     profiles: Vector[StoredOkxProfile] = Vector.empty,
     updatedAt: Option[String] = None
 ) derives Codec.AsObject, JsonModel
@@ -90,7 +105,9 @@ final case class StoredOkxState(
 final case class ProfileSummary(
     name: String,
     simulated: Boolean,
-    maskedApiKey: String,
+    apiBase: Option[String] = None,
+    scopes: Vector[String] = Vector.empty,
+    tokenExpiresAt: Option[String] = None,
     uid: Option[String] = None,
     mainUid: Option[String] = None,
     acctLv: Option[String] = None,
@@ -106,8 +123,8 @@ final case class WhoamiResult(
     simulated: Boolean,
     apiBase: String,
     tradePolicy: String,
-    allowWithdrawal: Boolean,
-    maskedApiKey: String,
+    scopes: Vector[String] = Vector.empty,
+    tokenExpiresAt: Option[String] = None,
     uid: String,
     mainUid: Option[String] = None,
     acctLv: String,
@@ -115,7 +132,6 @@ final case class WhoamiResult(
     posMode: String,
     perm: String,
     kycLv: Option[String] = None,
-    ip: Option[String] = None,
     label: Option[String] = None
 ) derives JsonModel
 
@@ -491,7 +507,7 @@ final case class AlgoOrderDetail(
     uTime: Option[String] = None
 ) derives JsonModel
 
-// --- Asset / Funding / Deposit / Withdrawal Models ---
+// --- Asset / Funding & Valuation Models (OAuth Supported) ---
 
 final case class FundingBalance(
     ccy: String,
@@ -500,31 +516,13 @@ final case class FundingBalance(
     frozenBal: String
 ) derives JsonModel
 
-final case class CurrencyChainInfo(
+final case class AssetValuation(
+    totalBal: String,
     ccy: String,
-    name: String,
-    chain: String,
-    canDep: Boolean,
-    canWd: Boolean,
-    canInternal: Boolean,
-    minDep: Option[String] = None,
-    minWd: Option[String] = None,
-    maxWd: Option[String] = None,
-    wdTickSz: Option[String] = None,
-    minFee: Option[String] = None,
-    maxFee: Option[String] = None,
-    mainNet: Boolean = false
-) derives JsonModel
-
-final case class DepositAddressInfo(
-    ccy: String,
-    chain: String,
-    addr: String,
-    tag: Option[String] = None,
-    memo: Option[String] = None,
-    pmtId: Option[String] = None,
-    selected: Boolean = false,
-    to: Option[String] = None
+    funding: Option[String] = None,
+    trading: Option[String] = None,
+    earn: Option[String] = None,
+    ts: String
 ) derives JsonModel
 
 final case class TransferRequest(
@@ -549,61 +547,7 @@ final case class TransferResult(
     clientId: Option[String] = None
 ) derives JsonModel
 
-final case class WithdrawRequest(
-    profile: String,
-    ccy: String,
-    amt: String,
-    toAddr: String,
-    dest: String = "on_chain",
-    chain: Option[String] = None,
-    fee: Option[String] = None,
-    areaCode: Option[String] = None,
-    toAddrType: Option[String] = None,
-    clientId: Option[String] = None,
-    rcvrInfo: Option[Json] = None
-) derives JsonModel
-
-final case class WithdrawAck(
-    wdId: String,
-    ccy: String,
-    amt: String,
-    chain: Option[String] = None,
-    clientId: Option[String] = None
-) derives JsonModel
-
-final case class CancelWithdrawResult(
-    wdId: String
-) derives JsonModel
-
-final case class DepositRecord(
-    depId: String,
-    ccy: String,
-    chain: String,
-    amt: String,
-    from: Option[String] = None,
-    to: Option[String] = None,
-    txId: Option[String] = None,
-    state: String,
-    actualDepBlkConfirm: Option[String] = None,
-    ts: String
-) derives JsonModel
-
-final case class WithdrawalRecord(
-    wdId: String,
-    clientId: Option[String] = None,
-    ccy: String,
-    chain: String,
-    amt: String,
-    fee: Option[String] = None,
-    feeCcy: Option[String] = None,
-    from: Option[String] = None,
-    to: String,
-    txId: Option[String] = None,
-    state: String,
-    ts: String
-) derives JsonModel
-
-// --- Realtime Stream / Watch Models ---
+// --- Public Realtime Stream / Watch Models ---
 
 final case class OkxStreamEvent(
     channel: String,

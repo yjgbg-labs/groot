@@ -3,7 +3,7 @@ package groot.okx
 import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
-import framework.rpc.SSE
+import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
 import io.circe.{HCursor, Json}
@@ -36,19 +36,62 @@ final class OkxService private (
       yield next
     }
 
-  private def requireProfile(rawProfile: String): IO[(OkxConfig, StoredOkxProfile)] =
+  private def requireSession(
+      rawProfile: String,
+      simulatedOverride: Option[Boolean] = None
+  ): IO[(OkxConfig, StoredOkxProfile, OkxAuthSession)] =
     for
       pName <- validateProfileName(rawProfile)
       cfg <- config
       st <- stateRef.get
-      prof <- st.profiles.find(_.name == pName) match
+      initialProf <- st.profiles.find(_.name == pName) match
         case Some(p) => IO.pure(p)
         case None =>
           if st.profiles.isEmpty then
-            IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$pName' not found (no profiles configured; run login in terminal first)"))
+            IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$pName' not found (no profiles logged in; run 'groot okx login --profile $pName' in terminal)"))
           else
             IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$pName' not found (available: ${st.profiles.map(_.name).mkString(", ")})"))
-    yield (cfg, prof)
+      nowSec <- IO.realTimeInstant.map(_.getEpochSecond)
+      prof <-
+        if needsRefresh(initialProf, nowSec) then refreshProfileLocked(pName, nowSec)
+        else IO.pure(initialProf)
+      sim = simulatedOverride.getOrElse(prof.simulated)
+    yield (cfg, prof, OkxAuthSession(prof.accessToken, sim))
+
+  private def needsRefresh(prof: StoredOkxProfile, nowEpochSec: Long): Boolean =
+    prof.refreshToken.exists(_.nonEmpty) && prof.expiresAtEpochSec.exists(exp => nowEpochSec + 300L >= exp)
+
+  private def refreshProfileLocked(profileName: String, nowEpochSec: Long): IO[StoredOkxProfile] =
+    mutex.lock.surround {
+      for
+        cur <- stateRef.get
+        prof <- cur.profiles.find(_.name == profileName) match
+          case Some(p) => IO.pure(p)
+          case None    => IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$profileName' not found"))
+        updatedProf <-
+          if !needsRefresh(prof, nowEpochSec) then IO.pure(prof)
+          else
+            prof.refreshToken.filter(_.nonEmpty) match
+              case None => IO.pure(prof)
+              case Some(rt) =>
+                for
+                  tokenSet <- client.refreshOAuthToken(prof.clientId, prof.clientSecret, rt)
+                  refreshedNow <- IO.realTimeInstant
+                  nextProf = prof.copy(
+                    accessToken = tokenSet.accessToken,
+                    refreshToken = tokenSet.refreshToken.orElse(prof.refreshToken),
+                    expiresAtEpochSec = Some(refreshedNow.getEpochSecond + tokenSet.expiresInSec),
+                    scopes = if tokenSet.scopes.nonEmpty then tokenSet.scopes else prof.scopes,
+                    updatedAt = Some(refreshedNow.toString)
+                  )
+                  nextState = cur.copy(
+                    profiles = cur.profiles.filterNot(_.name == profileName).appended(nextProf).sortBy(_.name),
+                    updatedAt = Some(refreshedNow.toString)
+                  )
+                  _ <- writeDisk(stateFile, nextState) *> stateRef.set(nextState)
+                yield nextProf
+      yield updatedProf
+    }
 
   private def enforceTradePolicy(cfg: OkxConfig, simulated: Boolean, action: String): IO[Unit] =
     cfg.tradePolicy.trim.toLowerCase(Locale.ROOT) match
@@ -59,72 +102,108 @@ final class OkxService private (
       case _ =>
         IO.unit
 
-  private def enforceWithdrawalPolicy(cfg: OkxConfig, simulated: Boolean): IO[Unit] =
-    enforceTradePolicy(cfg, simulated, "withdrawal") *> (
-      if !cfg.allowWithdrawal then
-        IO.raiseError(OkxFailure("okx_forbidden", "OKX withdrawal blocked: okx.allowWithdrawal is false in application.conf"))
-      else IO.unit
-    )
+  // --- OAuth Device Code Login & Profile Management ---
 
-  // --- Auth & Profiles (Explicit Profile Only) ---
+  private def ensureOAuthClient(apiBaseKey: String, forceNew: Boolean = false): IO[OAuthClientRegistration] =
+    for
+      st <- stateRef.get
+      reg <- (if forceNew then None else st.oauthClients.get(apiBaseKey)) match
+        case Some(existing) => IO.pure(existing)
+        case None =>
+          for
+            created <- client.registerOAuthClient
+            now <- IO.realTimeInstant
+            _ <- modifyState(prev =>
+              prev.copy(
+                oauthClients = prev.oauthClients.updated(apiBaseKey, created),
+                updatedAt = Some(now.toString)
+              )
+            )
+          yield created
+    yield reg
 
   def login(
       profileName: String,
-      rawApiKey: String,
-      rawSecretKey: String,
-      rawPassphrase: String,
       simulated: Boolean = false,
       label: Option[String] = None
-  ): IO[WhoamiResult] =
+  ): IO[SSE[PlainText]] =
     for
-      cfg <- config
       pName <- validateProfileName(profileName)
-      apiKey <- requireNonBlank(rawApiKey, "apiKey")
-      secretKey <- requireNonBlank(rawSecretKey, "secretKey")
-      passphrase <- requireNonBlank(rawPassphrase, "passphrase")
-      cred = OkxCredentials(apiKey, secretKey, passphrase, simulated)
-      acctCfg <- fetchAccountConfig(cred)
-      now <- IO.realTimeInstant
-      cleanLabel = label.map(_.trim).filter(_.nonEmpty).orElse(acctCfg.label)
-      stored = StoredOkxProfile(
-        name = pName,
-        apiKey = apiKey,
-        secretKey = secretKey,
-        passphrase = passphrase,
-        simulated = simulated,
-        uid = Some(acctCfg.uid),
-        mainUid = acctCfg.mainUid,
-        acctLv = Some(acctCfg.acctLv),
-        acctMode = Some(acctCfg.acctMode),
-        posMode = Some(acctCfg.posMode),
-        perm = Some(acctCfg.perm),
-        label = cleanLabel,
-        updatedAt = Some(now.toString)
-      )
-      _ <- modifyState { prev =>
-        val kept = prev.profiles.filterNot(_.name == pName)
-        StoredOkxState(
-          profiles = (kept :+ stored).sortBy(_.name),
-          updatedAt = Some(now.toString)
+      cfg <- config
+      baseKey = cfg.apiBase.trim.stripSuffix("/").toLowerCase(Locale.ROOT)
+      reg0 <- ensureOAuthClient(baseKey, forceNew = false)
+      regAndChallenge <- client.startDeviceAuthorization(reg0.clientId, OkxClient.defaultOAuthScopes)
+        .map(ch => (reg0, ch))
+        .recoverWith { case _: OkxFailure =>
+          ensureOAuthClient(baseKey, forceNew = true).flatMap { freshReg =>
+            client.startDeviceAuthorization(freshReg.clientId, OkxClient.defaultOAuthScopes).map(ch => (freshReg, ch))
+          }
+        }
+      (reg, challenge) = regAndChallenge
+      promptStream = Stream.emits(
+        List(
+          s"! One-time device code: ${challenge.userCode}",
+          s"Open ${challenge.verificationUrl} in your browser to authorize",
+          s"Waiting for authorization for profile '$pName' (expires in ${challenge.expiresIn}s, Ctrl+C to cancel)..."
         )
+      )
+      finishStream = Stream.eval {
+        (for
+          start <- IO.realTimeInstant
+          deadline = start.plusSeconds(challenge.expiresIn.toLong)
+          tokens <- pollUntilAuthorized(reg, challenge.deviceCode, challenge.intervalSec.seconds, deadline)
+          acctCfg <- fetchAccountConfig(OkxAuthSession(tokens.accessToken, simulated))
+          doneAt <- IO.realTimeInstant
+          cleanLabel = label.map(_.trim).filter(_.nonEmpty).orElse(acctCfg.label)
+          effectiveScopes = if tokens.scopes.nonEmpty then tokens.scopes else Vector("live:read", "live:trade")
+          stored = StoredOkxProfile(
+            name = pName,
+            clientId = reg.clientId,
+            clientSecret = reg.clientSecret,
+            accessToken = tokens.accessToken,
+            refreshToken = tokens.refreshToken,
+            expiresAtEpochSec = Some(doneAt.getEpochSecond + tokens.expiresInSec),
+            scopes = effectiveScopes,
+            apiBase = Some(cfg.apiBase),
+            simulated = simulated,
+            uid = Some(acctCfg.uid),
+            mainUid = acctCfg.mainUid,
+            acctLv = Some(acctCfg.acctLv),
+            acctMode = Some(acctCfg.acctMode),
+            posMode = Some(acctCfg.posMode),
+            perm = Some(acctCfg.perm),
+            label = cleanLabel,
+            updatedAt = Some(doneAt.toString)
+          )
+          _ <- modifyState { prev =>
+            val kept = prev.profiles.filterNot(_.name == pName)
+            prev.copy(
+              profiles = (kept :+ stored).sortBy(_.name),
+              updatedAt = Some(doneAt.toString)
+            )
+          }
+        yield s"✓ Logged in to OKX profile '$pName' (uid=${acctCfg.uid}, mode=${acctCfg.acctMode}, simulated=$simulated, scopes=${effectiveScopes.mkString(" ")})")
+          .handleError(e => s"✗ ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
       }
-    yield WhoamiResult(
-      profile = pName,
-      simulated = simulated,
-      apiBase = cfg.apiBase,
-      tradePolicy = cfg.tradePolicy,
-      allowWithdrawal = cfg.allowWithdrawal,
-      maskedApiKey = OkxClient.maskApiKey(apiKey),
-      uid = acctCfg.uid,
-      mainUid = acctCfg.mainUid,
-      acctLv = acctCfg.acctLv,
-      acctMode = acctCfg.acctMode,
-      posMode = acctCfg.posMode,
-      perm = acctCfg.perm,
-      kycLv = acctCfg.kycLv,
-      ip = acctCfg.ip,
-      label = cleanLabel
-    )
+    yield SSE((promptStream ++ finishStream).map(PlainText(_)))
+
+  private def pollUntilAuthorized(
+      reg: OAuthClientRegistration,
+      deviceCode: String,
+      interval: FiniteDuration,
+      deadline: Instant
+  ): IO[OAuthTokenSet] =
+    IO.sleep(interval) *> IO.realTimeInstant.flatMap { now =>
+      if !now.isBefore(deadline) then
+        IO.raiseError(OkxFailure("okx_timeout", "OKX device code expired before authorization completed"))
+      else
+        client.pollDeviceToken(reg, deviceCode).flatMap {
+          case Right(tokens)                 => IO.pure(tokens)
+          case Left("slow_down")             => pollUntilAuthorized(reg, deviceCode, interval + 5.seconds, deadline)
+          case Left("authorization_pending") => pollUntilAuthorized(reg, deviceCode, interval, deadline)
+          case Left(other)                   => IO.raiseError(OkxFailure("okx_unauthenticated", s"Unexpected device flow status: $other"))
+        }
+    }
 
   def logout(profileName: String): IO[LogoutResult] =
     for
@@ -135,7 +214,7 @@ final class OkxService private (
           now <- IO.realTimeInstant
           remaining = prev.profiles.filterNot(_.name == pName)
           wasRemoved = remaining.size < prev.profiles.size
-          nextState = StoredOkxState(
+          nextState = prev.copy(
             profiles = remaining,
             updatedAt = Some(now.toString)
           )
@@ -150,15 +229,15 @@ final class OkxService private (
 
   def whoami(profile: String): IO[WhoamiResult] =
     for
-      (cfg, prof) <- requireProfile(profile)
-      acctCfg <- fetchAccountConfig(prof.credentials)
+      (cfg, prof, session) <- requireSession(profile)
+      acctCfg <- fetchAccountConfig(session)
     yield WhoamiResult(
       profile = prof.name,
       simulated = prof.simulated,
       apiBase = cfg.apiBase,
       tradePolicy = cfg.tradePolicy,
-      allowWithdrawal = cfg.allowWithdrawal,
-      maskedApiKey = OkxClient.maskApiKey(prof.apiKey),
+      scopes = prof.scopes,
+      tokenExpiresAt = prof.expiresAtEpochSec.map(s => Instant.ofEpochSecond(s).toString),
       uid = acctCfg.uid,
       mainUid = acctCfg.mainUid,
       acctLv = acctCfg.acctLv,
@@ -166,7 +245,6 @@ final class OkxService private (
       posMode = acctCfg.posMode,
       perm = acctCfg.perm,
       kycLv = acctCfg.kycLv,
-      ip = acctCfg.ip,
       label = prof.label.orElse(acctCfg.label)
     )
 
@@ -179,7 +257,8 @@ final class OkxService private (
     val upper = Option(req.method).map(_.trim.toUpperCase(Locale.ROOT)).getOrElse("GET")
     val cleanPath = Option(req.path).map(_.trim).getOrElse("")
     val isMutation = upper != "GET" && upper != "HEAD"
-    val isWithdrawalPath = cleanPath.startsWith("/api/v5/asset/withdrawal") && isMutation
+    val isUnsupportedWithdrawal =
+      cleanPath.startsWith("/api/v5/asset/withdrawal") || cleanPath.startsWith("/api/v5/asset/cancel-withdrawal")
     val isTradeOrAssetMutation =
       isMutation && (
         cleanPath.startsWith("/api/v5/trade/") ||
@@ -189,43 +268,42 @@ final class OkxService private (
           cleanPath.startsWith("/api/v5/tradingBot/")
       )
 
-    for
-      cfg <- config
-      credAndSim <-
-        if req.auth then
-          cleanOpt(req.profile) match
-            case None =>
-              IO.raiseError(OkxFailure("invalid_okx", "profile must be explicitly specified when auth=true"))
-            case Some(pName) =>
-              requireProfile(pName).map { (_, prof) =>
-                val sim = req.simulated.getOrElse(prof.simulated)
-                (Some(prof.credentials.copy(simulated = sim)), sim)
-              }
-        else if cleanOpt(req.profile).isDefined then
-          IO.raiseError(OkxFailure("invalid_okx", "Do not specify profile when auth=false"))
-        else
-          IO.pure((None, req.simulated.getOrElse(false)))
-      (credOpt, simulated) = credAndSim
-      _ <-
-        if isWithdrawalPath then enforceWithdrawalPolicy(cfg, simulated)
-        else if isTradeOrAssetMutation then enforceTradePolicy(cfg, simulated, s"$upper $cleanPath")
-        else IO.unit
-      env <- client.request(
-        method = upper,
-        path = cleanPath,
-        query = req.query,
-        headers = req.headers,
-        jsonBody = req.body,
-        credentials = credOpt,
-        simulatedOverride = Some(simulated),
-        checkSingleItemCode = false
+    if isUnsupportedWithdrawal then
+      IO.raiseError(OkxFailure("invalid_okx", "On-chain withdrawal endpoints are not supported by OKX OAuth device authentication"))
+    else
+      for
+        cfg <- config
+        sessionAndSim <-
+          if req.auth then
+            cleanOpt(req.profile) match
+              case None =>
+                IO.raiseError(OkxFailure("invalid_okx", "profile must be explicitly specified when auth=true"))
+              case Some(pName) =>
+                requireSession(pName, req.simulated).map { (_, _, sess) =>
+                  (Some(sess), sess.simulated)
+                }
+          else if cleanOpt(req.profile).isDefined then
+            IO.raiseError(OkxFailure("invalid_okx", "Do not specify profile when auth=false"))
+          else
+            IO.pure((None, req.simulated.getOrElse(false)))
+        (sessionOpt, simulated) = sessionAndSim
+        _ <- if isTradeOrAssetMutation then enforceTradePolicy(cfg, simulated, s"$upper $cleanPath") else IO.unit
+        env <- client.request(
+          method = upper,
+          path = cleanPath,
+          query = req.query,
+          headers = req.headers,
+          jsonBody = req.body,
+          session = sessionOpt,
+          simulatedOverride = Some(simulated),
+          checkSingleItemCode = false
+        )
+      yield OkxApiResponse(
+        status = env.status,
+        code = env.code,
+        msg = env.msg,
+        data = if req.unwrapData then env.data else env.raw
       )
-    yield OkxApiResponse(
-      status = env.status,
-      code = env.code,
-      msg = env.msg,
-      data = if req.unwrapData then env.data else env.raw
-    )
 
   // --- Market (Public) ---
 
@@ -451,7 +529,7 @@ final class OkxService private (
       }
     yield flattened.take(math.max(1, math.min(limit, 200)))
 
-  // --- Account (Private — Explicit Profile) ---
+  // --- Account (OAuth Bearer — Explicit Profile) ---
 
   def accountBalance(
       profile: String,
@@ -459,9 +537,9 @@ final class OkxService private (
       nonZeroOnly: Boolean = true
   ): IO[AccountBalance] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       query = optMap("ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT)))
-      data <- client.getPrivate(prof.credentials, "/api/v5/account/balance", query)
+      data <- client.getPrivate(session, "/api/v5/account/balance", query)
       first <- firstElement(data, "OKX returned empty account balance")
       c = first.hcursor
       rawDetails = c.downField("details").focus.flatMap(_.asArray).getOrElse(Vector.empty).map { d =>
@@ -502,14 +580,14 @@ final class OkxService private (
       posId: Option[String] = None
   ): IO[Vector[PositionInfo]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       cleanType <- cleanOpt(instType).traverse(normalizeInstType)
       query = optMap(
         "instType" -> cleanType,
         "instId" -> cleanOpt(instId).map(_.toUpperCase(Locale.ROOT)),
         "posId" -> cleanOpt(posId)
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/account/positions", query)
+      data <- client.getPrivate(session, "/api/v5/account/positions", query)
     yield data.asArray.getOrElse(Vector.empty).map(parsePosition)
 
   def accountBills(
@@ -521,7 +599,7 @@ final class OkxService private (
       limit: Int = 50
   ): IO[Vector[AccountBill]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       cleanType <- cleanOpt(instType).traverse(normalizeInstType)
       cap = math.max(1, math.min(limit, 100))
       query = optMap(
@@ -531,7 +609,7 @@ final class OkxService private (
         "type" -> cleanOpt(billType),
         "limit" -> Some(cap.toString)
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/account/bills", query)
+      data <- client.getPrivate(session, "/api/v5/account/bills", query)
     yield data.asArray.getOrElse(Vector.empty).map { j =>
       val c = j.hcursor
       AccountBill(
@@ -554,8 +632,8 @@ final class OkxService private (
 
   def accountSetLeverage(req: SetLeverageRequest): IO[Vector[LeverageSetting]] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "setLeverage")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "setLeverage")
       lever <- requirePositiveDecimal(req.lever, "lever")
       mode <- normalizeMarginMode(req.mgnMode)
       instIdOpt = cleanOpt(req.instId).map(_.toUpperCase(Locale.ROOT))
@@ -571,7 +649,7 @@ final class OkxService private (
         "ccy" -> ccyOpt.map(Json.fromString),
         "posSide" -> cleanOpt(req.posSide).map(s => Json.fromString(s.toLowerCase(Locale.ROOT)))
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/account/set-leverage", payload)
+      data <- client.postPrivate(session, "/api/v5/account/set-leverage", payload)
     yield data.asArray.getOrElse(Vector.empty).map { j =>
       val c = j.hcursor
       LeverageSetting(
@@ -583,12 +661,12 @@ final class OkxService private (
       )
     }
 
-  // --- Trade (Private — Explicit Profile) ---
+  // --- Trade (OAuth Bearer — Explicit Profile) ---
 
   def tradeOrder(req: PlaceOrderRequest): IO[OrderAck] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "trade.order")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "trade.order")
       id <- normalizeInstId(req.instId)
       inferredType = inferInstType(id)
       side <- normalizeSide(req.side)
@@ -621,7 +699,7 @@ final class OkxService private (
         "tag" -> cleanOpt(req.tag).map(Json.fromString),
         "attachAlgoOrds" -> attachJsonOpt
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/trade/order", payload, checkSingleItemCode = true)
+      data <- client.postPrivate(session, "/api/v5/trade/order", payload, checkSingleItemCode = true)
       first <- firstElement(data, "OKX returned empty order response")
       c = first.hcursor
     yield OrderAck(
@@ -636,8 +714,8 @@ final class OkxService private (
 
   def tradeCancel(req: CancelOrderRequest): IO[OrderAck] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "trade.cancel")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "trade.cancel")
       id <- normalizeInstId(req.instId)
       ordIdOpt = cleanOpt(req.ordId)
       clOrdIdOpt = cleanOpt(req.clOrdId)
@@ -650,7 +728,7 @@ final class OkxService private (
         "ordId" -> ordIdOpt.map(Json.fromString),
         "clOrdId" -> clOrdIdOpt.map(Json.fromString)
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/trade/cancel-order", payload, checkSingleItemCode = true)
+      data <- client.postPrivate(session, "/api/v5/trade/cancel-order", payload, checkSingleItemCode = true)
       first <- firstElement(data, "OKX returned empty cancel-order response")
       c = first.hcursor
     yield OrderAck(
@@ -665,8 +743,8 @@ final class OkxService private (
 
   def tradeAmend(req: AmendOrderRequest): IO[OrderAck] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "trade.amend")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "trade.amend")
       id <- normalizeInstId(req.instId)
       ordIdOpt = cleanOpt(req.ordId)
       clOrdIdOpt = cleanOpt(req.clOrdId)
@@ -687,7 +765,7 @@ final class OkxService private (
         "cxlOnFail" -> req.cxlOnFail.map(Json.fromBoolean),
         "reqId" -> cleanOpt(req.reqId).map(Json.fromString)
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/trade/amend-order", payload, checkSingleItemCode = true)
+      data <- client.postPrivate(session, "/api/v5/trade/amend-order", payload, checkSingleItemCode = true)
       first <- firstElement(data, "OKX returned empty amend-order response")
       c = first.hcursor
     yield OrderAck(
@@ -707,7 +785,7 @@ final class OkxService private (
       clOrdId: Option[String] = None
   ): IO[OrderDetail] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       id <- normalizeInstId(instId)
       ordIdOpt = cleanOpt(ordId)
       clOrdIdOpt = cleanOpt(clOrdId)
@@ -720,7 +798,7 @@ final class OkxService private (
         "ordId" -> ordIdOpt,
         "clOrdId" -> clOrdIdOpt
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/trade/order", query)
+      data <- client.getPrivate(session, "/api/v5/trade/order", query)
       first <- firstElement(data, s"Order not found on '$id'")
     yield parseOrderDetail(first)
 
@@ -732,7 +810,7 @@ final class OkxService private (
       limit: Int = 50
   ): IO[Vector[OrderDetail]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       cleanType <- cleanOpt(instType).traverse(normalizeInstType)
       cap = math.max(1, math.min(limit, 100))
       query = optMap(
@@ -741,7 +819,7 @@ final class OkxService private (
         "ordType" -> cleanOpt(ordType),
         "limit" -> Some(cap.toString)
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/trade/orders-pending", query)
+      data <- client.getPrivate(session, "/api/v5/trade/orders-pending", query)
     yield data.asArray.getOrElse(Vector.empty).map(parseOrderDetail)
 
   def tradeHistory(
@@ -753,7 +831,7 @@ final class OkxService private (
       limit: Int = 50
   ): IO[Vector[OrderDetail]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       iType <- normalizeInstType(instType)
       cap = math.max(1, math.min(limit, 100))
       query = optMap(
@@ -763,13 +841,13 @@ final class OkxService private (
         "state" -> cleanOpt(state),
         "limit" -> Some(cap.toString)
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/trade/orders-history", query)
+      data <- client.getPrivate(session, "/api/v5/trade/orders-history", query)
     yield data.asArray.getOrElse(Vector.empty).map(parseOrderDetail)
 
   def tradeAlgoOrder(req: PlaceAlgoOrderRequest): IO[AlgoOrderAck] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "trade.algoOrder")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "trade.algoOrder")
       id <- normalizeInstId(req.instId)
       tdMode <- normalizeTdMode(req.tdMode)
       side <- normalizeSide(req.side)
@@ -806,7 +884,7 @@ final class OkxService private (
         "callbackSpread" -> cleanOpt(req.callbackSpread).map(Json.fromString),
         "activePx" -> cleanOpt(req.activePx).map(Json.fromString)
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/trade/order-algo", payload, checkSingleItemCode = true)
+      data <- client.postPrivate(session, "/api/v5/trade/order-algo", payload, checkSingleItemCode = true)
       first <- firstElement(data, "OKX returned empty order-algo response")
       c = first.hcursor
     yield AlgoOrderAck(
@@ -818,8 +896,8 @@ final class OkxService private (
 
   def tradeCancelAlgo(req: CancelAlgoRequest): IO[Vector[AlgoOrderAck]] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "trade.cancelAlgo")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "trade.cancelAlgo")
       _ <-
         if req.orders.isEmpty || req.orders.size > 10 then
           IO.raiseError(OkxFailure("invalid_okx", "orders must contain between 1 and 10 algo items"))
@@ -831,7 +909,7 @@ final class OkxService private (
         yield Json.obj("instId" -> Json.fromString(id), "algoId" -> Json.fromString(algoId))
       }
       data <- client.postPrivate(
-        prof.credentials,
+        session,
         "/api/v5/trade/cancel-algos",
         Json.fromValues(items),
         checkSingleItemCode = items.size == 1
@@ -855,7 +933,7 @@ final class OkxService private (
       limit: Int = 50
   ): IO[Vector[AlgoOrderDetail]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       cleanType <- cleanOpt(instType).traverse(normalizeInstType)
       cap = math.max(1, math.min(limit, 100))
       query = optMap(
@@ -865,10 +943,10 @@ final class OkxService private (
         "algoId" -> cleanOpt(algoId),
         "limit" -> Some(cap.toString)
       )
-      data <- client.getPrivate(prof.credentials, "/api/v5/trade/orders-algo-pending", query)
+      data <- client.getPrivate(session, "/api/v5/trade/orders-algo-pending", query)
     yield data.asArray.getOrElse(Vector.empty).map(parseAlgoOrderDetail)
 
-  // --- Asset / Funding / Transfers / On-Chain Withdrawals (Explicit Profile) ---
+  // --- Asset / Funding & Transfers (OAuth Supported — Explicit Profile) ---
 
   def assetBalances(
       profile: String,
@@ -876,9 +954,9 @@ final class OkxService private (
       nonZeroOnly: Boolean = true
   ): IO[Vector[FundingBalance]] =
     for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       query = optMap("ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT)))
-      data <- client.getPrivate(prof.credentials, "/api/v5/asset/balances", query)
+      data <- client.getPrivate(session, "/api/v5/asset/balances", query)
       all = data.asArray.getOrElse(Vector.empty).map { j =>
         val c = j.hcursor
         FundingBalance(
@@ -890,59 +968,27 @@ final class OkxService private (
       }
     yield if nonZeroOnly then all.filter(b => bdOrZero(b.bal) != 0 || bdOrZero(b.frozenBal) != 0) else all
 
-  def assetCurrencies(profile: String, ccy: Option[String] = None): IO[Vector[CurrencyChainInfo]] =
+  def assetValuation(profile: String, ccy: String = "USD"): IO[AssetValuation] =
     for
-      (_, prof) <- requireProfile(profile)
-      query = optMap("ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT)))
-      data <- client.getPrivate(prof.credentials, "/api/v5/asset/currencies", query)
-    yield data.asArray.getOrElse(Vector.empty).map { j =>
-      val c = j.hcursor
-      CurrencyChainInfo(
-        ccy = str(c, "ccy"),
-        name = str(c, "name"),
-        chain = str(c, "chain"),
-        canDep = boolStr(c, "canDep"),
-        canWd = boolStr(c, "canWd"),
-        canInternal = boolStr(c, "canInternal"),
-        minDep = optStr(c, "minDep"),
-        minWd = optStr(c, "minWd"),
-        maxWd = optStr(c, "maxWd"),
-        wdTickSz = optStr(c, "wdTickSz"),
-        minFee = optStr(c, "minFee"),
-        maxFee = optStr(c, "maxFee"),
-        mainNet = boolStr(c, "mainNet")
-      )
-    }
-
-  def assetDepositAddress(
-      profile: String,
-      ccy: String,
-      chain: Option[String] = None
-  ): IO[Vector[DepositAddressInfo]] =
-    for
-      (_, prof) <- requireProfile(profile)
+      (_, _, session) <- requireSession(profile)
       cleanCcy <- requireNonBlank(ccy, "ccy").map(_.toUpperCase(Locale.ROOT))
-      data <- client.getPrivate(prof.credentials, "/api/v5/asset/deposit-address", Map("ccy" -> cleanCcy))
-      all = data.asArray.getOrElse(Vector.empty).map { j =>
-        val c = j.hcursor
-        DepositAddressInfo(
-          ccy = str(c, "ccy", cleanCcy),
-          chain = str(c, "chain"),
-          addr = str(c, "addr"),
-          tag = optStr(c, "tag"),
-          memo = optStr(c, "memo"),
-          pmtId = optStr(c, "pmtId"),
-          selected = boolStr(c, "selected"),
-          to = optStr(c, "to")
-        )
-      }
-      chainFilter = cleanOpt(chain)
-    yield chainFilter.fold(all)(ch => all.filter(_.chain.equalsIgnoreCase(ch)))
+      data <- client.getPrivate(session, "/api/v5/asset/asset-valuation", Map("ccy" -> cleanCcy))
+      first <- firstElement(data, "OKX returned empty asset valuation")
+      c = first.hcursor
+      det = c.downField("details")
+    yield AssetValuation(
+      totalBal = str(c, "totalBal", "0"),
+      ccy = cleanCcy,
+      funding = det.get[String]("funding").toOption.map(_.trim).filter(_.nonEmpty),
+      trading = det.get[String]("trading").toOption.map(_.trim).filter(_.nonEmpty),
+      earn = det.get[String]("earn").toOption.map(_.trim).filter(_.nonEmpty),
+      ts = str(c, "ts")
+    )
 
   def assetTransfer(req: TransferRequest): IO[TransferResult] =
     for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceTradePolicy(cfg, prof.simulated, "asset.transfer")
+      (cfg, _, session) <- requireSession(req.profile)
+      _ <- enforceTradePolicy(cfg, session.simulated, "asset.transfer")
       cleanCcy <- requireNonBlank(req.ccy, "ccy").map(_.toUpperCase(Locale.ROOT))
       amt <- requirePositiveDecimal(req.amt, "amt")
       fromCode <- normalizeAccountEndpoint(req.from, "from")
@@ -959,7 +1005,7 @@ final class OkxService private (
         "toInstId" -> cleanOpt(req.toInstId).map(s => Json.fromString(s.toUpperCase(Locale.ROOT))),
         "clientId" -> clientIdOpt.map(Json.fromString)
       )
-      data <- client.postPrivate(prof.credentials, "/api/v5/asset/transfer", payload)
+      data <- client.postPrivate(session, "/api/v5/asset/transfer", payload)
       first <- firstElement(data, "OKX returned empty asset transfer response")
       c = first.hcursor
     yield TransferResult(
@@ -971,139 +1017,22 @@ final class OkxService private (
       clientId = optStr(c, "clientId")
     )
 
-  def assetWithdraw(req: WithdrawRequest): IO[WithdrawAck] =
-    for
-      (cfg, prof) <- requireProfile(req.profile)
-      _ <- enforceWithdrawalPolicy(cfg, prof.simulated)
-      cleanCcy <- requireNonBlank(req.ccy, "ccy").map(_.toUpperCase(Locale.ROOT))
-      amt <- requirePositiveDecimal(req.amt, "amt")
-      toAddr <- requireNonBlank(req.toAddr, "toAddr")
-      destCode <- normalizeWithdrawDest(req.dest)
-      feeOpt <- cleanOpt(req.fee).traverse(requireNonNegativeDecimal(_, "fee"))
-      clientIdOpt <- cleanOpt(req.clientId).traverse(validateClOrdId(_, "clientId"))
-      payload = jsonFields(
-        "ccy" -> Some(Json.fromString(cleanCcy)),
-        "amt" -> Some(Json.fromString(amt)),
-        "dest" -> Some(Json.fromString(destCode)),
-        "toAddr" -> Some(Json.fromString(toAddr)),
-        "chain" -> cleanOpt(req.chain).map(Json.fromString),
-        "fee" -> feeOpt.map(Json.fromString),
-        "areaCode" -> cleanOpt(req.areaCode).map(Json.fromString),
-        "toAddrType" -> cleanOpt(req.toAddrType).map(Json.fromString),
-        "clientId" -> clientIdOpt.map(Json.fromString),
-        "rcvrInfo" -> req.rcvrInfo
-      )
-      data <- client.postPrivate(prof.credentials, "/api/v5/asset/withdrawal", payload)
-      first <- firstElement(data, "OKX returned empty withdrawal response")
-      c = first.hcursor
-    yield WithdrawAck(
-      wdId = str(c, "wdId"),
-      ccy = str(c, "ccy", cleanCcy),
-      amt = str(c, "amt", amt),
-      chain = optStr(c, "chain").orElse(cleanOpt(req.chain)),
-      clientId = optStr(c, "clientId")
-    )
+  // --- Public Realtime WebSocket Stream & Watch ---
 
-  def assetCancelWithdraw(profile: String, wdId: String): IO[CancelWithdrawResult] =
-    for
-      (cfg, prof) <- requireProfile(profile)
-      _ <- enforceWithdrawalPolicy(cfg, prof.simulated)
-      cleanId <- requireNonBlank(wdId, "wdId")
-      payload = Json.obj("wdId" -> Json.fromString(cleanId))
-      data <- client.postPrivate(prof.credentials, "/api/v5/asset/cancel-withdrawal", payload)
-      first <- firstElement(data, "OKX returned empty cancel-withdrawal response")
-    yield CancelWithdrawResult(str(first.hcursor, "wdId", cleanId))
-
-  def assetDepositHistory(
-      profile: String,
-      ccy: Option[String] = None,
-      txId: Option[String] = None,
-      state: Option[String] = None,
-      limit: Int = 50
-  ): IO[Vector[DepositRecord]] =
-    for
-      (_, prof) <- requireProfile(profile)
-      cap = math.max(1, math.min(limit, 100))
-      query = optMap(
-        "ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT)),
-        "txId" -> cleanOpt(txId),
-        "state" -> cleanOpt(state),
-        "limit" -> Some(cap.toString)
-      )
-      data <- client.getPrivate(prof.credentials, "/api/v5/asset/deposit-history", query)
-    yield data.asArray.getOrElse(Vector.empty).map { j =>
-      val c = j.hcursor
-      DepositRecord(
-        depId = str(c, "depId"),
-        ccy = str(c, "ccy"),
-        chain = str(c, "chain"),
-        amt = str(c, "amt"),
-        from = optStr(c, "from"),
-        to = optStr(c, "to"),
-        txId = optStr(c, "txId"),
-        state = str(c, "state"),
-        actualDepBlkConfirm = optStr(c, "actualDepBlkConfirm"),
-        ts = str(c, "ts")
-      )
-    }
-
-  def assetWithdrawalHistory(
-      profile: String,
-      ccy: Option[String] = None,
-      wdId: Option[String] = None,
-      clientId: Option[String] = None,
-      txId: Option[String] = None,
-      state: Option[String] = None,
-      limit: Int = 50
-  ): IO[Vector[WithdrawalRecord]] =
-    for
-      (_, prof) <- requireProfile(profile)
-      cap = math.max(1, math.min(limit, 100))
-      query = optMap(
-        "ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT)),
-        "wdId" -> cleanOpt(wdId),
-        "clientId" -> cleanOpt(clientId),
-        "txId" -> cleanOpt(txId),
-        "state" -> cleanOpt(state),
-        "limit" -> Some(cap.toString)
-      )
-      data <- client.getPrivate(prof.credentials, "/api/v5/asset/withdrawal-history", query)
-    yield data.asArray.getOrElse(Vector.empty).map { j =>
-      val c = j.hcursor
-      WithdrawalRecord(
-        wdId = str(c, "wdId"),
-        clientId = optStr(c, "clientId"),
-        ccy = str(c, "ccy"),
-        chain = str(c, "chain"),
-        amt = str(c, "amt"),
-        fee = optStr(c, "fee"),
-        feeCcy = optStr(c, "feeCcy"),
-        from = optStr(c, "from"),
-        to = str(c, "to"),
-        txId = optStr(c, "txId"),
-        state = str(c, "state"),
-        ts = str(c, "ts")
-      )
-    }
-
-  // --- Realtime WebSocket Stream & Watch ---
-
-  private def prepareStream(
+  private def preparePublicStream(
       channel: String,
       instId: Option[String],
       instType: Option[String],
       instFamily: Option[String],
-      ccy: Option[String],
       scope: Option[String],
-      profile: Option[String],
-      simulated: Option[Boolean],
+      simulated: Boolean,
       maxEvents: Option[Int],
       duration: Option[String],
       maxDurationCap: Option[FiniteDuration]
-  ): IO[(String, Boolean, Stream[IO, OkxStreamEvent])] =
+  ): IO[(String, Stream[IO, OkxStreamEvent])] =
     for
       cleanCh <- requireNonBlank(channel, "channel")
-      (resolvedScope, needsAuth) <- IO.fromEither(OkxClient.inferScopeAndAuth(cleanCh, scope))
+      resolvedScope <- IO.fromEither(OkxClient.inferPublicScope(cleanCh, scope))
       cleanType <- cleanOpt(instType).traverse(normalizeInstType)
       _ <- maxEvents.traverse_ { n =>
         if n <= 0 then IO.raiseError(OkxFailure("invalid_okx", s"maxEvents must be >= 1, got $n"))
@@ -1118,72 +1047,46 @@ final class OkxService private (
         if d > cap then IO.raiseError(OkxFailure("invalid_okx", s"duration '$d' exceeds maximum allowed $cap"))
         else IO.unit
       }
-      credAndSim <-
-        if needsAuth then
-          cleanOpt(profile) match
-            case None =>
-              IO.raiseError(OkxFailure("invalid_okx", s"profile must be explicitly specified for private WebSocket channel '$cleanCh'"))
-            case Some(pName) =>
-              requireProfile(pName).map { (_, prof) =>
-                val sim = simulated.getOrElse(prof.simulated)
-                (Some(prof.credentials.copy(simulated = sim)), sim)
-              }
-        else
-          cleanOpt(profile) match
-            case Some(pName) =>
-              requireProfile(pName).map { (_, prof) =>
-                (None, simulated.getOrElse(prof.simulated))
-              }
-            case None =>
-              IO.pure((None, simulated.getOrElse(false)))
-      (credOpt, isSim) = credAndSim
       argFields = optMap(
         "instType" -> cleanType,
         "instId" -> cleanOpt(instId).map(_.toUpperCase(Locale.ROOT)),
-        "instFamily" -> cleanOpt(instFamily).map(_.toUpperCase(Locale.ROOT)),
-        "ccy" -> cleanOpt(ccy).map(_.toUpperCase(Locale.ROOT))
+        "instFamily" -> cleanOpt(instFamily).map(_.toUpperCase(Locale.ROOT))
       )
-      baseStream = client.streamChannel(cleanCh, argFields, resolvedScope, credOpt, isSim)
+      baseStream = client.streamPublicChannel(cleanCh, argFields, resolvedScope, simulated)
       cappedCount = maxEvents.fold(baseStream)(n => baseStream.take(n.toLong))
       cappedBoth = parsedDurOpt.fold(cappedCount)(d => cappedCount.interruptAfter(d))
-    yield (resolvedScope, isSim, cappedBoth)
+    yield (resolvedScope, cappedBoth)
 
   def stream(
       channel: String,
       instId: Option[String] = None,
       instType: Option[String] = None,
       instFamily: Option[String] = None,
-      ccy: Option[String] = None,
       scope: Option[String] = None,
-      profile: Option[String] = None,
-      simulated: Option[Boolean] = None,
+      simulated: Boolean = false,
       maxEvents: Option[Int] = None,
       duration: Option[String] = None
   ): IO[SSE[OkxStreamEvent]] =
-    prepareStream(channel, instId, instType, instFamily, ccy, scope, profile, simulated, maxEvents, duration, None)
-      .map((_, _, s) => SSE(s))
+    preparePublicStream(channel, instId, instType, instFamily, scope, simulated, maxEvents, duration, None)
+      .map((_, s) => SSE(s))
 
   def watch(
       channel: String,
       instId: Option[String] = None,
       instType: Option[String] = None,
       instFamily: Option[String] = None,
-      ccy: Option[String] = None,
       scope: Option[String] = None,
-      profile: Option[String] = None,
-      simulated: Option[Boolean] = None,
+      simulated: Boolean = false,
       maxEvents: Int = 5,
       duration: String = "5s"
   ): IO[WatchResult] =
     for
-      (resolvedScope, isSim, s) <- prepareStream(
+      (resolvedScope, s) <- preparePublicStream(
         channel = channel,
         instId = instId,
         instType = instType,
         instFamily = instFamily,
-        ccy = ccy,
         scope = scope,
-        profile = profile,
         simulated = simulated,
         maxEvents = Some(math.max(1, math.min(maxEvents, 200))),
         duration = Some(duration),
@@ -1193,7 +1096,7 @@ final class OkxService private (
     yield WatchResult(
       channel = channel.trim,
       scope = resolvedScope,
-      simulated = isSim,
+      simulated = simulated,
       count = collected.size,
       events = collected
     )
@@ -1208,13 +1111,12 @@ final class OkxService private (
       posMode: String,
       perm: String,
       kycLv: Option[String],
-      ip: Option[String],
       label: Option[String]
   )
 
-  private def fetchAccountConfig(cred: OkxCredentials): IO[RawAccountConfig] =
+  private def fetchAccountConfig(session: OkxAuthSession): IO[RawAccountConfig] =
     for
-      data <- client.getPrivate(cred, "/api/v5/account/config")
+      data <- client.getPrivate(session, "/api/v5/account/config")
       first <- firstElement(data, "OKX account/config returned empty data")
       c = first.hcursor
       lv = str(c, "acctLv", "1")
@@ -1224,9 +1126,8 @@ final class OkxService private (
       acctLv = lv,
       acctMode = describeAcctLv(lv),
       posMode = str(c, "posMode", "net_mode"),
-      perm = str(c, "perm", "read_only"),
+      perm = str(c, "perm", "read_only,trade"),
       kycLv = optStr(c, "kycLv"),
-      ip = optStr(c, "ip"),
       label = optStr(c, "label")
     )
 
@@ -1342,7 +1243,9 @@ object OkxService:
     ProfileSummary(
       name = p.name,
       simulated = p.simulated,
-      maskedApiKey = OkxClient.maskApiKey(p.apiKey),
+      apiBase = p.apiBase,
+      scopes = p.scopes,
+      tokenExpiresAt = p.expiresAtEpochSec.map(s => Instant.ofEpochSecond(s).toString),
       uid = p.uid,
       mainUid = p.mainUid,
       acctLv = p.acctLv,
@@ -1424,12 +1327,6 @@ object OkxService:
       case "trading" | "18" => IO.pure("18")
       case other            => IO.raiseError(OkxFailure("invalid_okx", s"Invalid $field account '$raw' (expected 'funding'/'6' or 'trading'/'18')"))
 
-  private def normalizeWithdrawDest(raw: String): IO[String] =
-    Option(raw).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("") match
-      case "on_chain" | "on-chain" | "onchain" | "4" => IO.pure("4")
-      case "internal" | "3"                          => IO.pure("3")
-      case other => IO.raiseError(OkxFailure("invalid_okx", s"Invalid withdrawal dest '$raw' (expected 'on_chain'/'4' or 'internal'/'3')"))
-
   private def parsePositiveBigDecimal(raw: String, field: String): IO[BigDecimal] =
     parseBigDecimalOpt(raw) match
       case Some(bd) if bd > 0 => IO.pure(bd)
@@ -1437,11 +1334,6 @@ object OkxService:
 
   private def requirePositiveDecimal(raw: String, field: String): IO[String] =
     parsePositiveBigDecimal(raw, field).map(_ => raw.trim)
-
-  private def requireNonNegativeDecimal(raw: String, field: String): IO[String] =
-    parseBigDecimalOpt(raw) match
-      case Some(bd) if bd >= 0 => IO.pure(raw.trim)
-      case _                   => IO.raiseError(OkxFailure("invalid_okx", s"$field must be a non-negative decimal number (got '$raw')"))
 
   private def formatDecimal(bd: BigDecimal): String =
     bd.bigDecimal.stripTrailingZeros().toPlainString

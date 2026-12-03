@@ -11,13 +11,10 @@ import java.io.{ByteArrayOutputStream, InputStream}
 import java.net.{InetSocketAddress, ProxySelector, URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException, WebSocket}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.time.{Duration as JDuration, Instant, ZoneOffset}
-import java.time.format.DateTimeFormatter
-import java.util.{Base64, Locale}
+import java.time.Duration as JDuration
+import java.util.Locale
 import java.util.concurrent.{CompletableFuture, CompletionStage, ConcurrentLinkedQueue}
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.concurrent.TimeoutException
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -33,8 +30,7 @@ final case class OkxEnvelope(
 
 final class OkxClient private (
     config: IO[OkxConfig],
-    cachedClient: AtomicReference[(String, HttpClient)],
-    timeOffsetMs: AtomicLong
+    cachedClient: AtomicReference[(String, HttpClient)]
 ):
   import OkxClient.*
 
@@ -48,7 +44,7 @@ final class OkxClient private (
         if current != null && current._1 == normalized then current._2
         else
           val builder = HttpClient.newBuilder()
-            .connectTimeout(JDuration.ofSeconds(15))
+            .connectTimeout(JDuration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER)
           if normalized.nonEmpty then
             val uri = URI.create(normalized)
@@ -80,18 +76,160 @@ final class OkxClient private (
 
   def currentConfig: IO[OkxConfig] = config
 
+  // --- OAuth 2.0 RFC 7591 DCR + RFC 8628 Device Flow ---
+
+  def registerOAuthClient: IO[OAuthClientRegistration] =
+    config.flatMap { cfg =>
+      val payload = Json.obj(
+        "client_name" -> Json.fromString("okx-cli"),
+        "is_okx_cli" -> Json.fromBoolean(true)
+      )
+      sendRawOAuth(cfg, "/api/v5/mcp/auth/register", "application/json", payload.noSpaces).flatMap { (status, json) =>
+        val c = json.hcursor
+        c.get[String]("client_id").toOption.map(_.trim).filter(_.nonEmpty) match
+          case Some(cid) if status >= 200 && status < 300 =>
+            val secret = c.get[String]("client_secret").toOption.map(_.trim).filter(_.nonEmpty)
+            val issuedAt = c.get[Long]("client_id_issued_at").toOption
+            IO.pure(OAuthClientRegistration(cid, secret, issuedAt))
+          case _ =>
+            val msg = c.get[String]("error_description").toOption
+              .orElse(c.get[String]("msg").toOption)
+              .getOrElse(json.noSpaces.take(200))
+            IO.raiseError(OkxFailure("okx_upstream", s"OKX OAuth client registration failed (HTTP $status): $msg"))
+      }
+    }
+
+  def startDeviceAuthorization(
+      clientId: String,
+      scope: String = defaultOAuthScopes
+  ): IO[DeviceAuthChallenge] =
+    config.flatMap { cfg =>
+      val payload = Json.obj(
+        "client_id" -> Json.fromString(clientId),
+        "scope" -> Json.fromString(scope)
+      )
+      sendRawOAuth(cfg, "/api/v5/mcp/auth/device/authorize", "application/json", payload.noSpaces).flatMap { (status, json) =>
+        val c = json.hcursor
+        val dCode = c.get[String]("deviceCode").toOption.orElse(c.get[String]("device_code").toOption).map(_.trim).filter(_.nonEmpty)
+        val uCode = c.get[String]("userCode").toOption.orElse(c.get[String]("user_code").toOption).map(_.trim).filter(_.nonEmpty)
+        val url = c.get[String]("url").toOption
+          .orElse(c.get[String]("verification_uri_complete").toOption)
+          .orElse(c.get[String]("verification_uri").toOption)
+          .map(_.trim)
+          .filter(_.nonEmpty)
+        val expiresIn = math.max(30, c.get[Int]("expiresIn").orElse(c.get[Int]("expires_in")).getOrElse(600))
+        val interval = math.max(1, c.get[Int]("interval").getOrElse(5))
+        (dCode, uCode, url) match
+          case (Some(dc), Some(uc), Some(u)) if status >= 200 && status < 300 =>
+            IO.pure(DeviceAuthChallenge(dc, uc, u, expiresIn, interval))
+          case _ =>
+            val msg = c.get[String]("error_description").toOption
+              .orElse(c.get[String]("msg").toOption)
+              .getOrElse(json.noSpaces.take(200))
+            IO.raiseError(OkxFailure("okx_upstream", s"OKX device authorization start failed (HTTP $status): $msg"))
+      }
+    }
+
+  /** Returns `Left("authorization_pending")` or `Left("slow_down")`, `Right(tokens)` on success, or raises `OkxFailure`. */
+  def pollDeviceToken(
+      reg: OAuthClientRegistration,
+      deviceCode: String
+  ): IO[Either[String, OAuthTokenSet]] =
+    config.flatMap { cfg =>
+      val pairs = Vector(
+        "client_id" -> reg.clientId,
+        "device_code" -> deviceCode,
+        "grant_type" -> "urn:ietf:params:oauth:grant-type:device_code"
+      ) ++ reg.clientSecret.map("client_secret" -> _).toVector
+      sendRawOAuth(cfg, "/api/v5/mcp/auth/token", "application/x-www-form-urlencoded", encodeForm(pairs)).flatMap { (status, json) =>
+        val c = json.hcursor
+        c.get[String]("access_token").toOption.map(_.trim).filter(_.nonEmpty) match
+          case Some(at) if status >= 200 && status < 300 =>
+            IO.pure(Right(parseTokenSet(at, c, None)))
+          case _ =>
+            val err = c.get[String]("error").toOption.getOrElse("")
+            val desc = c.get[String]("error_description").toOption.filter(_.nonEmpty).getOrElse(err)
+            err match
+              case "authorization_pending" | "slow_down" => IO.pure(Left(err))
+              case "access_denied" =>
+                IO.raiseError(OkxFailure("okx_forbidden", "OKX device authorization was denied in browser"))
+              case "expired_token" =>
+                IO.raiseError(OkxFailure("okx_timeout", "OKX device code expired before authorization completed"))
+              case _ =>
+                IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX device token exchange failed (HTTP $status): $desc"))
+      }
+    }
+
+  def refreshOAuthToken(
+      clientId: String,
+      clientSecret: Option[String],
+      refreshToken: String
+  ): IO[OAuthTokenSet] =
+    config.flatMap { cfg =>
+      val pairs = Vector(
+        "grant_type" -> "refresh_token",
+        "client_id" -> clientId,
+        "refresh_token" -> refreshToken
+      ) ++ clientSecret.map("client_secret" -> _).toVector
+      sendRawOAuth(cfg, "/api/v5/mcp/auth/token", "application/x-www-form-urlencoded", encodeForm(pairs)).flatMap { (status, json) =>
+        val c = json.hcursor
+        c.get[String]("access_token").toOption.map(_.trim).filter(_.nonEmpty) match
+          case Some(at) if status >= 200 && status < 300 =>
+            IO.pure(parseTokenSet(at, c, Some(refreshToken)))
+          case _ =>
+            val err = c.get[String]("error_description").toOption
+              .orElse(c.get[String]("error").toOption)
+              .getOrElse(json.noSpaces.take(200))
+            IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX OAuth token refresh failed (HTTP $status: $err); re-run login for this profile"))
+      }
+    }
+
+  private def sendRawOAuth(
+      cfg: OkxConfig,
+      path: String,
+      contentType: String,
+      bodyText: String
+  ): IO[(Int, Json)] =
+    val (_, fullUrl) = buildPathAndUrl(cfg.apiBase, path, Map.empty)
+    val timeoutMs = Contracts.parseDuration(cfg.timeout).toMillis
+    val req = HttpRequest.newBuilder(URI.create(fullUrl))
+      .timeout(JDuration.ofMillis(math.max(5000L, timeoutMs)))
+      .header("Accept", "application/json")
+      .header("Content-Type", contentType)
+      .header("User-Agent", "groot-okx/1.0")
+      .POST(HttpRequest.BodyPublishers.ofByteArray(bodyText.getBytes(UTF_8)))
+      .build()
+    for
+      hc <- clientFor(cfg.proxyUrl)
+      resp <- IO.fromCompletableFuture(IO(hc.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream())))
+        .timeoutTo((timeoutMs + 2000L).millis, IO.raiseError(new TimeoutException(s"OKX OAuth request timed out ($path)")))
+        .adaptError {
+          case e: HttpTimeoutException => OkxFailure("okx_timeout", s"OKX OAuth timed out ($path): ${e.getMessage}")
+          case e: TimeoutException     => OkxFailure("okx_timeout", e.getMessage)
+          case e: OkxFailure           => e
+          case e                       => OkxFailure("okx_upstream", s"OKX OAuth network error ($path): ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
+        }
+      bytes <- readBounded(resp.body(), cfg.maxJsonBytes, s"POST $path")
+      raw = new String(bytes, UTF_8)
+      parsed <- IO.fromEither(parseJson(raw)).adaptError { _ =>
+        OkxFailure("okx_upstream", s"OKX OAuth returned non-JSON response (HTTP ${resp.statusCode()} on $path): ${raw.take(200)}")
+      }
+    yield (resp.statusCode(), parsed)
+
+  // --- Standard OKX v5 REST ---
+
   def getPublic(path: String, query: Map[String, String] = Map.empty, simulated: Boolean = false): IO[Json] =
     request(
       method = "GET",
       path = path,
       query = query,
-      credentials = None,
+      session = None,
       simulatedOverride = Some(simulated),
       checkSingleItemCode = false
     ).map(_.data)
 
   def getPrivate(
-      credentials: OkxCredentials,
+      session: OkxAuthSession,
       path: String,
       query: Map[String, String] = Map.empty
   ): IO[Json] =
@@ -99,12 +237,12 @@ final class OkxClient private (
       method = "GET",
       path = path,
       query = query,
-      credentials = Some(credentials),
+      session = Some(session),
       checkSingleItemCode = false
     ).map(_.data)
 
   def postPrivate(
-      credentials: OkxCredentials,
+      session: OkxAuthSession,
       path: String,
       body: Json,
       checkSingleItemCode: Boolean = true
@@ -113,7 +251,7 @@ final class OkxClient private (
       method = "POST",
       path = path,
       jsonBody = Some(body),
-      credentials = Some(credentials),
+      session = Some(session),
       checkSingleItemCode = checkSingleItemCode
     ).map(_.data)
 
@@ -123,7 +261,7 @@ final class OkxClient private (
       query: Map[String, String] = Map.empty,
       headers: Map[String, String] = Map.empty,
       jsonBody: Option[Json] = None,
-      credentials: Option[OkxCredentials] = None,
+      session: Option[OkxAuthSession] = None,
       simulatedOverride: Option[Boolean] = None,
       checkSingleItemCode: Boolean = false
   ): IO[OkxEnvelope] =
@@ -137,7 +275,7 @@ final class OkxClient private (
         val (requestPath, fullUrl) = buildPathAndUrl(cfg.apiBase, path, query)
         val timeoutMs = Contracts.parseDuration(cfg.timeout).toMillis
         val bodyText = jsonBody.map(_.noSpaces).getOrElse("")
-        val simulated = simulatedOverride.getOrElse(credentials.exists(_.simulated))
+        val simulated = simulatedOverride.getOrElse(session.exists(_.simulated))
         executeWithRetry(
           cfg = cfg,
           upperMethod = upper,
@@ -146,36 +284,13 @@ final class OkxClient private (
           extraHeaders = headers,
           bodyText = bodyText,
           hasBody = jsonBody.nonEmpty,
-          credentials = credentials,
+          session = session,
           simulated = simulated,
           timeoutMs = timeoutMs,
           checkSingleItemCode = checkSingleItemCode,
-          attempt = 0,
-          resyncedClock = false
+          attempt = 0
         )
       }
-
-  private def syncServerTime(cfg: OkxConfig): IO[Unit] =
-    val (_, url) = buildPathAndUrl(cfg.apiBase, "/api/v5/public/time", Map.empty)
-    val req = HttpRequest.newBuilder(URI.create(url))
-      .timeout(JDuration.ofSeconds(10))
-      .header("Accept", "application/json")
-      .header("User-Agent", "groot-okx/1.0")
-      .GET()
-      .build()
-    clientFor(cfg.proxyUrl).flatMap { hc =>
-      IO.fromCompletableFuture(IO(hc.sendAsync(req, HttpResponse.BodyHandlers.ofString(UTF_8))))
-        .timeout(10.seconds)
-        .flatMap { resp =>
-          parseJson(resp.body()).toOption
-            .flatMap(_.hcursor.downField("data").downArray.get[String]("ts").toOption)
-            .flatMap(_.toLongOption) match
-            case Some(serverMs) =>
-              IO(timeOffsetMs.set(serverMs - System.currentTimeMillis()))
-            case None => IO.unit
-        }
-        .handleError(_ => ())
-    }
 
   private def executeWithRetry(
       cfg: OkxConfig,
@@ -185,16 +300,13 @@ final class OkxClient private (
       extraHeaders: Map[String, String],
       bodyText: String,
       hasBody: Boolean,
-      credentials: Option[OkxCredentials],
+      session: Option[OkxAuthSession],
       simulated: Boolean,
       timeoutMs: Long,
       checkSingleItemCode: Boolean,
-      attempt: Int,
-      resyncedClock: Boolean
+      attempt: Int
   ): IO[OkxEnvelope] =
     val buildReq = IO {
-      val nowMs = System.currentTimeMillis() + timeOffsetMs.get()
-      val isoTs = formatIsoTimestamp(nowMs)
       val builder = HttpRequest.newBuilder(URI.create(fullUrl))
         .timeout(JDuration.ofMillis(math.max(1000L, timeoutMs)))
         .header("Accept", "application/json")
@@ -206,12 +318,8 @@ final class OkxClient private (
       if simulated then
         builder.header("x-simulated-trading", "1")
 
-      credentials.foreach { cred =>
-        val sign = signRest(cred.secretKey, isoTs, upperMethod, requestPath, if hasBody then bodyText else "")
-        builder.header("OK-ACCESS-KEY", cred.apiKey)
-        builder.header("OK-ACCESS-SIGN", sign)
-        builder.header("OK-ACCESS-TIMESTAMP", isoTs)
-        builder.header("OK-ACCESS-PASSPHRASE", cred.passphrase)
+      session.foreach { auth =>
+        builder.header("Authorization", s"Bearer ${auth.accessToken}")
       }
 
       extraHeaders.foreach { (k, v) =>
@@ -252,23 +360,11 @@ final class OkxClient private (
       val topCode = parsedOpt.flatMap(_.hcursor.get[String]("code").toOption).getOrElse("")
       val topMsg = parsedOpt.flatMap(_.hcursor.get[String]("msg").toOption).getOrElse("")
 
-      // Clock skew auto-sync on 50112
-      if topCode == "50112" && !resyncedClock then
-        syncServerTime(cfg) *> (
-          if upperMethod == "GET" then
-            executeWithRetry(
-              cfg, upperMethod, requestPath, fullUrl, extraHeaders, bodyText, hasBody,
-              credentials, simulated, timeoutMs, checkSingleItemCode, attempt, resyncedClock = true
-            )
-          else
-            IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX timestamp skew detected and calibrated (code 50112: $topMsg); please retry the request"))
-        )
-      // Rate limit retry on idempotent GET
-      else if (status == 429 || topCode == "50011") && upperMethod == "GET" && attempt < 2 && cfg.maxRateLimitWaitMs >= 500 then
+      if (status == 429 || topCode == "50011") && upperMethod == "GET" && attempt < 2 && cfg.maxRateLimitWaitMs >= 500 then
         val waitMs = math.min(cfg.maxRateLimitWaitMs.toLong, 500L * (1L << attempt))
         IO.sleep(waitMs.millis) *> executeWithRetry(
           cfg, upperMethod, requestPath, fullUrl, extraHeaders, bodyText, hasBody,
-          credentials, simulated, timeoutMs, checkSingleItemCode, attempt + 1, resyncedClock
+          session, simulated, timeoutMs, checkSingleItemCode, attempt + 1
         )
       else
         parsedOpt match
@@ -302,16 +398,15 @@ final class OkxClient private (
                   IO.pure(OkxEnvelope(status, hdrs, topCode, topMsg, dataJson, json))
     }
 
-  /** Subscribe to an OKX v5 WebSocket channel and emit live events as an `fs2.Stream`. */
-  def streamChannel(
+  /** Subscribe to a public OKX v5 WebSocket channel and emit live events as an `fs2.Stream`. */
+  def streamPublicChannel(
       channel: String,
       subArgFields: Map[String, String],
       scope: String,
-      credentials: Option[OkxCredentials],
       simulated: Boolean
   ): Stream[IO, OkxStreamEvent] =
     Stream.eval(config).flatMap { cfg =>
-      val wsUrl = selectWsUrl(cfg, scope, simulated)
+      val wsUrl = selectPublicWsUrl(cfg, scope, simulated)
       val subArgJson = Json.fromFields(
         (("channel" -> Json.fromString(channel)) +: subArgFields.toVector.filter(_._2.nonEmpty).map((k, v) => k -> Json.fromString(v)))
       )
@@ -320,7 +415,7 @@ final class OkxClient private (
         "args" -> Json.arr(subArgJson)
       ).noSpaces
 
-      Stream.resource(openWsSession(cfg, wsUrl, channel, subscribeMsg, credentials)).flatMap { holder =>
+      Stream.resource(openWsSession(cfg, wsUrl, channel, subscribeMsg)).flatMap { holder =>
         Stream.repeatEval(holder.pollNext).unNoneTerminate
       }
     }
@@ -329,8 +424,7 @@ final class OkxClient private (
       cfg: OkxConfig,
       wsUrl: String,
       channel: String,
-      subscribeMsg: String,
-      credentials: Option[OkxCredentials]
+      subscribeMsg: String
   ): Resource[IO, WsSessionListener] =
     for
       sendGate <- Resource.eval(Semaphore[IO](1))
@@ -347,25 +441,6 @@ final class OkxClient private (
           ).adaptError { e =>
             OkxFailure("okx_upstream", s"Failed to connect to OKX WebSocket ($wsUrl): ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
           }
-          _ <- credentials match
-            case None => IO.unit
-            case Some(cred) =>
-              val tsSec = ((System.currentTimeMillis() + timeOffsetMs.get()) / 1000L).toString
-              val sign = signWsLogin(cred.secretKey, tsSec)
-              val loginMsg = Json.obj(
-                "op" -> Json.fromString("login"),
-                "args" -> Json.arr(
-                  Json.obj(
-                    "apiKey" -> Json.fromString(cred.apiKey),
-                    "passphrase" -> Json.fromString(cred.passphrase),
-                    "timestamp" -> Json.fromString(tsSec),
-                    "sign" -> Json.fromString(sign)
-                  )
-                )
-              ).noSpaces
-              sendWsText(ws, sendGate, loginMsg) *>
-                IO.fromCompletableFuture(IO.pure(holder.loginFuture))
-                  .timeoutTo(15.seconds, IO.raiseError(OkxFailure("okx_timeout", "OKX WebSocket login timed out")))
           _ <- sendWsText(ws, sendGate, subscribeMsg) *>
             IO.fromCompletableFuture(IO.pure(holder.subFuture))
               .timeoutTo(15.seconds, IO.raiseError(OkxFailure("okx_timeout", s"OKX WebSocket subscribe timed out for channel '$channel'")))
@@ -391,27 +466,18 @@ final class OkxClient private (
     }
 
 object OkxClient:
+  val defaultOAuthScopes: String = "live:read live:trade"
   private val allowedMethods = Set("GET", "POST", "PUT", "DELETE")
-  private val isoFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
 
-  val privateChannels: Set[String] = Set(
+  private val unsupportedPrivateWsChannels: Set[String] = Set(
     "account",
     "positions",
     "balance_and_position",
     "orders",
-    "liquidation-warning",
-    "account-greeks",
-    "rfqs",
-    "quotes",
-    "struc-block-trades",
-    "spot-grid-orders-algo",
-    "contract-grid-orders-algo",
-    "moon-grid-orders-algo"
-  )
-
-  val businessPrivateChannels: Set[String] = Set(
     "orders-algo",
     "algo-advance",
+    "liquidation-warning",
+    "account-greeks",
     "deposit-info",
     "withdrawal-info",
     "grid-orders-spot",
@@ -419,31 +485,34 @@ object OkxClient:
     "grid-orders-moon",
     "grid-positions",
     "grid-sub-orders",
-    "algo-recurring-buy"
+    "spot-grid-orders-algo",
+    "contract-grid-orders-algo",
+    "moon-grid-orders-algo",
+    "algo-recurring-buy",
+    "rfqs",
+    "quotes",
+    "struc-block-trades"
   )
 
-  def inferScopeAndAuth(channel: String, explicitScope: Option[String]): Either[OkxFailure, (String, Boolean)] =
+  def inferPublicScope(channel: String, explicitScope: Option[String]): Either[OkxFailure, String] =
     val ch = Option(channel).map(_.trim).getOrElse("")
     if ch.isEmpty then Left(OkxFailure("invalid_okx", "channel must not be blank"))
+    else if unsupportedPrivateWsChannels.contains(ch) then
+      Left(OkxFailure("invalid_okx", s"Private WebSocket channel '$ch' is not supported; query REST okx.account.* or okx.trade.* instead"))
     else
       val normScope = explicitScope.map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("auto")
       normScope match
-        case "public"   => Right(("public", false))
-        case "private"  => Right(("private", true))
-        case "business" => Right(("business", businessPrivateChannels.contains(ch)))
+        case "public"   => Right("public")
+        case "business" => Right("business")
         case "auto" =>
-          if privateChannels.contains(ch) then Right(("private", true))
-          else if businessPrivateChannels.contains(ch) then Right(("business", true))
-          else if ch.startsWith("candle") || ch.startsWith("index-candle") || ch.startsWith("mark-price-candle") ||
-            ch == "trades-all" || ch.startsWith("sprd-") then Right(("business", false))
-          else Right(("public", false))
+          if ch.startsWith("candle") || ch.startsWith("index-candle") || ch.startsWith("mark-price-candle") ||
+            ch == "trades-all" || ch.startsWith("sprd-") then Right("business")
+          else Right("public")
         case other =>
-          Left(OkxFailure("invalid_okx", s"Unsupported stream scope '$other' (expected auto, public, private or business)"))
+          Left(OkxFailure("invalid_okx", s"Unsupported stream scope '$other' (expected auto, public or business)"))
 
-  def selectWsUrl(cfg: OkxConfig, scope: String, simulated: Boolean): String =
+  def selectPublicWsUrl(cfg: OkxConfig, scope: String, simulated: Boolean): String =
     (scope, simulated) match
-      case ("private", true)   => cfg.wsSimulatedPrivateUrl
-      case ("private", false)  => cfg.wsPrivateUrl
       case ("business", true)  => cfg.wsSimulatedBusinessUrl
       case ("business", false) => cfg.wsBusinessUrl
       case (_, true)           => cfg.wsSimulatedPublicUrl
@@ -451,27 +520,27 @@ object OkxClient:
 
   def resource(config: IO[OkxConfig]): Resource[IO, OkxClient] =
     Resource.make(
-      IO(new OkxClient(config, new AtomicReference[(String, HttpClient)](null), new AtomicLong(0L)))
+      IO(new OkxClient(config, new AtomicReference[(String, HttpClient)](null)))
     )(_.shutdown)
 
-  def formatIsoTimestamp(epochMillis: Long): String =
-    isoFormatter.format(Instant.ofEpochMilli(epochMillis))
+  private def encodeForm(pairs: Vector[(String, String)]): String =
+    pairs.map { (k, v) =>
+      s"${URLEncoder.encode(k, UTF_8)}=${URLEncoder.encode(v, UTF_8)}"
+    }.mkString("&")
 
-  def signHmacSha256Base64(secretKey: String, message: String): String =
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(new SecretKeySpec(secretKey.getBytes(UTF_8), "HmacSHA256"))
-    Base64.getEncoder.encodeToString(mac.doFinal(message.getBytes(UTF_8)))
-
-  def signRest(secretKey: String, timestamp: String, upperMethod: String, requestPathWithQuery: String, body: String): String =
-    signHmacSha256Base64(secretKey, s"$timestamp$upperMethod$requestPathWithQuery$body")
-
-  def signWsLogin(secretKey: String, timestampSec: String): String =
-    signHmacSha256Base64(secretKey, s"${timestampSec}GET/users/self/verify")
-
-  def maskApiKey(apiKey: String): String =
-    val clean = Option(apiKey).map(_.trim).getOrElse("")
-    if clean.length <= 8 then "***"
-    else s"${clean.take(4)}...${clean.takeRight(4)}"
+  private def parseTokenSet(
+      accessToken: String,
+      c: io.circe.HCursor,
+      fallbackRefreshToken: Option[String]
+  ): OAuthTokenSet =
+    val rt = c.get[String]("refresh_token").toOption.map(_.trim).filter(_.nonEmpty).orElse(fallbackRefreshToken)
+    val expiresIn = c.get[Long]("expires_in").orElse(c.get[Long]("expiresIn")).getOrElse(3600L)
+    val scopes = c.get[String]("scope").toOption.toVector
+      .flatMap(_.split("[\\s,]+"))
+      .map(_.trim)
+      .filter(_.nonEmpty)
+      .distinct
+    OAuthTokenSet(accessToken, rt, math.max(60L, expiresIn), scopes)
 
   def validatePath(path: String): IO[Unit] =
     val p = Option(path).map(_.trim).getOrElse("")
@@ -515,12 +584,11 @@ object OkxClient:
     }
 
   private val unauthCodes: Set[String] = Set(
-    "50101", "50102", "50103", "50104", "50105", "50111", "50112", "50113", "50119",
-    "60001", "60002", "60003", "60004", "60005", "60006", "60007", "60008", "60009", "60024"
+    "50101", "50102", "50103", "50104", "50105", "50111", "50112", "50113", "50119", "50125"
   )
 
   private val forbiddenCodes: Set[String] = Set(
-    "50100", "50110", "50120", "51020", "58102"
+    "50100", "50110", "50120", "51020", "51155", "51734", "58102"
   )
 
   private val notFoundCodes: Set[String] = Set(
@@ -574,7 +642,6 @@ object OkxClient:
       defaultChannel: String,
       maxBytes: Int
   ) extends WebSocket.Listener:
-    val loginFuture: CompletableFuture[Unit] = new CompletableFuture[Unit]()
     val subFuture: CompletableFuture[Unit] = new CompletableFuture[Unit]()
 
     private val lock = new AnyRef
@@ -626,13 +693,11 @@ object OkxClient:
 
     def closeQuietly(): Unit =
       if closing.compareAndSet(false, true) then
-        loginFuture.completeExceptionally(OkxFailure("okx_upstream", "OKX WebSocket session closed"))
         subFuture.completeExceptionally(OkxFailure("okx_upstream", "OKX WebSocket session closed"))
         enqueue(Right(None))
 
     private def failSession(err: OkxFailure): Unit =
       if closing.compareAndSet(false, true) then
-        loginFuture.completeExceptionally(err)
         subFuture.completeExceptionally(err)
         enqueue(Left(err))
         enqueue(Right(None))
@@ -668,20 +733,12 @@ object OkxClient:
         case Right(json) =>
           val cur = json.hcursor
           cur.get[String]("event").toOption match
-            case Some("login") =>
-              val code = cur.get[String]("code").toOption.getOrElse("0")
-              val msg = cur.get[String]("msg").toOption.getOrElse("")
-              if code == "0" then
-                loginFuture.complete(())
-              else
-                loginFuture.completeExceptionally(classifyOkxError(401, code, msg, json, "ws login"))
             case Some("subscribe") =>
               subFuture.complete(())
             case Some("error") =>
               val code = cur.get[String]("code").toOption.getOrElse("")
               val msg = cur.get[String]("msg").toOption.getOrElse("WebSocket error")
               val err = classifyOkxError(400, code, msg, json, "ws")
-              loginFuture.completeExceptionally(err)
               subFuture.completeExceptionally(err)
               failSession(err)
             case Some("channel-conn-count") | Some("channel-conn-count-error") | Some("notice") =>
@@ -712,7 +769,6 @@ object OkxClient:
     override def onClose(ws: WebSocket, statusCode: Int, reason: String): CompletionStage[?] =
       if closing.compareAndSet(false, true) then
         val err = OkxFailure("okx_upstream", s"OKX WebSocket closed ($statusCode): $reason")
-        loginFuture.completeExceptionally(err)
         subFuture.completeExceptionally(err)
         enqueue(Right(None))
       CompletableFuture.completedFuture(null)

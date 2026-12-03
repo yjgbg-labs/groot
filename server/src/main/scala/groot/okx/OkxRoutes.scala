@@ -1,23 +1,23 @@
 package groot.okx
 
 import framework.http.ErrorBody
-import framework.rpc.{CommandsScope, SSE}
+import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 
 object OkxRoutes:
   def register(service: OkxService)(using CommandsScope): Unit = commands("okx") {
-    description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, on-chain withdrawals and live streams")
+    description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow")
     exposeOn(cli, codemode, graaljs)
 
     val invalid = response.json[ErrorBody](400) { description("Invalid OKX parameter, missing explicit profile, sizing error or rejected business request") }
-    val unauth = response.json[ErrorBody](401) { description("OKX profile not found or API key/signature/passphrase invalid") }
-    val forbidden = response.json[ErrorBody](403) { description("OKX API key lacks permission, IP restricted, or blocked by local tradePolicy/allowWithdrawal") }
-    val missing = response.json[ErrorBody](404) { description("OKX instrument, order, profile or resource not found") }
+    val unauth = response.json[ErrorBody](401) { description("OKX profile not found or OAuth token invalid/expired") }
+    val forbidden = response.json[ErrorBody](403) { description("OKX authorization denied, insufficient scope, regional restriction, or blocked by local tradePolicy") }
+    val missing = response.json[ErrorBody](404) { description("OKX instrument, order or resource not found") }
     val conflict = response.json[ErrorBody](409) { description("OKX duplicate clOrdId/clientId or state conflict") }
     val large = response.json[ErrorBody](413) { description("OKX response or WebSocket frame exceeds maxJsonBytes") }
     val rateLimited = response.json[ErrorBody](429) { description("OKX API rate limit exceeded") }
-    val upstream = response.json[ErrorBody](502) { description("OKX REST or WebSocket upstream error") }
-    val timedOut = response.json[ErrorBody](504) { description("OKX REST or WebSocket request timed out") }
+    val upstream = response.json[ErrorBody](502) { description("OKX REST, OAuth or WebSocket upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("OKX request or device code authorization timed out") }
 
     recover { case e: OkxFailure =>
       val b = ErrorBody(e.code, e.getMessage)
@@ -33,48 +33,43 @@ object OkxRoutes:
         case _                     => upstream(b)
     }
 
-    command[WhoamiResult]("login") {
+    command[SSE[PlainText]]("login") {
       exposeOn(cli)
-      description("Verify OKX API credentials against account/config and save under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
+      description("Log in to OKX via interactive browser OAuth Device Flow and persist under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
       val profile = param[String]("profile", "Explicit profile name to save (e.g. main, sub1, demo)") { minLength(1); maxLength(64) }
-      val apiKey = param[String]("apiKey", "OKX API Key") { minLength(4) }
-      val secretKey = param[String]("secretKey", "OKX Secret Key") { minLength(4) }
-      val passphrase = param[String]("passphrase", "OKX API Passphrase") { minLength(1) }
       val simulated = param[Boolean]("simulated", "Enable OKX demo/simulated trading mode (x-simulated-trading: 1)") { default(false) }
       val label = param[Option[String]]("label", "Optional human-readable note for this profile")
-      handle { service.login(profile.value, apiKey.value, secretKey.value, passphrase.value, simulated.value, label.value) }
+      handle { service.login(profile.value, simulated.value, label.value) }
     }
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Remove an explicitly named OKX credential profile from $GROOT_HOME/okx/state.json")
+      description("Remove an explicitly named OKX OAuth profile from $GROOT_HOME/okx/state.json")
       val profile = param[String]("profile", "Explicit profile name to remove") { minLength(1); maxLength(64) }
       handle { service.logout(profile.value) }
     }
 
     command[WhoamiResult]("whoami") {
-      description("Inspect a named OKX profile, account mode, permissions and local trade/withdrawal policy")
-      val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+      description("Inspect a named OKX OAuth profile, token expiry, account mode, permissions and local tradePolicy")
+      val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
       handle { service.whoami(profile.value) }
     }
 
     command[OkxApiResponse]("api") {
-      description("Send a raw OKX v5 REST request; requires explicit profile when auth=true")
+      description("Send a raw OKX v5 REST request with optional OAuth Bearer token; requires explicit profile when auth=true")
       val input = body[OkxApiRequest]("HTTP method, /api/v5/* path, query, headers, JSON body, auth flag and explicit profile (required when auth=true)")
       handle { service.api(input.value) }
     }
 
     command[SSE[OkxStreamEvent]]("stream") {
       exposeOn(cli)
-      description("Stream real-time OKX v5 WebSocket events as SSE; private channels require an explicit profile")
-      val channel = param[String]("channel", "OKX WS channel (e.g. tickers, books5, trades, candle1m, account, positions, orders)") { minLength(1) }
+      description("Stream real-time public OKX v5 WebSocket events (tickers, books5, trades, candle1m, funding-rate, liquidation-orders) as SSE")
+      val channel = param[String]("channel", "Public OKX WS channel (e.g. tickers, books5, trades, candle1m, funding-rate, liquidation-orders)") { minLength(1) }
       val instId = param[Option[String]]("instId", "Optional instrument ID (e.g. BTC-USDT or BTC-USDT-SWAP)")
       val instType = param[Option[String]]("instType", "Optional instrument type (SPOT, MARGIN, SWAP, FUTURES, OPTION)")
       val instFamily = param[Option[String]]("instFamily", "Optional instrument family (e.g. BTC-USDT)")
-      val ccy = param[Option[String]]("ccy", "Optional currency filter for private account channel")
-      val scope = param[Option[String]]("scope", "WS endpoint scope: auto (default), public, private or business")
-      val profile = param[Option[String]]("profile", "Explicit credential profile name (required for private channels)")
-      val simulated = param[Option[Boolean]]("simulated", "Override simulated/demo WebSocket endpoint")
+      val scope = param[Option[String]]("scope", "Public WS endpoint scope: auto (default), public or business")
+      val simulated = param[Boolean]("simulated", "Connect to simulated/demo public WebSocket endpoint") { default(false) }
       val maxEvents = param[Option[Int]]("maxEvents", "Optional maximum number of events before closing")
       val duration = param[Option[String]]("duration", "Optional stream duration before closing (e.g. 10s, 5m)")
       handle {
@@ -83,9 +78,7 @@ object OkxRoutes:
           instId = instId.value,
           instType = instType.value,
           instFamily = instFamily.value,
-          ccy = ccy.value,
           scope = scope.value,
-          profile = profile.value,
           simulated = simulated.value,
           maxEvents = maxEvents.value,
           duration = duration.value
@@ -94,15 +87,13 @@ object OkxRoutes:
     }
 
     command[WatchResult]("watch") {
-      description("Collect a bounded batch of live OKX v5 WebSocket events and return structured JSON; private channels require an explicit profile")
-      val channel = param[String]("channel", "OKX WS channel (e.g. tickers, books5, trades, candle1m, account, positions, orders)") { minLength(1) }
+      description("Collect a bounded batch of live public OKX v5 WebSocket events and return structured JSON")
+      val channel = param[String]("channel", "Public OKX WS channel (e.g. tickers, books5, trades, candle1m, funding-rate, liquidation-orders)") { minLength(1) }
       val instId = param[Option[String]]("instId", "Optional instrument ID (e.g. BTC-USDT or BTC-USDT-SWAP)")
       val instType = param[Option[String]]("instType", "Optional instrument type (SPOT, MARGIN, SWAP, FUTURES, OPTION)")
       val instFamily = param[Option[String]]("instFamily", "Optional instrument family (e.g. BTC-USDT)")
-      val ccy = param[Option[String]]("ccy", "Optional currency filter for private account channel")
-      val scope = param[Option[String]]("scope", "WS endpoint scope: auto (default), public, private or business")
-      val profile = param[Option[String]]("profile", "Explicit credential profile name (required for private channels)")
-      val simulated = param[Option[Boolean]]("simulated", "Override simulated/demo WebSocket endpoint")
+      val scope = param[Option[String]]("scope", "Public WS endpoint scope: auto (default), public or business")
+      val simulated = param[Boolean]("simulated", "Connect to simulated/demo public WebSocket endpoint") { default(false) }
       val maxEvents = param[Int]("maxEvents", "Maximum events to collect before returning") { default(5); minimum(1); maximum(200) }
       val duration = param[String]("duration", "Maximum wait window (up to 60s, e.g. 5s, 15s)") { default("5s"); minLength(2) }
       handle {
@@ -111,9 +102,7 @@ object OkxRoutes:
           instId = instId.value,
           instType = instType.value,
           instFamily = instFamily.value,
-          ccy = ccy.value,
           scope = scope.value,
-          profile = profile.value,
           simulated = simulated.value,
           maxEvents = maxEvents.value,
           duration = duration.value
@@ -122,9 +111,9 @@ object OkxRoutes:
     }
 
     commands("profile") {
-      description("Inspect saved OKX credential profiles (every private operation requires specifying profile explicitly)")
+      description("Inspect saved OKX OAuth profiles (every authenticated operation requires specifying profile explicitly)")
       command[Vector[ProfileSummary]]("list") {
-        description("List saved OKX profiles with masked API keys, account modes and simulation flags")
+        description("List saved OKX OAuth profiles with UID, account mode, scopes, expiry and simulation flags")
         handle { service.profileList }
       }
     }
@@ -212,14 +201,14 @@ object OkxRoutes:
       description("Inspect unified trading account equity, derivative positions, bills and leverage settings")
       command[AccountBalance]("balance") {
         description("Read unified trading account total USD equity, margin ratio and per-currency breakdown")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val ccy = param[Option[String]]("ccy", "Optional comma-separated currency filter (e.g. BTC,ETH,USDT)")
         val nonZeroOnly = param[Boolean]("nonZeroOnly", "Omit zero-balance currencies") { default(true) }
         handle { service.accountBalance(profile.value, ccy.value, nonZeroOnly.value) }
       }
       command[Vector[PositionInfo]]("positions") {
         description("List open derivative/margin positions with mark price, liquidation price and unrealized PnL")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val instType = param[Option[String]]("instType", "Optional filter: MARGIN, SWAP, FUTURES or OPTION")
         val instId = param[Option[String]]("instId", "Optional instrument ID filter")
         val posId = param[Option[String]]("posId", "Optional position ID filter")
@@ -227,7 +216,7 @@ object OkxRoutes:
       }
       command[Vector[AccountBill]]("bills") {
         description("Read recent unified account ledger bills (trades, funding fees, transfers, liquidations)")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val instType = param[Option[String]]("instType", "Optional instrument type filter")
         val ccy = param[Option[String]]("ccy", "Optional currency filter")
         val mgnMode = param[Option[String]]("mgnMode", "Optional margin mode filter: isolated or cross")
@@ -261,7 +250,7 @@ object OkxRoutes:
       }
       command[OrderDetail]("get") {
         description("Inspect a single order by instId and ordId or clOrdId")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val instId = param[String]("instId", "Instrument ID") { minLength(3) }
         val ordId = param[Option[String]]("ordId", "OKX order ID")
         val clOrdId = param[Option[String]]("clOrdId", "Client-supplied order ID")
@@ -269,7 +258,7 @@ object OkxRoutes:
       }
       command[Vector[OrderDetail]]("openOrders") {
         description("List currently open (pending/partially filled) orders")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val instType = param[Option[String]]("instType", "Optional filter: SPOT, MARGIN, SWAP, FUTURES or OPTION")
         val instId = param[Option[String]]("instId", "Optional instrument ID filter")
         val ordType = param[Option[String]]("ordType", "Optional order type filter")
@@ -278,7 +267,7 @@ object OkxRoutes:
       }
       command[Vector[OrderDetail]]("history") {
         description("List recent completed/canceled historical orders (last 7 days)")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val instType = param[String]("instType", "Instrument type: SPOT, MARGIN, SWAP, FUTURES or OPTION") { default("SPOT") }
         val instId = param[Option[String]]("instId", "Optional instrument ID filter")
         val ordType = param[Option[String]]("ordType", "Optional order type filter")
@@ -298,7 +287,7 @@ object OkxRoutes:
       }
       command[Vector[AlgoOrderDetail]]("openAlgoOrders") {
         description("List pending algorithmic orders")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val ordType = param[String]("ordType", "Algo order type: conditional, oco, trigger, move_order_stop or twap") { default("conditional") }
         val instType = param[Option[String]]("instType", "Optional instrument type filter")
         val instId = param[Option[String]]("instId", "Optional instrument ID filter")
@@ -309,62 +298,24 @@ object OkxRoutes:
     }
 
     commands("asset") {
-      description("Manage OKX funding balances, chain fee specs, deposit addresses, account transfers and on-chain/internal withdrawals")
+      description("Inspect OKX funding balances, total cross-account valuation and internal account transfers")
       command[Vector[FundingBalance]]("balances") {
         description("Read funding account balances")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
         val ccy = param[Option[String]]("ccy", "Optional comma-separated currency filter (e.g. USDT,BTC)")
         val nonZeroOnly = param[Boolean]("nonZeroOnly", "Omit zero-balance currencies") { default(true) }
         handle { service.assetBalances(profile.value, ccy.value, nonZeroOnly.value) }
       }
-      command[Vector[CurrencyChainInfo]]("currencies") {
-        description("List currency network chains, deposit/withdrawal availability, minimum withdrawal limits and network fees")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
-        val ccy = param[Option[String]]("ccy", "Optional comma-separated currency filter (e.g. USDT,USDC,BTC)")
-        handle { service.assetCurrencies(profile.value, ccy.value) }
-      }
-      command[Vector[DepositAddressInfo]]("depositAddress") {
-        description("Read deposit addresses and memo/tag metadata for a currency")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
-        val ccy = param[String]("ccy", "Currency symbol (e.g. USDT, BTC)") { minLength(1) }
-        val chain = param[Option[String]]("chain", "Optional exact chain filter (e.g. USDT-TRC20, USDT-Arbitrum One)")
-        handle { service.assetDepositAddress(profile.value, ccy.value, chain.value) }
+      command[AssetValuation]("valuation") {
+        description("Read total asset valuation across funding, trading and earn accounts")
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val ccy = param[String]("ccy", "Valuation unit currency (e.g. USD, USDT, BTC, CNY)") { default("USD"); minLength(2) }
+        handle { service.assetValuation(profile.value, ccy.value) }
       }
       command[TransferResult]("transfer") {
         description("Transfer funds between funding ('funding'/'6') and trading ('trading'/'18') accounts or sub-accounts")
         val input = body[TransferRequest]("Explicit profile, currency, amount, from/to accounts ('funding' or 'trading'), optional subAcct and clientId")
         handle { service.assetTransfer(input.value) }
-      }
-      command[WithdrawAck]("withdraw") {
-        description("Submit an on-chain ('on_chain'/'4') or internal ('internal'/'3') withdrawal from the funding account")
-        val input = body[WithdrawRequest]("Explicit profile, currency, amount, toAddr, dest ('on_chain' or 'internal'), optional chain, fee, clientId and rcvrInfo")
-        handle { service.assetWithdraw(input.value) }
-      }
-      command[CancelWithdrawResult]("cancelWithdraw") {
-        description("Cancel a pending withdrawal before on-chain broadcast")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
-        val wdId = param[String]("wdId", "Withdrawal ID") { minLength(1) }
-        handle { service.assetCancelWithdraw(profile.value, wdId.value) }
-      }
-      command[Vector[DepositRecord]]("depositHistory") {
-        description("List recent deposit records with block confirmation status")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
-        val ccy = param[Option[String]]("ccy", "Optional currency filter")
-        val txId = param[Option[String]]("txId", "Optional on-chain transaction hash filter")
-        val state = param[Option[String]]("state", "Optional deposit state filter")
-        val limit = param[Int]("limit", "Maximum records to return (1-100)") { default(50); minimum(1); maximum(100) }
-        handle { service.assetDepositHistory(profile.value, ccy.value, txId.value, state.value, limit.value) }
-      }
-      command[Vector[WithdrawalRecord]]("withdrawalHistory") {
-        description("List recent on-chain and internal withdrawal records")
-        val profile = param[String]("profile", "Explicit OKX credential profile name") { minLength(1); maxLength(64) }
-        val ccy = param[Option[String]]("ccy", "Optional currency filter")
-        val wdId = param[Option[String]]("wdId", "Optional withdrawal ID filter")
-        val clientId = param[Option[String]]("clientId", "Optional client-supplied withdrawal ID filter")
-        val txId = param[Option[String]]("txId", "Optional on-chain transaction hash filter")
-        val state = param[Option[String]]("state", "Optional withdrawal state filter")
-        val limit = param[Int]("limit", "Maximum records to return (1-100)") { default(50); minimum(1); maximum(100) }
-        handle { service.assetWithdrawalHistory(profile.value, ccy.value, wdId.value, clientId.value, txId.value, state.value, limit.value) }
       }
     }
   }
