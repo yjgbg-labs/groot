@@ -15,6 +15,7 @@ import groot.graaljs.GraalJsConfig
 import groot.http.HttpConfig
 import groot.kv.KvConfig
 import groot.mihomo.MihomoConfig
+import groot.mijia.MijiaConfig
 import groot.notify.NotifyConfig
 import groot.okx.OkxConfig
 import groot.shell.ShellConfig
@@ -44,6 +45,7 @@ final case class ApplicationConfig(
     adb: AdbConfig = AdbConfig(),
     cloudflare: CloudflareConfig = CloudflareConfig(),
     okx: OkxConfig = OkxConfig(),
+    mijia: MijiaConfig = MijiaConfig(),
     autobot: AutobotConfig = AutobotConfig()
 ) derives JsonModel, Validator
 
