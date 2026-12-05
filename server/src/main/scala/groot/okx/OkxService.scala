@@ -51,15 +51,35 @@ final class OkxService private (
             IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$pName' not found (no profiles logged in; run 'groot okx login --profile $pName' in terminal)"))
           else
             IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX profile '$pName' not found (available: ${st.profiles.map(_.name).mkString(", ")})"))
-      nowSec <- IO.realTimeInstant.map(_.getEpochSecond)
-      prof <-
-        if needsRefresh(initialProf, nowSec) then refreshProfileLocked(pName, nowSec)
-        else IO.pure(initialProf)
-      sim = simulatedOverride.getOrElse(prof.simulated)
-    yield (cfg, prof, OkxAuthSession(prof.accessToken, sim))
+      sim = simulatedOverride.getOrElse(initialProf.simulated)
+      profAndCreds <-
+        if initialProf.resolvedAuthType == "api_key" then
+          (
+            cleanOpt(initialProf.apiKey),
+            cleanOpt(initialProf.secretKey),
+            cleanOpt(initialProf.passphrase)
+          ) match
+            case (Some(ak), Some(sk), Some(pp)) =>
+              IO.pure((initialProf, OkxCredentials.ApiKeyHmac(ak, sk, pp)))
+            case _ =>
+              IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX API key profile '$pName' is missing apiKey/secretKey/passphrase; re-run login for '$pName'"))
+        else
+          for
+            nowSec <- IO.realTimeInstant.map(_.getEpochSecond)
+            prof <-
+              if needsRefresh(initialProf, nowSec) then refreshProfileLocked(pName, nowSec)
+              else IO.pure(initialProf)
+            at <- cleanOpt(prof.accessToken) match
+              case Some(tok) => IO.pure(tok)
+              case None      => IO.raiseError(OkxFailure("okx_unauthenticated", s"OKX OAuth profile '$pName' has no access token; re-run 'groot okx login --profile $pName'"))
+          yield (prof, OkxCredentials.OAuthBearer(at))
+      (prof, creds) = profAndCreds
+    yield (cfg, prof, OkxAuthSession(creds, sim))
 
   private def needsRefresh(prof: StoredOkxProfile, nowEpochSec: Long): Boolean =
-    prof.refreshToken.exists(_.nonEmpty) && prof.expiresAtEpochSec.exists(exp => nowEpochSec + 300L >= exp)
+    prof.resolvedAuthType == "oauth" &&
+      prof.refreshToken.exists(_.nonEmpty) &&
+      prof.expiresAtEpochSec.exists(exp => nowEpochSec + 300L >= exp)
 
   private def refreshProfileLocked(profileName: String, nowEpochSec: Long): IO[StoredOkxProfile] =
     mutex.lock.surround {
@@ -71,14 +91,13 @@ final class OkxService private (
         updatedProf <-
           if !needsRefresh(prof, nowEpochSec) then IO.pure(prof)
           else
-            prof.refreshToken.filter(_.nonEmpty) match
-              case None => IO.pure(prof)
-              case Some(rt) =>
+            (cleanOpt(prof.clientId), prof.refreshToken.filter(_.nonEmpty)) match
+              case (Some(cid), Some(rt)) =>
                 for
-                  tokenSet <- client.refreshOAuthToken(prof.clientId, prof.clientSecret, rt)
+                  tokenSet <- client.refreshOAuthToken(cid, prof.clientSecret, rt)
                   refreshedNow <- IO.realTimeInstant
                   nextProf = prof.copy(
-                    accessToken = tokenSet.accessToken,
+                    accessToken = Some(tokenSet.accessToken),
                     refreshToken = tokenSet.refreshToken.orElse(prof.refreshToken),
                     expiresAtEpochSec = Some(refreshedNow.getEpochSecond + tokenSet.expiresInSec),
                     scopes = if tokenSet.scopes.nonEmpty then tokenSet.scopes else prof.scopes,
@@ -90,6 +109,7 @@ final class OkxService private (
                   )
                   _ <- writeDisk(stateFile, nextState) *> stateRef.set(nextState)
                 yield nextProf
+              case _ => IO.pure(prof)
       yield updatedProf
     }
 
@@ -125,67 +145,145 @@ final class OkxService private (
   def login(
       profileName: String,
       simulated: Boolean = false,
-      label: Option[String] = None
+      label: Option[String] = None,
+      apiKey: Option[String] = None,
+      secretKey: Option[String] = None,
+      passphrase: Option[String] = None
   ): IO[SSE[PlainText]] =
-    for
-      pName <- validateProfileName(profileName)
-      cfg <- config
-      baseKey = cfg.apiBase.trim.stripSuffix("/").toLowerCase(Locale.ROOT)
-      reg0 <- ensureOAuthClient(baseKey, forceNew = false)
-      regAndChallenge <- client.startDeviceAuthorization(reg0.clientId, OkxClient.defaultOAuthScopes)
-        .map(ch => (reg0, ch))
-        .recoverWith { case _: OkxFailure =>
-          ensureOAuthClient(baseKey, forceNew = true).flatMap { freshReg =>
-            client.startDeviceAuthorization(freshReg.clientId, OkxClient.defaultOAuthScopes).map(ch => (freshReg, ch))
-          }
-        }
-      (reg, challenge) = regAndChallenge
-      promptStream = Stream.emits(
-        List(
-          s"! One-time device code: ${challenge.userCode}",
-          s"Open ${challenge.verificationUrl} in your browser to authorize",
-          s"Waiting for authorization for profile '$pName' (expires in ${challenge.expiresIn}s, Ctrl+C to cancel)..."
-        )
-      )
-      finishStream = Stream.eval {
-        (for
-          start <- IO.realTimeInstant
-          deadline = start.plusSeconds(challenge.expiresIn.toLong)
-          tokens <- pollUntilAuthorized(reg, challenge.deviceCode, challenge.intervalSec.seconds, deadline)
-          acctCfg <- fetchAccountConfig(OkxAuthSession(tokens.accessToken, simulated))
-          doneAt <- IO.realTimeInstant
-          cleanLabel = label.map(_.trim).filter(_.nonEmpty).orElse(acctCfg.label)
-          effectiveScopes = if tokens.scopes.nonEmpty then tokens.scopes else Vector("live:read", "live:trade")
-          stored = StoredOkxProfile(
-            name = pName,
-            clientId = reg.clientId,
-            clientSecret = reg.clientSecret,
-            accessToken = tokens.accessToken,
-            refreshToken = tokens.refreshToken,
-            expiresAtEpochSec = Some(doneAt.getEpochSecond + tokens.expiresInSec),
-            scopes = effectiveScopes,
-            apiBase = Some(cfg.apiBase),
-            simulated = simulated,
-            uid = Some(acctCfg.uid),
-            mainUid = acctCfg.mainUid,
-            acctLv = Some(acctCfg.acctLv),
-            acctMode = Some(acctCfg.acctMode),
-            posMode = Some(acctCfg.posMode),
-            perm = Some(acctCfg.perm),
-            label = cleanLabel,
-            updatedAt = Some(doneAt.toString)
-          )
-          _ <- modifyState { prev =>
-            val kept = prev.profiles.filterNot(_.name == pName)
-            prev.copy(
-              profiles = (kept :+ stored).sortBy(_.name),
-              updatedAt = Some(doneAt.toString)
+    val akOpt = cleanOpt(apiKey)
+    val skOpt = cleanOpt(secretKey)
+    val ppOpt = cleanOpt(passphrase)
+    if akOpt.isDefined || skOpt.isDefined || ppOpt.isDefined then
+      (akOpt, skOpt, ppOpt) match
+        case (Some(ak), Some(sk), Some(pp)) =>
+          loginKey(LoginKeyRequest(profileName, ak, sk, pp, simulated, label)).map { res =>
+            SSE(
+              Stream.emit(
+                PlainText(
+                  s"✓ Logged in to OKX profile '${res.profile}' via API Key (uid=${res.uid}, mode=${res.acctMode}, perm=${res.perm}, simulated=${res.simulated})"
+                )
+              )
             )
           }
-        yield s"✓ Logged in to OKX profile '$pName' (uid=${acctCfg.uid}, mode=${acctCfg.acctMode}, simulated=$simulated, scopes=${effectiveScopes.mkString(" ")})")
-          .handleError(e => s"✗ ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
+        case _ =>
+          IO.raiseError(
+            OkxFailure("invalid_okx", "API Key login requires all three of --apiKey, --secretKey and --passphrase (or omit all three for browser OAuth Device Flow)")
+          )
+    else
+      for
+        pName <- validateProfileName(profileName)
+        cfg <- config
+        baseKey = cfg.apiBase.trim.stripSuffix("/").toLowerCase(Locale.ROOT)
+        reg0 <- ensureOAuthClient(baseKey, forceNew = false)
+        regAndChallenge <- client.startDeviceAuthorization(reg0.clientId, OkxClient.defaultOAuthScopes)
+          .map(ch => (reg0, ch))
+          .recoverWith { case _: OkxFailure =>
+            ensureOAuthClient(baseKey, forceNew = true).flatMap { freshReg =>
+              client.startDeviceAuthorization(freshReg.clientId, OkxClient.defaultOAuthScopes).map(ch => (freshReg, ch))
+            }
+          }
+        (reg, challenge) = regAndChallenge
+        promptStream = Stream.emits(
+          List(
+            s"! One-time device code: ${challenge.userCode}",
+            s"Open ${challenge.verificationUrl} in your browser to authorize",
+            s"Waiting for authorization for profile '$pName' (expires in ${challenge.expiresIn}s, Ctrl+C to cancel)..."
+          )
+        )
+        finishStream = Stream.eval {
+          (for
+            start <- IO.realTimeInstant
+            deadline = start.plusSeconds(challenge.expiresIn.toLong)
+            tokens <- pollUntilAuthorized(reg, challenge.deviceCode, challenge.intervalSec.seconds, deadline)
+            acctCfg <- fetchAccountConfig(OkxAuthSession.oauth(tokens.accessToken, simulated))
+            doneAt <- IO.realTimeInstant
+            cleanLabel = label.map(_.trim).filter(_.nonEmpty).orElse(acctCfg.label)
+            effectiveScopes = if tokens.scopes.nonEmpty then tokens.scopes else Vector("live:read", "live:trade")
+            stored = StoredOkxProfile(
+              name = pName,
+              authType = Some("oauth"),
+              clientId = Some(reg.clientId),
+              clientSecret = reg.clientSecret,
+              accessToken = Some(tokens.accessToken),
+              refreshToken = tokens.refreshToken,
+              expiresAtEpochSec = Some(doneAt.getEpochSecond + tokens.expiresInSec),
+              scopes = effectiveScopes,
+              apiBase = Some(cfg.apiBase),
+              simulated = simulated,
+              uid = Some(acctCfg.uid),
+              mainUid = acctCfg.mainUid,
+              acctLv = Some(acctCfg.acctLv),
+              acctMode = Some(acctCfg.acctMode),
+              posMode = Some(acctCfg.posMode),
+              perm = Some(acctCfg.perm),
+              label = cleanLabel,
+              updatedAt = Some(doneAt.toString)
+            )
+            _ <- modifyState { prev =>
+              val kept = prev.profiles.filterNot(_.name == pName)
+              prev.copy(
+                profiles = (kept :+ stored).sortBy(_.name),
+                updatedAt = Some(doneAt.toString)
+              )
+            }
+          yield s"✓ Logged in to OKX profile '$pName' (uid=${acctCfg.uid}, mode=${acctCfg.acctMode}, simulated=$simulated, scopes=${effectiveScopes.mkString(" ")})")
+            .handleError(e => s"✗ ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
+        }
+      yield SSE((promptStream ++ finishStream).map(PlainText(_)))
+
+  def loginKey(req: LoginKeyRequest): IO[WhoamiResult] =
+    for
+      pName <- validateProfileName(req.profile)
+      ak <- requireNonBlank(req.apiKey, "apiKey")
+      sk <- requireNonBlank(req.secretKey, "secretKey")
+      pp <- requireNonBlank(req.passphrase, "passphrase")
+      cfg <- config
+      session = OkxAuthSession.apiKey(ak, sk, pp, req.simulated)
+      acctCfg <- fetchAccountConfig(session)
+      doneAt <- IO.realTimeInstant
+      cleanLabel = cleanOpt(req.label).orElse(acctCfg.label)
+      stored = StoredOkxProfile(
+        name = pName,
+        authType = Some("api_key"),
+        apiKey = Some(ak),
+        secretKey = Some(sk),
+        passphrase = Some(pp),
+        apiBase = Some(cfg.apiBase),
+        simulated = req.simulated,
+        uid = Some(acctCfg.uid),
+        mainUid = acctCfg.mainUid,
+        acctLv = Some(acctCfg.acctLv),
+        acctMode = Some(acctCfg.acctMode),
+        posMode = Some(acctCfg.posMode),
+        perm = Some(acctCfg.perm),
+        label = cleanLabel,
+        updatedAt = Some(doneAt.toString)
+      )
+      _ <- modifyState { prev =>
+        val kept = prev.profiles.filterNot(_.name == pName)
+        prev.copy(
+          profiles = (kept :+ stored).sortBy(_.name),
+          updatedAt = Some(doneAt.toString)
+        )
       }
-    yield SSE((promptStream ++ finishStream).map(PlainText(_)))
+    yield WhoamiResult(
+      profile = pName,
+      authType = "api_key",
+      simulated = req.simulated,
+      apiBase = cfg.apiBase,
+      tradePolicy = cfg.tradePolicy,
+      maskedApiKey = Some(maskApiKey(ak)),
+      scopes = Vector.empty,
+      tokenExpiresAt = None,
+      uid = acctCfg.uid,
+      mainUid = acctCfg.mainUid,
+      acctLv = acctCfg.acctLv,
+      acctMode = acctCfg.acctMode,
+      posMode = acctCfg.posMode,
+      perm = acctCfg.perm,
+      kycLv = acctCfg.kycLv,
+      label = cleanLabel
+    )
 
   private def pollUntilAuthorized(
       reg: OAuthClientRegistration,
@@ -233,9 +331,11 @@ final class OkxService private (
       acctCfg <- fetchAccountConfig(session)
     yield WhoamiResult(
       profile = prof.name,
+      authType = prof.resolvedAuthType,
       simulated = prof.simulated,
       apiBase = cfg.apiBase,
       tradePolicy = cfg.tradePolicy,
+      maskedApiKey = cleanOpt(prof.apiKey).map(maskApiKey),
       scopes = prof.scopes,
       tokenExpiresAt = prof.expiresAtEpochSec.map(s => Instant.ofEpochSecond(s).toString),
       uid = acctCfg.uid,
@@ -1239,11 +1339,18 @@ object OkxService:
     try Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
     catch case _: UnsupportedOperationException => ()
 
+  private def maskApiKey(raw: String): String =
+    val k = raw.trim
+    if k.length <= 8 then "****"
+    else s"${k.take(4)}...${k.takeRight(4)}"
+
   private def toProfileSummary(p: StoredOkxProfile): ProfileSummary =
     ProfileSummary(
       name = p.name,
+      authType = p.resolvedAuthType,
       simulated = p.simulated,
       apiBase = p.apiBase,
+      maskedApiKey = cleanOpt(p.apiKey).map(maskApiKey),
       scopes = p.scopes,
       tokenExpiresAt = p.expiresAtEpochSec.map(s => Instant.ofEpochSecond(s).toString),
       uid = p.uid,

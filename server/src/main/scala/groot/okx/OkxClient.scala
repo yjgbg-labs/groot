@@ -11,10 +11,13 @@ import java.io.{ByteArrayOutputStream, InputStream}
 import java.net.{InetSocketAddress, ProxySelector, URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException, WebSocket}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.time.Duration as JDuration
-import java.util.Locale
+import java.time.{Duration as JDuration, Instant, ZoneOffset}
+import java.time.format.DateTimeFormatter
+import java.util.{Base64, Locale}
 import java.util.concurrent.{CompletableFuture, CompletionStage, ConcurrentLinkedQueue}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import scala.concurrent.TimeoutException
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -319,7 +322,17 @@ final class OkxClient private (
         builder.header("x-simulated-trading", "1")
 
       session.foreach { auth =>
-        builder.header("Authorization", s"Bearer ${auth.accessToken}")
+        auth.credentials match
+          case OkxCredentials.OAuthBearer(accessToken) =>
+            builder.header("Authorization", s"Bearer $accessToken")
+          case OkxCredentials.ApiKeyHmac(apiKey, secretKey, passphrase) =>
+            val ts = formatOkxTimestamp(Instant.now())
+            val sign = computeHmacBase64(secretKey, s"$ts$upperMethod$requestPath$bodyText")
+            builder
+              .header("OK-ACCESS-KEY", apiKey)
+              .header("OK-ACCESS-SIGN", sign)
+              .header("OK-ACCESS-TIMESTAMP", ts)
+              .header("OK-ACCESS-PASSPHRASE", passphrase)
       }
 
       extraHeaders.foreach { (k, v) =>
@@ -542,6 +555,17 @@ object OkxClient:
       .distinct
     OAuthTokenSet(accessToken, rt, math.max(60L, expiresIn), scopes)
 
+  private val okxTimestampFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
+
+  private[okx] def formatOkxTimestamp(instant: Instant): String =
+    okxTimestampFormatter.format(instant)
+
+  private[okx] def computeHmacBase64(secretKey: String, prehash: String): String =
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(new SecretKeySpec(secretKey.getBytes(UTF_8), "HmacSHA256"))
+    Base64.getEncoder.encodeToString(mac.doFinal(prehash.getBytes(UTF_8)))
+
   def validatePath(path: String): IO[Unit] =
     val p = Option(path).map(_.trim).getOrElse("")
     if p.isEmpty || !p.startsWith("/") || p.startsWith("//") || p.contains("..") || p.exists(c => c == '\r' || c == '\n' || c.isWhitespace) then
@@ -612,18 +636,40 @@ object OkxClient:
   )
 
   private[okx] def classifyOkxError(status: Int, code: String, msg: String, json: Json, context: String): OkxFailure =
+    val itemErrors = json.hcursor.downField("data").focus.flatMap(_.asArray).toVector.flatten.flatMap { item =>
+      val sCode = item.hcursor.get[String]("sCode").toOption.map(_.trim).getOrElse("")
+      val sMsg = item.hcursor.get[String]("sMsg").toOption.map(_.trim).getOrElse("")
+      if (sCode.nonEmpty && sCode != "0") || sMsg.nonEmpty then
+        Some((sCode, sMsg))
+      else None
+    }
+    val effectiveCode =
+      if (code == "1" || code == "2" || code.isEmpty) && itemErrors.nonEmpty && itemErrors.head._1.nonEmpty then
+        itemErrors.head._1
+      else code
+    val itemSuffix =
+      if itemErrors.isEmpty then ""
+      else
+        val joined = itemErrors.map { (sc, sm) =>
+          if sc.nonEmpty && sm.nonEmpty then s"$sc: $sm"
+          else if sc.nonEmpty then sc
+          else sm
+        }.distinct.mkString("; ")
+        if msg.contains(joined) then "" else s" [$joined]"
+
     val detail =
-      if code.nonEmpty && msg.nonEmpty then s"OKX error $code ($context): $msg"
-      else if msg.nonEmpty then s"OKX error ($context): $msg"
+      if code.nonEmpty && msg.nonEmpty then s"OKX error $code ($context): $msg$itemSuffix"
+      else if msg.nonEmpty then s"OKX error ($context): $msg$itemSuffix"
+      else if itemSuffix.nonEmpty then s"OKX error ($context):$itemSuffix"
       else s"OKX HTTP $status ($context): ${json.noSpaces.take(240)}"
 
-    if status == 429 || rateLimitCodes.contains(code) then OkxFailure("okx_rate_limited", detail)
-    else if status == 401 || unauthCodes.contains(code) then OkxFailure("okx_unauthenticated", detail)
-    else if status == 403 || forbiddenCodes.contains(code) then OkxFailure("okx_forbidden", detail)
-    else if status == 404 || notFoundCodes.contains(code) then OkxFailure("okx_not_found", detail)
-    else if status == 409 || conflictCodes.contains(code) then OkxFailure("okx_conflict", detail)
-    else if status == 504 || timeoutCodes.contains(code) then OkxFailure("okx_timeout", detail)
-    else if status >= 500 || upstreamCodes.contains(code) then OkxFailure("okx_upstream", detail)
+    if status == 429 || rateLimitCodes.contains(effectiveCode) then OkxFailure("okx_rate_limited", detail)
+    else if status == 401 || unauthCodes.contains(effectiveCode) then OkxFailure("okx_unauthenticated", detail)
+    else if status == 403 || forbiddenCodes.contains(effectiveCode) then OkxFailure("okx_forbidden", detail)
+    else if status == 404 || notFoundCodes.contains(effectiveCode) then OkxFailure("okx_not_found", detail)
+    else if status == 409 || conflictCodes.contains(effectiveCode) then OkxFailure("okx_conflict", detail)
+    else if status == 504 || timeoutCodes.contains(effectiveCode) then OkxFailure("okx_timeout", detail)
+    else if status >= 500 || upstreamCodes.contains(effectiveCode) then OkxFailure("okx_upstream", detail)
     else OkxFailure("invalid_okx", detail)
 
   private def mapHttpStatusFailure(status: Int, code: String, snippet: String, context: String): OkxFailure =
