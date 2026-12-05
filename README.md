@@ -242,7 +242,7 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 不按秒扫描配置或状态文件。事件合并为一个待处理信号，较早的新任务会中断旧定时器并重新计算。
 仅内部 I/O/结果持久化错误使用 1–30 秒指数退避恢复，避免异常时忙循环。
 
-完整配置现在仅包含 `resources` 和 `jobs`；旧文件的 `tickMs` 可读取但被忽略，新 API 不再返回它。
+完整调度配置现在仅包含 `jobs`（旧文件的 `resources` 与 `tickMs` 可读取但被忽略，通用逻辑资源池已下沉至 `application.conf` 的 `graaljs.resources`）。
 配置通过 API 更新会立即唤醒调度。`every: "0ms"` 表示前次完成后立即再次执行。
 
 ### Shell 环境与执行
@@ -440,10 +440,11 @@ groot graaljs notifyOnFinish --id gjs_xxx
 `text/plain` UTF-8 请求体发送，提交后保留源码快照。返回 JSON 包含任务 ID、状态、时间限制和日志路径。
 源码必须非空白，换行、引号和 Unicode 原样保留；错误定位使用 `<任务 ID>.graal.js`。
 
-- 服务全局共享一个堆外 Native Image isolate（`spawnIsolate(true)`），通过三个正交配置控制内存与并发（支持在 `application.conf` 的 `graaljs` 段热更新）：
+- 服务全局共享一个堆外 Native Image isolate（`spawnIsolate(true)`），通过 `application.conf` 的 `graaljs` 段统一管控内存、并发与通用资源池（均支持热更新）：
   - `engineBytes`：引擎与 JIT/AST 自身预留内存（默认 `64 MiB`）
-  - `maxConcurrent`：最大并发运行脚本数（默认 `16`，超出时进入 FIFO 队列等待）
+  - `maxConcurrent`：最大并发运行脚本数（默认 `16`）
   - `taskBytes`：单脚本 JS 堆内存软上限（默认 `4 MiB`，对应 Context 的 `sandbox.MaxHeapMemory`）
+  - `resources`：通用命名逻辑资源总容量映射（默认空映射，支持任意非负有限数值令牌如 `adb`、`cpu` 等）；任务（含 `graaljs submit`、`schedule`、`notify.when`）可声明 `resource`，排队扫描允许无冲突任务跳过队头，但会将被跳过任务声明的资源预留计入已占用量，防止饿死队头。
   - 堆外 Isolate 总内存硬上限为 `engine.MaxIsolateMemory = engineBytes + maxConcurrent * taskBytes`（默认 `128 MiB`），热更新变更时引用计数平滑轮换 Isolate，不中断在途脚本。
 - 使用 `SandboxPolicy.ISOLATED`；Context 隔离脚本状态。宿主文件、网络、Java 类、线程和进程访问受限。
   支持 JavaScript、顶层 `await`、`console.log/info/warn/error` 和 `print`，执行结束后释放 Context。

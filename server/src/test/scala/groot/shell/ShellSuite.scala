@@ -28,7 +28,7 @@ class ShellSuite extends CatsEffectSuite:
             _ = assertEquals(duplicate.hcursor.get[Int]("status"), Right(409))
             missing <- sdk.call("shell.execute", JsonModel[ShellRequest].encoder(ShellRequest("missing", "exit 0")))
             _ = assertEquals(missing.hcursor.get[Int]("status"), Right(404))
-            _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk)).use { manager => for
+            _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => for
               task <- manager.submit(JavaScript.source("""
                 const r = (await tools.shell.execute({env:'custom',script:"printf 'named'; exit 7"})).body;
                 if (r.stdout !== 'named' || r.exitCode !== 7) throw Error(JSON.stringify(r));

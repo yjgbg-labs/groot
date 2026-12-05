@@ -2,6 +2,7 @@ package groot.graaljs
 
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
+import fs2.concurrent.Signal
 import java.nio.file.Path
 import org.graalvm.polyglot.Source
 
@@ -15,7 +16,12 @@ object ScheduleTestSupport:
         Option.when(state != "succeeded")(TaskError("script_error", "test failure")))).void
     }
 
-  def resource(home: Path, cleanup: IO[Unit] = IO.unit, autoFinish: Boolean = false, maxConcurrent: Int = Limits.maxConcurrent): Resource[IO, (GraalManager, Control)] =
+  def resource(
+      home: Path,
+      cleanup: IO[Unit] = IO.unit,
+      autoFinish: Boolean = false,
+      config: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
+  ): Resource[IO, (GraalManager, Control)] =
     for
       calls <- Resource.eval(Ref.of[IO, Vector[Call]](Vector.empty))
       runner = new GraalRunner:
@@ -30,5 +36,5 @@ object ScheduleTestSupport:
             def result = done.get
             def cancel(reason: TaskError) = cancelled.complete(reason).void *> cleanup *>
               done.complete(RunResult(if reason.code == "timeout" then "failed" else reason.code, Some(1d), 2d, Some(reason))).void
-      manager <- GraalManager.managed(home, Resource.pure(runner), maxConcurrent)
+      manager <- GraalManager.managed(home, Resource.pure(runner), config)
     yield (manager, new Control(calls))

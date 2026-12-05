@@ -381,7 +381,7 @@ class FsSuite extends CatsEffectSuite:
       val client = Client[IO](_ => Resource.pure(Response[IO](Status.Ok)
         .withBodyStream(fs2.Stream.emits(Array[Byte](0, 127, -128, -1)))))
       val app = httpApp { FsRoutes.register(service); HttpRoutes.register(new HttpService(client)) }
-      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app))).use { manager =>
+      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
         val root = Json.fromString(home.resolve("workflow").toString).noSpaces
         for
           task <- manager.submit(groot.graaljs.JavaScript.source(s"""

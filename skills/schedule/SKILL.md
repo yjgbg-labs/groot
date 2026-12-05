@@ -11,13 +11,13 @@ description: 创建、修改或排查Groot定时任务及迁移旧版调度时�
 
 - **配置入口**：统一通过 Groot 服务端的 `schedule`、`schedule.config` 与 `graaljs` 命名空间（调用前按需检索签名）管理配置与查看运行状态，严禁直接手工编辑运行中的状态文件或 `schedule.json`，也不要操作已废弃的 `groot-schedule.service`。除非用户明确指定 systemd，否则不去翻查系统级定时器。
 - **脚本文件约束**：任务定义中的 `script` 必须为**服务端本地绝对 `.js` 文件路径**（不支持内联源码、相对路径、`~` 展开或 URI），文件须为非空 UTF-8 文本且上限 `1 MiB`，支持顶层异步等待与服务端注入的 `tools.*`（禁止导入 Node/Bun 模块）。更新脚本文件建议采用原子替换，修改内容无需重置任务配置，下一次尝试自动生效。
-- **完整配置原子写入**：读写全局配置时必须同时包含顶层 `resources`（逻辑并发令牌总容量）与 `jobs`（任务映射），切勿将运行时列表返回的状态字段写回任务静态定义。
+- **完整配置原子写入**：读写全局调度配置时仅包含顶层 `jobs`（任务映射，读取时兼容忽略旧版遗留的 `resources` 字段），切勿将运行时列表返回的状态字段写回任务静态定义；通用逻辑资源总容量统一在 `application.conf` 的 `graaljs.resources` 中配置。
 
 ## 关键路径、参数默认值与取值范围
 
-- **服务与存储路径**：默认服务地址 `http://127.0.0.1:18080`（可通过 `GROOT_BASE_URL` 覆盖）；默认数据根目录 `~/.config/groot`（可通过 `GROOT_HOME` 覆盖），包含 `schedule.json`、`schedule/state/`、`schedule/logs/`、`graaljs/tasks.sqlite3` 与 `graaljs/logs/`。
+- **服务与存储路径**：默认服务地址 `http://127.0.0.1:18080`（可通过 `GROOT_BASE_URL` 覆盖）；默认数据根目录 `~/.config/groot`（可通过 `GROOT_HOME` 覆盖），包含 `application.conf`、`schedule.json`、`schedule/state/`、`schedule/logs/`、`graaljs/tasks.sqlite3` 与 `graaljs/logs/`。
 - **调度间隔 `every`**：非负整数加单一时间单位 `ms`、`s`、`m`、`h` 或 `d`（不支持小数或 `1h30m` 复合写法；`0ms` 表示前次结束后立即再次调度）。
-- **执行限额**：guest CPU 限额 `cpu` 默认 `1s`，墙钟超时 `timeout` 默认 `30s`（不含排队等待时间），均须为正整数加时长单位；单个 GraalJS 上下文堆上限 `taskBytes` 默认 `4 MiB`，最大并发脚本数 `maxConcurrent` 默认 `16`，引擎自身预留内存 `engineBytes` 默认 `64 MiB`（堆外原生 Isolate 总内存上限为 `engineBytes + maxConcurrent × taskBytes`，默认 `128 MiB`，三项均支持在 `application.conf` 的 `graaljs` 段热更新）。
+- **执行与资源限额**：guest CPU 限额 `cpu` 默认 `1s`，墙钟超时 `timeout` 默认 `30s`（不含排队等待时间），均须为正整数加时长单位；任务可选声明 `resource`（非负有限数值映射，须在 `application.conf` 的 `graaljs.resources` 中已定义且不超总额）。GraalJS 层统一管控并发与通用资源池（`taskBytes` 默认 `4 MiB`、`maxConcurrent` 默认 `16`、`engineBytes` 默认 `64 MiB`、`resources` 默认空映射，堆外原生 Isolate 总内存上限为 `engineBytes + maxConcurrent × taskBytes`，支持热更新；排队调度允许无冲突任务跳过队头，但会将被跳过任务声明的资源预留计入占用以防饿死队头）。
 - **重试策略 `retry`**：
   - `maxRetries`：额外重试次数，默认 `3`，有效范围 `0`–`100`（`0` 表示禁用重试，默认最多共尝试 `4` 次）。
   - `delay`：首次重试基础等待时长，默认 `1s`（支持 `0ms`）。

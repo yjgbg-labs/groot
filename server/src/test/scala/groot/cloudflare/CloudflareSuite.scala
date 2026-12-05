@@ -412,7 +412,7 @@ class CloudflareSuite extends CatsEffectSuite:
               _ <- CloudflareService.resource(root, IO.pure(cfg)).use(_.login(syntheticUserToken))
               commands <- Deferred[IO, GraalCommandSdk]
               _ <- CloudflareService.resource(root, IO.pure(cfg)).use { svc =>
-                GraalManager.resource(root.resolve("graal"), commands.get).use { manager =>
+                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp {
                     GraalJsRoutes.register(manager)
                     CloudflareRoutes.register(svc)

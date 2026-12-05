@@ -27,7 +27,8 @@ case class NotifyWhenRequest(
     once: Option[Boolean] = None,
     timeout: Option[String] = None,
     cpu: Option[String] = None,
-    scriptTimeout: Option[String] = None
+    scriptTimeout: Option[String] = None,
+    resource: Option[Map[String, Double]] = None
 ) derives JsonModel
 
 case class NotifyAtRequest(
@@ -45,6 +46,7 @@ case class NotifyTrigger(
     once: Boolean,
     cpu: String,
     scriptTimeout: String,
+    resource: Map[String, Double] = Map.empty,
     createdAt: String,
     expiresAt: Option[String] = None,
     nextRunAt: Option[String] = None,
@@ -69,6 +71,7 @@ private[notify] case class StoredTrigger(
     once: Boolean,
     cpu: String,
     scriptTimeout: String,
+    resource: Map[String, Double] = Map.empty,
     createdAt: String,
     firstRunAt: Option[String] = None,
     expiresAt: Option[String] = None,

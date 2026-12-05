@@ -20,17 +20,22 @@ object GraalJsRoutes:
     }
 
     command[GraalTask]("submit") {
-      description("Submit JavaScript source from the UTF-8 text body; queued when maxConcurrent tasks are already running")
+      description("Submit JavaScript source from the UTF-8 text body; queued when concurrency or declared resources are saturated")
       val source = body.text("JavaScript source code, sent directly as text/plain") { minLength(1) }
       val cpu = param[String]("cpu", "Cumulative guest CPU time limit, e.g. 500ms or 2s") { minLength(1) }
       val timeout = param[String]("timeout", "Wall-clock execution timeout, excluding queue time, e.g. 30s") { minLength(1) }
+      val resource = param[List[String]]("resource", "Optional logical resource claims in name=amount form, e.g. adb=1 or cpu=10")
       val sessionId = param[Option[String]]("sessionId", "Optional caller session ID; implicitly supplied to SDK commands declaring sessionId")
       val cwd = param[Option[String]]("cwd", "Optional caller working directory; implicitly supplied to SDK commands declaring cwd")
       handle {
         val ctx = List("sessionId" -> sessionId.value, "cwd" -> cwd.value).collect {
           case (k, Some(v)) if v.trim.nonEmpty => k -> v.trim
         }.toMap
-        IO(JavaScript.source(source.value)).flatMap(manager.submit(_, cpu.value, timeout.value, ctx))
+        for
+          resMap <- IO(Validation.parseResourcePairs(resource.value))
+          src <- IO(JavaScript.source(source.value))
+          task <- manager.submit(src, cpu.value, timeout.value, ctx, resMap)
+        yield task
       }
     }
 

@@ -3,6 +3,7 @@ package groot.graaljs
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
+import fs2.concurrent.{Signal, SignallingRef}
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
@@ -35,8 +36,9 @@ class GraalManagerSuite extends CatsEffectSuite:
 
   private def stub(cleanup: IO[Unit] = IO.unit): IO[StubRunner] = Ref.of[IO, Vector[Invocation]](Vector.empty).map(new StubRunner(_, cleanup))
   private val source = "  const message = '中文🙂';\nconsole.log(message, \"quoted\");\n"
-  private def submit(manager: GraalManager, timeout: String = "30s") =
-    manager.submit(Source.newBuilder("js", source, "test.js").buildLiteral(), "10s", timeout)
+  private def defaultCfg: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
+  private def submit(manager: GraalManager, timeout: String = "30s", resource: Map[String, Double] = Map.empty) =
+    manager.submit(Source.newBuilder("js", source, "test.js").buildLiteral(), "10s", timeout, Map.empty, resource)
   private def append(path: Path, text: String): IO[Unit] = IO.blocking { Files.writeString(path, text, StandardOpenOption.APPEND); () }
 
   test("completion waiters are independent and observe terminal state only after context cleanup and log persistence") {
@@ -45,7 +47,7 @@ class GraalManagerSuite extends CatsEffectSuite:
         release <- Deferred[IO, Unit]
         observed <- Deferred[IO, GraalTask]
         runner <- stub(release.get)
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
           (for
             task <- submit(manager)
             disconnected <- manager.await(task.id).start
@@ -78,7 +80,7 @@ class GraalManagerSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         runner <- stub()
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
           for
             _ <- (1 to 19).toList.parTraverse(_ => submit(manager))
             active <- manager.list
@@ -107,7 +109,7 @@ class GraalManagerSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         runner <- stub()
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
           for
             task <- submit(manager)
             waiting <- manager.await(task.id).attempt.start
@@ -130,7 +132,7 @@ class GraalManagerSuite extends CatsEffectSuite:
       for
         release <- Deferred[IO, Unit]
         runner <- stub(release.get)
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), maxConcurrent = 1).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), Signal.constant(GraalJsConfig(maxConcurrent = 1))).use { manager =>
           (for
             first <- submit(manager)
             second <- submit(manager, "50ms")
@@ -157,7 +159,7 @@ class GraalManagerSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         runner <- stub()
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
           for
             task <- submit(manager)
             path = Path.of(task.logPath)
@@ -193,9 +195,9 @@ class GraalManagerSuite extends CatsEffectSuite:
       val data = home.resolve("data")
       for
         runner <- stub()
-        id <- GraalManager.managed(data, Resource.pure(runner)).use { manager =>
+        id <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use { manager =>
           for
-            second <- GraalManager.managed(data, Resource.pure(runner)).use(_ => IO.unit).attempt
+            second <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use(_ => IO.unit).attempt
             _ = assert(second.isLeft)
             task <- submit(manager)
             _ <- runner.finish(task.id)
@@ -220,7 +222,7 @@ class GraalManagerSuite extends CatsEffectSuite:
             }
           }
         }
-        _ <- GraalManager.managed(data, Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use { manager =>
           for
             recovered <- manager.status(id)
             _ = assertEquals(recovered.state, "interrupted")
@@ -241,7 +243,7 @@ class GraalManagerSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         runner <- stub()
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner)).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), Signal.constant(GraalJsConfig(resources = Map("adb" -> 2d)))).use { manager =>
           val app = httpApp { GraalJsRoutes.register(manager) }
           def request(path: String, query: (String, String)*) =
             Request[IO](uri = Uri.unsafeFromString(path).withQueryParams(query.toMap))
@@ -293,7 +295,65 @@ class GraalManagerSuite extends CatsEffectSuite:
             val operation = openapi.hcursor.downField("paths").downField("/graaljs/submit").downField("post")
             assertEquals(operation.downField("requestBody").get[Boolean]("required"), Right(true))
             assertEquals(operation.downField("requestBody").downField("content").downField("text/plain").downField("schema").get[String]("type"), Right("string"))
-            assertEquals(operation.get[List[Json]]("parameters").toOption.get.map(_.hcursor.get[String]("name").toOption.get), List("cpu", "timeout", "sessionId", "cwd"))
+            assertEquals(operation.get[List[Json]]("parameters").toOption.get.map(_.hcursor.get[String]("name").toOption.get), List("cpu", "timeout", "resource", "sessionId", "cwd"))
+        }
+      yield ()
+    }
+  }
+
+  test("named resource pool allows non-conflicting head-of-line skip while reserving skipped declarations against starvation") {
+    temporary.use { home =>
+      for
+        runner <- stub()
+        cfg <- SignallingRef.of[IO, GraalJsConfig](GraalJsConfig(maxConcurrent = 8, resources = Map("cpu" -> 100d, "adb" -> 1d)))
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), cfg).use { manager =>
+          for
+            // Reject unconfigured or over-capacity resource claims at submit
+            unconfigured <- submit(manager, resource = Map("gpu" -> 1d)).attempt
+            _ = assert(unconfigured.isLeft)
+            overCap <- submit(manager, resource = Map("cpu" -> 150d)).attempt
+            _ = assert(overCap.isLeft)
+
+            // tA holds cpu=60, adb=1 (running); remaining free: cpu=40, adb=0
+            tA <- submit(manager, resource = Map("cpu" -> 60d, "adb" -> 1d))
+            _ = assertEquals(tA.state, "running")
+
+            // tB wants cpu=50 (queued; skipped -> reserved becomes cpu=110, adb=1)
+            tB <- submit(manager, resource = Map("cpu" -> 50d))
+            _ = assertEquals(tB.state, "queued")
+
+            // tC wants cpu=30: would fit into raw free cpu=40, but MUST wait behind tB's reserved cpu=50 to prevent starving tB!
+            tC <- submit(manager, resource = Map("cpu" -> 30d))
+            _ = assertEquals(tC.state, "queued")
+
+            // tD declares no conflicting resource -> skips tB and tC immediately!
+            tD <- submit(manager, resource = Map.empty)
+            _ = assertEquals(tD.state, "running")
+
+            // Hot-reloading cpu capacity to 150 allows BOTH tB (60+50=110<=150) and tC (110+30=140<=150) to start immediately!
+            _ <- cfg.update(_.copy(resources = Map("cpu" -> 150d, "adb" -> 1d)))
+            _ <- awaitUntil(manager.status(tB.id))(_.state == "running")
+            _ <- awaitUntil(manager.status(tC.id))(_.state == "running")
+
+            // Now running cpu = 60(A)+50(B)+30(C) = 140 (10 free out of 150), while adb=1 is still held by tA.
+            // Queue tE(adb=1, cpu=8): skipped on adb -> reserved cpu becomes 140+8 = 148.
+            // tF(cpu=2) fits alongside tE's reservation (148+2=150<=150 -> running cpu = 142),
+            // whereas tG(cpu=5) fits raw free cpu (8), but blocks behind tE's reserved cpu=8 (150+5>150)!
+            tE <- submit(manager, resource = Map("adb" -> 1d, "cpu" -> 8d))
+            _ = assertEquals(tE.state, "queued")
+            tF <- submit(manager, resource = Map("cpu" -> 2d))
+            _ = assertEquals(tF.state, "running")
+            tG <- submit(manager, resource = Map("cpu" -> 5d))
+            _ = assertEquals(tG.state, "queued")
+
+            // Cancelling skipped tE frees its reserved cpu=8 (142+5=147<=150), immediately allowing tG to start!
+            _ <- manager.cancel(tE.id)
+            _ <- awaitUntil(manager.status(tG.id))(_.state == "running")
+
+            active <- manager.list
+            _ <- active.filter(_.state == "running").traverse_(t => runner.finish(t.id))
+            _ <- awaitUntil(manager.list)(_.isEmpty)
+          yield ()
         }
       yield ()
     }

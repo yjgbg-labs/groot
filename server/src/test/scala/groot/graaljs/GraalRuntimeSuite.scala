@@ -2,6 +2,7 @@ package groot.graaljs
 
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.concurrent.Signal
 import munit.CatsEffectSuite
 import java.io.{ByteArrayOutputStream, InputStream}
 import org.graalvm.polyglot.{Context, Engine, SandboxPolicy, Source}
@@ -50,7 +51,7 @@ class GraalRuntimeSuite extends CatsEffectSuite:
   }
 
   test("real isolate logs and CPU metrics, CPU and wall limits, cancellation, errors and heap limits leave the shared engine usable") {
-    temporary.use { home => GraalManager.resource(home.resolve("data")).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk.empty), Signal.constant(GraalJsConfig())).use { manager =>
       def run(code: String, cpu: String = "5s", timeout: String = "10s") =
         manager.submit(JavaScript.source(code), cpu, timeout)
           .flatMap(task => awaitUntil(manager.status(task.id))(_.terminal))
@@ -84,7 +85,7 @@ class GraalRuntimeSuite extends CatsEffectSuite:
         output <- run("const line = 'x'.repeat(8192); for(let i=0;i<1100;i++) console.log(line);")
         _ = assertEquals(output.error.map(_.code), Some("output_limit"), output.toString)
         outputSize <- IO.blocking(java.nio.file.Files.size(java.nio.file.Path.of(output.logPath)))
-        _ = assert(outputSize <= Limits.maxLogBytes + 8192)
+        _ = assert(outputSize <= GraalJsConfig().maxLogBytes + 8192)
         finalTask <- run("console.log('still usable')")
         _ = assertEquals(finalTask.state, "succeeded", finalTask.error.toString)
         active <- manager.list
@@ -96,7 +97,7 @@ class GraalRuntimeSuite extends CatsEffectSuite:
     temporary.use { home =>
       val data = home.resolve("data")
       for
-        id <- GraalManager.resource(data).use { manager =>
+        id <- GraalManager.resource(data, IO.pure(GraalCommandSdk.empty), Signal.constant(GraalJsConfig())).use { manager =>
           for
             task <- manager.submit(JavaScript.source("console.log('ready'); while(true) {}"), "30s", "30s")
             _ <- awaitUntil(manager.logs(task.id))(_.contains("ready"))
@@ -116,7 +117,7 @@ class GraalRuntimeSuite extends CatsEffectSuite:
   }
 
   test("submit accepts native synchronous and Promise Sources and reuses them across isolated Contexts") {
-    temporary.use { home => GraalManager.resource(home.resolve("data")).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk.empty), Signal.constant(GraalJsConfig())).use { manager =>
       val source = Source.newBuilder("js",
         "globalThis.count = (globalThis.count || 0) + 1; console.log('count', globalThis.count); 42;", "native.js").cached(true).buildLiteral()
       (1 to 3).toList.parTraverse_ { _ =>

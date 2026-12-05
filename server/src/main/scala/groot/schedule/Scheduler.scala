@@ -25,7 +25,7 @@ private[groot] final case class ScheduledItem(
 )
 
 private[groot] trait ScheduleBackend:
-  def snapshot: IO[(Map[String, Double], Map[String, ScheduledItem])]
+  def snapshot: IO[Map[String, ScheduledItem]]
   def state(name: String): IO[JobState]
   def writeState(name: String, state: JobState): IO[Unit]
   def removeState(name: String): IO[Unit]
@@ -48,7 +48,6 @@ final class Scheduler private (
 ):
   private case class Running(item: ScheduledItem, state: JobState, done: Deferred[IO, Unit], record: Boolean = true)
   private var running = Map.empty[String, Running]
-  private var queued = Vector.empty[String]
   private var accepting = true
   // Only failed internal persistence/observation is retried here; normal job retries live in JobState.
   private var recoveryAfter = Map.empty[String, (Instant, Int)]
@@ -63,6 +62,11 @@ final class Scheduler private (
 
   private def requireJob(config: ScheduleConfig, name: String): IO[ScheduleJob] =
     IO.fromOption(config.jobs.get(name))(MissingJob(name))
+
+  private def validateJobResources(name: String, job: ScheduleJob): IO[Unit] =
+    graaljs.validateResources(job.resource, Some(s"Job $name")).adaptError {
+      case error: groot.graaljs.InvalidGraalTask => InvalidSchedule(error.getMessage)
+    }
 
   /** Execute a backend state mutation atomically under the scheduler lock, optionally invalidating item IDs, then wake the loop. */
   private[groot] def mutate[A](invalidateIds: Iterable[String] = Nil)(operation: => IO[A]): IO[A] =
@@ -80,6 +84,8 @@ final class Scheduler private (
   def writeConfig(value: ScheduleConfig): IO[ScheduleConfig] = serial {
     val store = requireStore
     for
+      _ <- IO(Validation.config(value))
+      _ <- value.jobs.toList.sortBy(_._1).traverse_((name, job) => validateJobResources(name, job))
       previous <- store.config
       _ <- store.writeConfig(value)
       _ <- (previous.jobs.keySet ++ value.jobs.keySet).toList.traverse_ { name =>
@@ -88,17 +94,29 @@ final class Scheduler private (
     yield value
   }.guarantee(wake)
 
-  private def invalidate(name: String): IO[Unit] = backend.removeState(name) *> IO {
-    running.get(name).foreach(value => running = running.updated(name, value.copy(record = false)))
-    queued = queued.filterNot(_ == name)
-    recoveryAfter -= name
-  }
+  private def invalidate(name: String): IO[Unit] =
+    for
+      persisted <- backend.state(name).handleError(_ => JobState())
+      taskId = running.get(name).flatMap(_.state.lastTaskId).orElse(persisted.lastTaskId)
+      cancelledQueued <- taskId.fold(IO.pure(false))(id =>
+        graaljs.cancelIfQueued(id).recover { case _: MissingGraalTask => false }
+      )
+      _ <- backend.removeState(name)
+      _ <- IO {
+        if cancelledQueued then running -= name
+        else running.get(name).foreach(value => running = running.updated(name, value.copy(record = false)))
+        recoveryAfter -= name
+      }
+    yield ()
 
   def put(name: String, job: ScheduleJob): IO[ScheduleJob] = serial {
     val store = requireStore
     for
       config <- store.config
-      _ <- store.writeConfig(config.copy(jobs = config.jobs.updated(name, job)))
+      next = config.copy(jobs = config.jobs.updated(name, job))
+      _ <- IO(Validation.config(next))
+      _ <- validateJobResources(name, job)
+      _ <- store.writeConfig(next)
       _ <- invalidate(name)
     yield job
   }.guarantee(wake)
@@ -145,23 +163,21 @@ final class Scheduler private (
             .recover { case _: MissingGraalTask => None }).map(_.flatten)
         yield
           val next = Validation.nextRun(job, state)
-          val status = if running.contains(name) || state.inFlight then "running"
+          val activeState = task.map(_.state)
+          val status =
+            if activeState.contains("queued") then "queued"
+            else if running.contains(name) || state.inFlight then "running"
             else if !job.enabled then "disabled"
-            else if queued.contains(name) then "queued"
             else if state.nextRetryAt.nonEmpty then "retrying"
             else if next.forall(!_.isAfter(now)) then "due"
             else "waiting"
           ScheduleEntry(name, job.every, job.script, job.cpu, job.timeout, job.retry, job.resource, job.enabled,
-            state.lastRunAt, state.lastExitCode, state.lastTaskId, task.map(_.state).orElse(state.lastTaskState),
+            state.lastRunAt, state.lastExitCode, state.lastTaskId, activeState.orElse(state.lastTaskState),
             state.lastFinishedAt, state.lastError, state.attempt, state.nextRetryAt,
-            if job.enabled && status != "running" then next.map(_.toString) else None, status)
+            if job.enabled && status != "running" && status != "queued" then next.map(_.toString) else None, status)
       }
     yield entries
   }
-
-  private def fits(total: Map[String, Double], next: Map[String, Double]): Boolean =
-    val used = running.values.toList.flatMap(_.item.resource).groupMapReduce(_._1)(_._2)(_ + _)
-    (used.keySet ++ next.keySet).forall(key => used.getOrElse(key, 0d) + next.getOrElse(key, 0d) <= total.getOrElse(key, 0d))
 
   private def appendLog(name: String, text: String): IO[Unit] = backend.appendLog(name, text)
     .handleErrorWith(error => IO(scribe.error(s"Cannot append schedule log $name", error)))
@@ -171,7 +187,7 @@ final class Scheduler private (
     for
       done <- Deferred[IO, Unit]
       active = Running(item, state, done, record)
-      _ <- IO { running += name -> active; queued = queued.filterNot(_ == name) }
+      _ <- IO { running += name -> active }
       _ <- supervisor.supervise {
         result.flatMap(task => finish(name, active, task, fallback))
           .handleErrorWith { error =>
@@ -234,7 +250,7 @@ final class Scheduler private (
   private def submitItem(name: String, item: ScheduledItem, now: Instant): IO[Unit] =
     for
       previous <- backend.state(name)
-      submitted <- backend.loadSource(name, item).flatMap(source => graaljs.submit(source, item.cpu, item.timeout, item.context)).attempt
+      submitted <- backend.loadSource(name, item).flatMap(source => graaljs.submit(source, item.cpu, item.timeout, item.context, item.resource)).attempt
       task = submitted.toOption
       state = JobState(lastRunAt = Some(now.toString), lastTaskId = task.map(_.id), lastTaskState = task.map(_.state),
         attempt = if previous.nextRetryAt.nonEmpty then previous.attempt + 1 else 1, inFlight = true, definitionHash = Some(item.definitionHash))
@@ -249,31 +265,22 @@ final class Scheduler private (
   /** One scheduling decision, called only at startup, after an event, or when the earliest deadline expires. */
   private[schedule] def dispatch: IO[Option[Instant]] = serial {
     for
-      snap <- backend.snapshot
-      (resources, rawItems) = snap
+      rawItems <- backend.snapshot
       now <- IO.realTimeInstant
       items <- if !accepting then IO.pure(rawItems) else
         recover(rawItems, now) *> rawItems.toList.sortBy(_._1).foldLeftM(rawItems) { case (acc, (name, item)) =>
-          if !item.enabled || running.contains(name) || queued.contains(name) then IO.pure(acc)
+          if !item.enabled || running.contains(name) then IO.pure(acc)
           else if item.expiresAt.exists(!now.isBefore(_)) then
             backend.onExpired(name, now) *> invalidate(name) *> IO.pure(acc - name)
           else backend.state(name).flatMap { state =>
-            IO.whenA(!state.inFlight && Validation.nextRun(item.everyMs, item.firstRunAt, state).forall(!_.isAfter(now)))(IO { queued :+= name }).as(acc)
+            IO.whenA(!state.inFlight && Validation.nextRun(item.everyMs, item.firstRunAt, state).forall(!_.isAfter(now)))(
+              submitItem(name, item, now)
+            ).as(acc)
           }
         }
-      _ <- IO.whenA(accepting) {
-        queued.toList.traverse_ { name => IO.defer {
-          items.get(name) match
-            case None => IO { queued = queued.filterNot(_ == name) }
-            case Some(item) if !item.enabled => IO { queued = queued.filterNot(_ == name) }
-            case Some(item) if !fits(resources, item.resource) => IO.unit
-            case Some(item) => submitItem(name, item, now)
-        } }
-      }
       deadlines <- items.toList.traverse { (name, item) =>
-        // A resource-blocked job waits for completion/config events, never for an already-expired timer.
         if !item.enabled then IO.pure(None)
-        else if running.contains(name) || queued.contains(name) then IO.pure(item.expiresAt)
+        else if running.contains(name) then IO.pure(item.expiresAt)
         else backend.state(name).map { state =>
           if state.inFlight then None
           else List(Validation.nextRun(item.everyMs, item.firstRunAt, state), item.expiresAt).flatten.minOption
@@ -320,9 +327,9 @@ object Scheduler:
       .digest(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
 
   private final class CronBackend(store: Store, sources: ScriptSources) extends ScheduleBackend:
-    def snapshot: IO[(Map[String, Double], Map[String, ScheduledItem])] =
+    def snapshot: IO[Map[String, ScheduledItem]] =
       store.config.map { cfg =>
-        val items = cfg.jobs.map { (name, job) =>
+        cfg.jobs.map { (name, job) =>
           name -> ScheduledItem(
             everyMs = Validation.durationMs(job.every),
             cpu = job.cpu,
@@ -334,7 +341,6 @@ object Scheduler:
             definitionHash = jobHash(job)
           )
         }
-        cfg.resources -> items
       }
     def state(name: String): IO[JobState] = store.state(name)
     def writeState(name: String, state: JobState): IO[Unit] = store.writeState(name, state)
@@ -364,7 +370,7 @@ object Scheduler:
       changed <- Resource.eval(Queue.bounded[IO, Unit](1))
       scheduler = new Scheduler(backend, cronStore, graaljs, mutex, supervisor, changed)
       _ <- Resource.make(scheduler.serial((backend.snapshot, IO.realTimeInstant).tupled.flatMap {
-        case ((_, items), now) => scheduler.recover(items, now)
+        case (items, now) => scheduler.recover(items, now)
       }))(_ => scheduler.shutdown)
       _ <- if startLoop then scheduler.loop.background.void else Resource.unit[IO]
     yield scheduler

@@ -72,6 +72,10 @@ class ConfigSuite extends CatsEffectSuite:
         |  engineBytes = 128MiB
         |  maxConcurrent = 24
         |  taskBytes = 8MiB
+        |  resources {
+        |    adb = 2
+        |    cpu = 150.5
+        |  }
         |}
         |
         |http {
@@ -99,6 +103,7 @@ class ConfigSuite extends CatsEffectSuite:
     assertEquals(cfg.graaljs.maxConcurrent, 24)
     assertEquals(cfg.graaljs.taskBytes, 8L * 1024 * 1024)
     assertEquals(cfg.graaljs.isolateBytes, (128L + 24L * 8L) * 1024 * 1024)
+    assertEquals(cfg.graaljs.resources, Map("adb" -> 2d, "cpu" -> 150.5d))
     assertEquals(cfg.http.timeout, "45s")
     assertEquals(cfg.http.maxBytes, 2 * 1024 * 1024)
     assertEquals(cfg.notifications.deliveryTimeout, "10s")
@@ -131,6 +136,13 @@ class ConfigSuite extends CatsEffectSuite:
     )
     assert(badBudget.isLeft)
     assert(badBudget.swap.toOption.get.contains("engineBytes + maxConcurrent * taskBytes"))
+
+    val badResources = ConfigLoader.parseHocon[ApplicationConfig](
+      "graaljs.resources.adb = -1",
+      ApplicationConfig()
+    )
+    assert(badResources.isLeft)
+    assert(badResources.swap.toOption.get.contains("graaljs.resources"))
 
     val badKv = ConfigLoader.parseHocon[ApplicationConfig](
       """kv.file = "   " """,

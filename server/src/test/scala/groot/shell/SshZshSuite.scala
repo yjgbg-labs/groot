@@ -64,7 +64,7 @@ class SshZshSuite extends CatsEffectSuite:
           _ = assertEquals(io.circe.parser.parse(body).toOption.get.hcursor.get[Int]("exitCode"), Right(7))
           payload <- IO.blocking(Files.readString(home.resolve("received")))
           _ = assertEquals(payload, source + "\n")
-          _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk)).use { manager => for
+          _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => for
             task <- manager.submit(JavaScript.source("const r=(await tools.shell.execute({env:'mac',script:'pwd'})).body;if(r.exitCode!==7||r.stdout!=='中文🙂\\n'||r.stderr!=='stderr\\n')throw Error(JSON.stringify(r));"), "1s", "10s")
             done <- manager.await(task.id)
             _ = assertEquals(done.state, "succeeded", done.error.toString)

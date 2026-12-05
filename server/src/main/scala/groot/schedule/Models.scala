@@ -39,12 +39,11 @@ object ScheduleJob:
     }
 
 case class ScheduleConfig(
-    resources: Map[String, Double],
     jobs: Map[String, ScheduleJob]
 ) derives JsonModel
 
 object ScheduleConfig:
-  val empty: ScheduleConfig = ScheduleConfig(Map.empty, Map.empty)
+    val empty: ScheduleConfig = ScheduleConfig(Map.empty)
 
 case class JobState(
     lastRunAt: Option[String] = None,
@@ -108,7 +107,6 @@ object Validation:
     catch case error: InvalidPathException => throw InvalidSchedule(s"Invalid script path: ${error.getMessage}")
 
   def config(value: ScheduleConfig): Unit =
-    resources(value.resources)
     value.jobs.foreach { case (key, job) =>
       name(key)
       durationMs(job.every)
@@ -123,10 +121,6 @@ object Validation:
       if durationMs(retry.maxDelay) < delay then throw InvalidSchedule("retry.maxDelay must be at least retry.delay")
       if !retry.backoff.isFinite || retry.backoff < 1 then throw InvalidSchedule("retry.backoff must be finite and at least 1")
       resources(job.resource)
-      job.resource.foreach { case (resource, requested) =>
-        if !value.resources.contains(resource) then throw InvalidSchedule(s"Job $key resource $resource is not configured")
-        if requested > value.resources(resource) then throw InvalidSchedule(s"Job $key resource $resource exceeds configured total")
-      }
     }
 
   def nextRun(everyMs: Long, firstRunAt: Option[Instant], state: JobState): Option[Instant] =

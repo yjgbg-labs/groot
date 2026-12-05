@@ -215,7 +215,7 @@ private[graaljs] object GraalRunner:
       execution
     } }
 
-  def resource(commands: IO[GraalCommandSdk] = IO.pure(GraalCommandSdk.empty), config: IO[GraalJsConfig] = IO.pure(GraalJsConfig())): Resource[IO, GraalRunner] = for
+  def resource(commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]): Resource[IO, GraalRunner] = for
     dispatcher <- Dispatcher.parallel[IO]
     initCfg <- Resource.eval(config)
     pool <- Resource.make(IO.blocking {

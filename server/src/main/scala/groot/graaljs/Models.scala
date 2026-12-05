@@ -9,11 +9,16 @@ import java.nio.charset.StandardCharsets.UTF_8
   "engineBytes + maxConcurrent * taskBytes must not overflow 64-bit integer bytes"
 )
 final case class GraalJsConfig(
-    @positive engineBytes: Long = Limits.engineBytes,
-    @positive maxConcurrent: Int = Limits.maxConcurrent,
-    @positive taskBytes: Long = Limits.taskBytes,
-    @positive maxQueued: Int = Limits.maxQueued,
-    @positive maxLogBytes: Long = Limits.maxLogBytes
+    @positive engineBytes: Long = 64L * 1024 * 1024,
+    @positive maxConcurrent: Int = 16,
+    @positive taskBytes: Long = 4L * 1024 * 1024,
+    @positive maxQueued: Int = 1024,
+    @positive maxLogBytes: Long = 8L * 1024 * 1024,
+    @contract[Map[String, Double]](
+      _.forall { case (k, v) => k.nonEmpty && v.isFinite && v >= 0d },
+      "must contain non-empty names and non-negative finite capacities"
+    )
+    resources: Map[String, Double] = Map.empty
 ) derives JsonModel, Validator:
   def isolateBytes: Long = engineBytes + maxConcurrent.toLong * taskBytes
 
@@ -32,7 +37,8 @@ case class GraalTask(
     elapsedTimeMs: Double,
     runTimeMs: Option[Double],
     logPath: String,
-    error: Option[TaskError]
+    error: Option[TaskError],
+    resource: Map[String, Double] = Map.empty
 ) derives JsonModel:
   def terminal: Boolean = !GraalTask.activeStates.contains(state)
 
@@ -40,12 +46,7 @@ object GraalTask:
   val activeStates = Set("queued", "running", "cancelling")
 
 private[graaljs] object Limits:
-  val engineBytes: Long = 64L * 1024 * 1024
-  val maxConcurrent: Int = 16
-  val taskBytes: Long = 4L * 1024 * 1024
-  val maxQueued = 1024
   val maxSourceBytes = 1024 * 1024
-  val maxLogBytes = 8L * 1024 * 1024
 
 case class InvalidGraalTask(message: String) extends RuntimeException(message)
 case class MissingGraalTask(id: String) extends RuntimeException(s"No GraalJS task named $id")
@@ -67,3 +68,37 @@ private[groot] object Validation:
   def source(code: String): Unit =
     if code.trim.isEmpty then throw InvalidGraalTask("JavaScript source must not be blank")
     if code.getBytes(UTF_8).length > Limits.maxSourceBytes then throw InvalidGraalTask("JavaScript source exceeds 1 MiB")
+
+  def resources(values: Map[String, Double]): Unit =
+    if values.exists { case (key, value) => key.isEmpty || !value.isFinite || value < 0d } then
+      throw InvalidGraalTask("Resources must be non-negative finite numbers with non-empty names")
+
+  def resourcesAgainstPool(requested: Map[String, Double], pool: Map[String, Double], owner: Option[String] = None): Unit =
+    resources(requested)
+    val prefix = owner.fold("")(name => s"$name ")
+    requested.foreach { case (name, amount) =>
+      if !pool.contains(name) then
+        throw InvalidGraalTask(s"${prefix}resource $name is not configured")
+      if amount > pool(name) then
+        throw InvalidGraalTask(s"${prefix}resource $name exceeds configured total")
+    }
+
+  def parseResourcePairs(entries: List[String]): Map[String, Double] =
+    val builder = Map.newBuilder[String, Double]
+    val seen = scala.collection.mutable.Set.empty[String]
+    entries.foreach { raw =>
+      val eqIdx = raw.indexOf('=')
+      if eqIdx <= 0 || eqIdx == raw.length - 1 then
+        throw InvalidGraalTask(s"Invalid resource claim '$raw': expected name=amount")
+      val key = raw.substring(0, eqIdx).trim
+      val valueText = raw.substring(eqIdx + 1).trim
+      if key.isEmpty then throw InvalidGraalTask(s"Invalid resource claim '$raw': empty resource name")
+      if !seen.add(key) then throw InvalidGraalTask(s"Duplicate resource claim '$key'")
+      val amount =
+        try valueText.toDouble
+        catch case _: NumberFormatException => throw InvalidGraalTask(s"Invalid resource amount in '$raw'")
+      if !amount.isFinite || amount < 0d then
+        throw InvalidGraalTask(s"Resource '$key' amount must be a non-negative finite number")
+      builder += key -> amount
+    }
+    builder.result()
