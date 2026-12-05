@@ -2,7 +2,8 @@ package groot.schedule
 
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
-import groot.graaljs.{GraalManager, ScheduleTestSupport as Stub}
+import fs2.concurrent.SignallingRef
+import groot.graaljs.{GraalJsConfig, GraalManager, ScheduleTestSupport as Stub}
 import framework.model.JsonModel
 import io.circe.parser.parse
 import java.nio.file.{Files, Path}
@@ -27,12 +28,12 @@ class EventSchedulerSuite extends ScriptFixtures:
   private def counting(home: Path, reads: Ref[IO, Int]): Store = new Store(home):
     override def config = reads.update(_ + 1) *> super.config
 
-  test("legacy tickMs is readable but the current configuration and schema have no polling field") {
+  test("legacy resources and tickMs are readable while current configuration only encodes jobs") {
     val model = JsonModel[ScheduleConfig]
-    val config = parse("""{"resources":{},"tickMs":1000,"jobs":{}}""").flatMap(model.decoder.decodeJson).toOption.get
+    val config = parse("""{"resources":{"cpu":1},"tickMs":1000,"jobs":{}}""").flatMap(model.decoder.decodeJson).toOption.get
     assertEquals(config, ScheduleConfig.empty)
     val encoded = model.encoder(config)
-    assertEquals(encoded.asObject.get.keys.toSet, Set("resources", "jobs"))
+    assertEquals(encoded.asObject.get.keys.toSet, Set("jobs"))
     assertEquals(model.decoder.decodeJson(encoded), Right(config))
   }
 
@@ -89,28 +90,31 @@ class EventSchedulerSuite extends ScriptFixtures:
   }
 
   test("resource-blocked queues sleep and resume immediately on completion or capacity changes") {
-    temporary.use { home => Stub.resource(home.resolve("graaljs")).use { (manager, control) =>
-      Ref.of[IO, Int](0).flatMap { reads => Scheduler.managed(manager, counting(home, reads)).use { scheduler =>
-        for
-          _ <- scheduler.writeConfig(ScheduleConfig(Map("cpu" -> 1d), Map("a" -> job("a", 1), "b" -> job("b", 1), "c" -> job("c", 1))))
-          first <- eventually(control.calls.get, 700.millis)(_.size == 1)
-          _ <- eventually(scheduler.list)(_.count(_.status == "queued") == 2)
-          _ <- IO.sleep(50.millis)
-          before <- reads.get
-          _ <- IO.sleep(1100.millis)
-          after <- reads.get
-          _ = assertEquals(after, before, "resource-blocked queue spun on an expired deadline")
-          _ <- control.finish(first.head.task.id)
-          second <- eventually(control.calls.get, 700.millis)(_.size == 2)
-          _ = assertEquals(second.last.source, "b")
-          config <- scheduler.config
-          _ <- scheduler.writeConfig(config.copy(resources = Map("cpu" -> 2d)))
-          third <- eventually(control.calls.get, 700.millis)(_.size == 3)
-          _ = assertEquals(third.last.source, "c")
-          _ <- third.tail.traverse_(call => control.finish(call.task.id))
-        yield ()
-      } }
-    } }
+    temporary.use { home =>
+      SignallingRef.of[IO, GraalJsConfig](GraalJsConfig(resources = Map("cpu" -> 1d))).flatMap { graalCfg =>
+        Stub.resource(home.resolve("graaljs"), config = graalCfg).use { (manager, control) =>
+          Ref.of[IO, Int](0).flatMap { reads => Scheduler.managed(manager, counting(home, reads)).use { scheduler =>
+            for
+              _ <- scheduler.writeConfig(ScheduleConfig(Map("a" -> job("a", 1), "b" -> job("b", 1), "c" -> job("c", 1))))
+              first <- eventually(control.calls.get, 700.millis)(_.size == 1)
+              _ <- eventually(scheduler.list)(_.count(_.status == "queued") == 2)
+              _ <- IO.sleep(50.millis)
+              before <- reads.get
+              _ <- IO.sleep(1100.millis)
+              after <- reads.get
+              _ = assertEquals(after, before, "resource-blocked queue spun on an expired deadline")
+              _ <- control.finish(first.head.task.id)
+              second <- eventually(control.calls.get, 700.millis)(_.size == 2)
+              _ = assertEquals(second.last.source, "b")
+              _ <- graalCfg.update(_.copy(resources = Map("cpu" -> 2d)))
+              third <- eventually(control.calls.get, 700.millis)(_.size == 3)
+              _ = assertEquals(third.last.source, "c")
+              _ <- third.tail.traverse_(call => control.finish(call.task.id))
+            yield ()
+          } }
+        }
+      }
+    }
   }
 
   test("coalesced concurrent config/completion events do not lose wakeups or duplicate tasks") {

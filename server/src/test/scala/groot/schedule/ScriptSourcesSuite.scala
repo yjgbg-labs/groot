@@ -153,7 +153,7 @@ class ScriptSourcesSuite extends CatsEffectSuite:
 
   test("GraalJS queue and active tasks retain Source identity and persisted text across reload and cache eviction") {
     temporary.use { home => ScriptSources.resource(maxEntries = 1).use { sources =>
-      ScheduleTestSupport.resource(home.resolve("graaljs"), budgetBytes = 4L * 1024 * 1024).use { (manager, control) =>
+      ScheduleTestSupport.resource(home.resolve("graaljs"), config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig(maxConcurrent = 1))).use { (manager, control) =>
         val path = home.resolve("task.js")
         for
           _ <- write(path, "old")
@@ -191,7 +191,7 @@ class ScriptSourcesSuite extends CatsEffectSuite:
   }
 
   test("real scheduler rereads scripts on retries, recovering syntax and missing-file failures with distinct IDs") {
-    temporary.use { home => GraalManager.resource(home.resolve("graaljs")).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home).use { scheduler =>
         val path = home.resolve("task.js")
         for

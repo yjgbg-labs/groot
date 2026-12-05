@@ -142,7 +142,7 @@ class KvSuite extends CatsEffectSuite:
     temporary.use { home =>
       def run(source: String, expected: String = "succeeded"): IO[Unit] = KvService.resource(home.resolve("kv")).use { service =>
         val sdk = GraalCommandSdk(httpApp { KvRoutes.register(service) })
-        GraalManager.resource(home.resolve("tasks"), IO.pure(sdk)).use { manager => for
+        GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => for
           task <- manager.submit(JavaScript.source(source), "1s", "10s")
           done <- manager.await(task.id)
         yield assertEquals(done.state, expected, done.error.toString) }

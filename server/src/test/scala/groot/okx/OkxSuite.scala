@@ -441,7 +441,7 @@ class OkxSuite extends CatsEffectSuite:
           sdkDeferred <- Deferred[IO, GraalCommandSdk]
           _ <- (
             OkxService.resource(root, IO.pure(cfg)),
-            GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get)
+            GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get, config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
           ).tupled.use { (svc, graal) =>
             val app = httpApp {
               OkxRoutes.register(svc)

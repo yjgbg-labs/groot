@@ -17,6 +17,7 @@ import org.graalvm.polyglot.Source
 final class NotifyTriggerManager private (
     store: NotifyTriggerStore,
     notifyService: NotifyService,
+    graaljs: GraalManager,
     val scheduler: Scheduler,
     config: IO[NotifyConfig]
 ):
@@ -34,6 +35,7 @@ final class NotifyTriggerManager private (
       scriptTimeoutText = request.scriptTimeout.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.defaultScriptTimeout)
       timeoutText = request.timeout.map(_.trim).filter(_.nonEmpty)
       once = request.once.getOrElse(true)
+      resMap = request.resource.getOrElse(Map.empty)
       delayMs <- IO {
         notifyService.validateTargetSession(cleanSession)
         if request.code.trim.isEmpty then throw NotifyFailure("invalid_notify", "code must not be blank")
@@ -44,6 +46,9 @@ final class NotifyTriggerManager private (
         parsePositiveDurationMs("scriptTimeout", scriptTimeoutText)
         timeoutText.foreach(parsePositiveDurationMs("timeout", _))
         NotifyTriggerManager.parseNonNegativeDurationMs("delay", delayText)
+      }
+      _ <- graaljs.validateResources(resMap, Some("Notify trigger")).adaptError {
+        case e: groot.graaljs.InvalidGraalTask => NotifyFailure("invalid_notify", e.getMessage)
       }
       firstRunAt = Option.when(delayMs > 0L)(now.plusMillis(delayMs).toString)
       expiresAt = timeoutText.map(t => now.plusMillis(parsePositiveDurationMs("timeout", t)).toString)
@@ -57,6 +62,7 @@ final class NotifyTriggerManager private (
         once = once,
         cpu = cpuText,
         scriptTimeout = scriptTimeoutText,
+        resource = resMap,
         createdAt = now.toString,
         firstRunAt = firstRunAt,
         expiresAt = expiresAt,
@@ -139,7 +145,8 @@ object NotifyTriggerManager:
   private def markerFor(id: String): String = s"__GROOT_NOTIFY_RESULT_${id}__:"
 
   private def definitionHash(t: StoredTrigger): String =
-    val key = s"${t.id}|${t.sessionId}|${t.every}|${t.delay}|${t.once}|${t.cpu}|${t.scriptTimeout}|${t.code}"
+    val resText = t.resource.toVector.sortBy(_._1).map((k, v) => s"$k=$v").mkString(",")
+    val key = s"${t.id}|${t.sessionId}|${t.every}|${t.delay}|${t.once}|${t.cpu}|${t.scriptTimeout}|$resText|${t.code}"
     HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(key.getBytes(UTF_8)))
 
   private def toScheduledItem(t: StoredTrigger, retry: RetryPolicy = defaultDeliveryRetry): ScheduledItem =
@@ -149,6 +156,7 @@ object NotifyTriggerManager:
       cpu = t.cpu,
       timeout = t.scriptTimeout,
       retry = retry,
+      resource = t.resource,
       enabled = t.status == "active",
       firstRunAt = t.firstRunAt.map(Instant.parse),
       expiresAt = t.expiresAt.map(Instant.parse),
@@ -173,6 +181,7 @@ object NotifyTriggerManager:
       once = t.once,
       cpu = t.cpu,
       scriptTimeout = t.scriptTimeout,
+      resource = t.resource,
       createdAt = t.createdAt,
       expiresAt = t.expiresAt,
       nextRunAt = next,
@@ -192,9 +201,9 @@ object NotifyTriggerManager:
       notifyService: NotifyService,
       config: IO[NotifyConfig]
   ) extends ScheduleBackend:
-    def snapshot: IO[(Map[String, Double], Map[String, ScheduledItem])] =
+    def snapshot: IO[Map[String, ScheduledItem]] =
       (store.active, config).tupled.map { (list, cfg) =>
-        Map.empty[String, Double] -> list.map(t => t.id -> toScheduledItem(t, cfg.deliveryRetry)).toMap
+        list.map(t => t.id -> toScheduledItem(t, cfg.deliveryRetry)).toMap
       }
 
     def state(name: String): IO[JobState] = store.state(name)
@@ -292,4 +301,4 @@ object NotifyTriggerManager:
       store <- NotifyTriggerStore.resource(home)
       backend = new NotifyBackend(store, notifyService, config)
       scheduler <- Scheduler.withBackend(graaljs, backend, startLoop = startLoop)
-    yield new NotifyTriggerManager(store, notifyService, scheduler, config)
+    yield new NotifyTriggerManager(store, notifyService, graaljs, scheduler, config)

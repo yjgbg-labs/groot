@@ -61,7 +61,67 @@ private[graaljs] object GraalRunner:
       case _ => "runtime_error"
     TaskError(code, message)
 
-  private final class Runner(engine: Engine, dispatcher: Dispatcher[IO], commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]) extends GraalRunner:
+  private def buildEngine(isolateBytes: Long): Engine =
+    Engine.newBuilder("js")
+      .sandbox(SandboxPolicy.ISOLATED)
+      .spawnIsolate(true)
+      .out(OutputStream.nullOutputStream())
+      .err(OutputStream.nullOutputStream())
+      .option("engine.MaxIsolateMemory", s"${isolateBytes}B")
+      .build()
+
+  private final class EngineSlot(val isolateBytes: Long, val engine: Engine):
+    var refs: Int = 0
+    var retired: Boolean = false
+
+  private final class EnginePool(initial: EngineSlot):
+    private var current: EngineSlot = initial
+    private var closed: Boolean = false
+
+    def acquire(targetIsolateBytes: Long): EngineSlot =
+      var toClose: Engine = null
+      val slot = synchronized {
+        if closed then throw new IllegalStateException("GraalJS EnginePool is closed")
+        if current.isolateBytes == targetIsolateBytes then
+          current.refs += 1
+          current
+        else
+          val fresh = new EngineSlot(targetIsolateBytes, buildEngine(targetIsolateBytes))
+          fresh.refs = 1
+          val prev = current
+          prev.retired = true
+          if prev.refs == 0 then toClose = prev.engine
+          current = fresh
+          fresh
+      }
+      if toClose != null then
+        try toClose.close(true)
+        catch case NonFatal(_) => ()
+      slot
+
+    def release(slot: EngineSlot): Unit =
+      var toClose: Engine = null
+      synchronized {
+        slot.refs = math.max(0, slot.refs - 1)
+        if slot.retired && slot.refs == 0 then toClose = slot.engine
+      }
+      if toClose != null then
+        try toClose.close(true)
+        catch case NonFatal(_) => ()
+
+    def shutdown(): Unit =
+      val activeEngine = synchronized {
+        if closed then null
+        else
+          closed = true
+          current.retired = true
+          current.engine
+      }
+      if activeEngine != null then
+        try activeEngine.close(true)
+        catch case NonFatal(_) => ()
+
+  private final class Runner(pool: EnginePool, dispatcher: Dispatcher[IO], commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]) extends GraalRunner:
     private val cpu = ManagementFactory.getThreadMXBean
     if cpu.isThreadCpuTimeSupported && !cpu.isThreadCpuTimeEnabled then cpu.setThreadCpuTimeEnabled(true)
 
@@ -97,12 +157,14 @@ private[graaljs] object GraalRunner:
         val started = System.nanoTime()
         val initialCpu = cpuNanos()
         var output: LogOutput = null
+        var slot: EngineSlot = null
         var error: Option[TaskError] = None
         var returned = false
         try
           output = new LogOutput(log, cfg.maxLogBytes)
           if stop.get() == null then
-            val current = Context.newBuilder("js").engine(engine).sandbox(SandboxPolicy.ISOLATED)
+            slot = pool.acquire(cfg.isolateBytes)
+            val current = Context.newBuilder("js").engine(slot.engine).sandbox(SandboxPolicy.ISOLATED)
               .allowHostAccess(HostAccess.ISOLATED)
               .in(InputStream.nullInputStream()).out(output).err(output)
               .option("js.console", "true")
@@ -135,6 +197,7 @@ private[graaljs] object GraalRunner:
           if current != null then
             try current.close(true)
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
+          if slot != null then pool.release(slot)
           if output != null then
             try output.close()
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
@@ -152,12 +215,10 @@ private[graaljs] object GraalRunner:
       execution
     } }
 
-  def resource(commands: IO[GraalCommandSdk] = IO.pure(GraalCommandSdk.empty), config: IO[GraalJsConfig] = IO.pure(GraalJsConfig())): Resource[IO, GraalRunner] = for
+  def resource(commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]): Resource[IO, GraalRunner] = for
     dispatcher <- Dispatcher.parallel[IO]
     initCfg <- Resource.eval(config)
-    engine <- Resource.make(IO.blocking {
-      Engine.newBuilder("js").sandbox(SandboxPolicy.ISOLATED).spawnIsolate(true)
-        .out(OutputStream.nullOutputStream()).err(OutputStream.nullOutputStream())
-        .option("engine.MaxIsolateMemory", s"${math.max(initCfg.engineBytes, 512L * 1024 * 1024)}B").build()
-    })(engine => IO.blocking(engine.close(true)))
-  yield new Runner(engine, dispatcher, commands, config)
+    pool <- Resource.make(IO.blocking {
+      new EnginePool(new EngineSlot(initCfg.isolateBytes, buildEngine(initCfg.isolateBytes)))
+    })(p => IO.blocking(p.shutdown()))
+  yield new Runner(pool, dispatcher, commands, config)

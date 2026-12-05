@@ -3,6 +3,7 @@ package groot.graaljs
 import cats.effect.{Deferred, IO, Ref}
 import cats.syntax.all.*
 import framework.rpcDsl.*
+import fs2.concurrent.Signal
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import GraalTestSupport.*
@@ -12,6 +13,8 @@ object GraalSdkSuite:
 
 class GraalSdkSuite extends CatsEffectSuite:
   import GraalSdkSuite.*
+
+  private val defaultCfg: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
 
   private def run(manager: GraalManager, source: String, cpu: String = "5s", timeout: String = "10s", context: Map[String, String] = Map.empty): IO[(GraalTask, String)] =
     for
@@ -53,7 +56,7 @@ class GraalSdkSuite extends CatsEffectSuite:
             }
           }
         }
-        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           run(manager, """
             if (typeof search !== "undefined" || typeof Java !== "undefined" || typeof fetch !== "undefined") throw Error("unexpected SDK");
             const originalTools = tools, health = tools.health;
@@ -118,7 +121,7 @@ class GraalSdkSuite extends CatsEffectSuite:
         }
         command[Int]("shared") { handle { IO.pure(5) } }
       }
-      GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
+      GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
         run(manager, """
           if (tools.external !== undefined || tools.mixed.hidden !== undefined) throw Error("leaked command");
           if (typeof tools.mixed === "function") throw Error("leaked callable namespace");
@@ -148,7 +151,7 @@ class GraalSdkSuite extends CatsEffectSuite:
           handle { IO.pure(input.value) }
         }
       }
-      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app))).use { manager =>
+      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
         run(manager, """
           for (const input of [{url:"https://example.com", body:"payload", query:{x:1}}, [], [1,"x"], null, false, 0, ""]) {
             const result = await tools.json(input);
@@ -172,7 +175,7 @@ class GraalSdkSuite extends CatsEffectSuite:
 
   test("schedule new uses flat name plus body while config write accepts the config directly") {
     temporary.use { home =>
-      Deferred[IO, GraalCommandSdk].flatMap { commands => GraalManager.resource(home.resolve("tasks"), commands.get).use { manager =>
+      Deferred[IO, GraalCommandSdk].flatMap { commands => GraalManager.resource(home.resolve("tasks"), commands.get, defaultCfg).use { manager =>
         groot.schedule.Scheduler.resource(manager, home.resolve("schedule"), startLoop = false).use { scheduler =>
           val app = httpApp { groot.schedule.ScheduleRoutes.register(scheduler) }
           commands.complete(GraalCommandSdk(app)) *>
@@ -198,7 +201,7 @@ class GraalSdkSuite extends CatsEffectSuite:
     temporary.use { home =>
       groot.sqlite.SqliteService.resource(home.resolve("sqlite")).use { sqlite =>
         val app = httpApp { groot.sqlite.SqliteRoutes.register(sqlite) }
-        GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app))).use { manager =>
+        GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           run(manager, """
             const env = await tools.sqlite.env.add({name: "from-js"});
             const result = await tools.sqlite.execute({env: "from-js", sql:
@@ -239,7 +242,7 @@ class GraalSdkSuite extends CatsEffectSuite:
             } }
           }
         }
-        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           run(manager, "const results = await Promise.all([tools.arrive(), tools.arrive()]); console.log(results.map(r => r.body).sort().join(','));")
             .map { (task, log) => assertEquals(task.state, "succeeded", log); assert(log.contains("1,2"), log) }
         }
@@ -258,7 +261,8 @@ class GraalSdkSuite extends CatsEffectSuite:
             handle { (started.complete(()) *> IO.never[Unit]).onCancel(finalizing.complete(()) *> release.get) }
           }
         }
-        _ <- GraalManager.managed(home.resolve("data"), GraalRunner.resource(IO.pure(GraalCommandSdk(app))), Limits.taskBytes).use { manager =>
+        oneCfg = Signal.constant[IO, GraalJsConfig](GraalJsConfig(maxConcurrent = 1))
+        _ <- GraalManager.managed(home.resolve("data"), GraalRunner.resource(IO.pure(GraalCommandSdk(app)), oneCfg.get), oneCfg).use { manager =>
           (for
             first <- manager.submit(JavaScript.source("await tools.wait();"), "5s", "10s")
             _ <- started.get.timeout(5.seconds)
@@ -287,7 +291,7 @@ class GraalSdkSuite extends CatsEffectSuite:
           command[Unit]("wait") { handle { IO.never[Unit].onCancel(cancelled.complete(()).void) } }
           command[PlainText]("health") { handle { IO.pure(PlainText("ok")) } }
         }
-        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           for
             timed <- run(manager, "await tools.wait();", timeout = "500ms")
             _ = assertEquals(timed._1.error.map(_.code), Some("timeout"), timed._2)
@@ -304,24 +308,31 @@ class GraalSdkSuite extends CatsEffectSuite:
     }
   }
 
-  test("SDK response and outstanding-call bounds reject cleanly and unawaited IO is cancelled") {
+  test("SDK response bounds reject cleanly, >64 concurrent calls succeed, and unawaited IO is cancelled") {
     temporary.use { home =>
       for
         active <- Ref.of[IO, Int](0)
         app = httpApp {
           command[PlainText]("large") { handle { IO.pure(PlainText("x" * (GraalCommandSdk.maxBytes + 1))) } }
+          command[Int]("echoIdx") {
+            val n = param[Int]("n", "index")
+            handle { IO.sleep(10.millis).as(n.value) }
+          }
           command[Unit]("wait") { handle { active.update(_ + 1).bracket(_ => IO.never[Unit])(_ => active.update(_ - 1)) } }
         }
-        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           for
             bounded <- run(manager, """
               try { await tools.large(); throw Error("missing response bound"); }
               catch (e) { if (!e.message.includes("1 MiB")) throw e; console.log("bounded response"); }
-              const pending = Array.from({length: 65}, () => tools.wait());
-              try { await pending[64]; throw Error("missing pending bound"); }
-              catch (e) { if (!e.message.includes("64")) throw e; console.log("bounded pending"); }
+              const fanout = await Promise.all(Array.from({length: 100}, (_, i) => tools.echoIdx({n: i})));
+              if (fanout.length !== 100 || fanout[99].body !== 99) throw Error("fanout failed");
+              console.log("fanout100 ok");
+              const dangling = Array.from({length: 80}, () => tools.wait());
+              if (dangling.length !== 80) throw Error("unexpected");
             """)
             _ = assertEquals(bounded._1.state, "succeeded", bounded._2)
+            _ = assert(bounded._2.contains("fanout100 ok"), bounded._2)
             count <- active.get
           yield assertEquals(count, 0)
         }
@@ -333,7 +344,7 @@ class GraalSdkSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         commands <- Deferred[IO, GraalCommandSdk]
-        _ <- GraalManager.resource(home.resolve("data"), commands.get).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), commands.get, defaultCfg).use { manager =>
           val app = httpApp {
             GraalJsRoutes.register(manager)
             command[PlainText]("health") { handle { IO.pure(PlainText("ok")) } }
@@ -359,7 +370,7 @@ class GraalSdkSuite extends CatsEffectSuite:
     temporary.use { home =>
       for
         commands <- Deferred[IO, GraalCommandSdk]
-        _ <- GraalManager.resource(home.resolve("data"), commands.get).use { manager =>
+        _ <- GraalManager.resource(home.resolve("data"), commands.get, defaultCfg).use { manager =>
           val app = httpApp {
             GraalJsRoutes.register(manager)
             command[PlainText]("echoCtx") {

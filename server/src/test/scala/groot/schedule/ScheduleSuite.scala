@@ -46,8 +46,8 @@ class ScheduleSuite extends ScriptFixtures:
     List("1.5h", "1h30m", "-1s", "1w", "99999999999999999999d").foreach { value =>
       intercept[InvalidSchedule](Validation.durationMs(value))
     }
-    intercept[InvalidSchedule](Validation.config(ScheduleConfig.empty.copy(resources = Map("cpu" -> Double.NaN))))
-    intercept[InvalidSchedule](Validation.config(ScheduleConfig.empty.copy(resources = Map("cpu" -> -1d))))
+    intercept[InvalidSchedule](Validation.config(ScheduleConfig(Map("a" -> job().copy(resource = Map("cpu" -> Double.NaN))))))
+    intercept[InvalidSchedule](Validation.config(ScheduleConfig(Map("a" -> job().copy(resource = Map("cpu" -> -1d))))))
     List(job().copy(script = " "), job().copy(script = "relative.js"), job().copy(script = "https://example.com/task.js"),
       job().copy(script = "/bad\u0000.js"), job().copy(cpu = "0s"), job().copy(timeout = "0ms"),
       job().copy(retry = RetryPolicy(maxRetries = -1)), job().copy(retry = RetryPolicy(maxRetries = 101)),
@@ -111,75 +111,80 @@ class ScheduleSuite extends ScriptFixtures:
   }
 
   test("resource queue skips blocked jobs, never overlaps and honours disabled jobs") {
-    temporary.use { home => Stub.resource(home.resolve("graaljs")).use { (manager, control) =>
-      Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
-        for
-          _ <- scheduler.writeConfig(ScheduleConfig(Map("cpu" -> 1d), Map("a" -> job("a", 1), "b" -> job("b", 1), "c" -> job("c"))))
-          _ <- scheduler.dispatch
-          calls <- control.calls.get
-          _ = assertEquals(calls.map(_.source), Vector("a", "c"))
-          rows <- scheduler.list
-          _ = assertEquals(rows.map(row => row.name -> row.status).toMap, Map("a" -> "running", "b" -> "queued", "c" -> "running"))
-          _ <- scheduler.dispatch
-          count <- control.calls.get
-          _ = assertEquals(count.size, 2)
-          config <- scheduler.config
-          _ <- scheduler.writeConfig(config.copy(jobs = config.jobs.updated("b", job("b", 1).copy(enabled = false))))
-          _ <- calls.traverse_(call => control.finish(call.task.id))
-          _ <- eventually(scheduler.list)(_.filter(_.name != "b").forall(_.status == "waiting"))
-          _ <- scheduler.dispatch
-          disabled <- scheduler.list
-          _ = assertEquals(disabled.find(_.name == "b").get.status, "disabled")
-          _ <- scheduler.writeConfig(config)
-          _ <- scheduler.dispatch
-          calls <- control.calls.get
-          _ = assertEquals(calls.size, 3)
-          _ <- control.finish(calls.last.task.id)
-          _ <- eventually(scheduler.list)(_.forall(_.lastExitCode.contains(0)))
-        yield ()
+    temporary.use { home =>
+      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.graaljs.GraalJsConfig](groot.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
+      Stub.resource(home.resolve("graaljs"), config = cpuOneCfg).use { (manager, control) =>
+        Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
+          for
+            _ <- scheduler.writeConfig(ScheduleConfig(Map("a" -> job("a", 1), "b" -> job("b", 1), "c" -> job("c"))))
+            _ <- scheduler.dispatch
+            calls <- control.calls.get
+            _ = assertEquals(calls.map(_.source), Vector("a", "c"))
+            rows <- scheduler.list
+            _ = assertEquals(rows.map(row => row.name -> row.status).toMap, Map("a" -> "running", "b" -> "queued", "c" -> "running"))
+            _ <- scheduler.dispatch
+            count <- control.calls.get
+            _ = assertEquals(count.size, 2)
+            config <- scheduler.config
+            _ <- scheduler.writeConfig(config.copy(jobs = config.jobs.updated("b", job("b", 1).copy(enabled = false))))
+            _ <- calls.traverse_(call => control.finish(call.task.id))
+            _ <- eventually(scheduler.list)(_.filter(_.name != "b").forall(_.status == "waiting"))
+            _ <- scheduler.dispatch
+            disabled <- scheduler.list
+            _ = assertEquals(disabled.find(_.name == "b").get.status, "disabled")
+            _ <- scheduler.writeConfig(config)
+            _ <- scheduler.dispatch
+            calls <- control.calls.get
+            _ = assertEquals(calls.size, 3)
+            _ <- control.finish(calls.last.task.id)
+            _ <- eventually(scheduler.list)(_.forall(_.lastExitCode.contains(0)))
+          yield ()
+        }
       }
-    } }
+    }
   }
 
   test("failures submit distinct tasks with capped exponential retries, release resources and stop at the limit") {
-    temporary.use { home => Stub.resource(home.resolve("graaljs")).use { (manager, control) =>
-      Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
-        for
-          _ <- scheduler.writeConfig(ScheduleConfig(Map("cpu" -> 1d), Map("a" -> job("fail", 1).copy(retry = RetryPolicy(maxDelay = "3s")), "b" -> job("other", 1))))
-          _ <- scheduler.dispatch
-          first <- control.calls.get
-          _ <- control.finish(first.head.task.id, "failed")
-          rows <- eventually(scheduler.list)(_.head.status == "retrying")
-          _ = assertEquals(rows.head.attempt, 1)
-          _ <- scheduler.dispatch
-          calls <- control.calls.get
-          _ = assertEquals(calls.map(_.source), Vector("fail", "other"))
-          _ <- control.finish(calls.last.task.id)
-          _ <- eventually(scheduler.list)(_.last.lastExitCode.contains(0))
-          _ <- (2 to 4).toList.traverse_ { attempt =>
-            for
-              state <- new Store(home).state("a")
-              delay = java.time.Duration.between(Instant.parse(state.lastFinishedAt.get), Instant.parse(state.nextRetryAt.get)).toMillis
-              _ = assertEquals(delay, List(1000L, 2000L, 3000L)(attempt - 2))
-              _ <- retryDue(home, "a")
-              _ <- scheduler.dispatch
-              started <- control.calls.get
-              _ <- scheduler.dispatch
-              unchanged <- control.calls.get
-              _ = assertEquals(unchanged.size, started.size)
-              _ <- control.finish(started.last.task.id, "failed")
-              _ <- eventually(scheduler.list)(_.head.lastExitCode.contains(1))
-            yield ()
-          }
-          rows <- scheduler.list
-          _ = assertEquals(rows.head.attempt, 4)
-          _ = assertEquals(rows.head.nextRetryAt, None)
-          _ = assertEquals(rows.head.status, "waiting")
-          _ <- scheduler.dispatch
-          calls <- control.calls.get
-        yield assertEquals(calls.map(_.task.id).distinct.size, 5)
+    temporary.use { home =>
+      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.graaljs.GraalJsConfig](groot.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
+      Stub.resource(home.resolve("graaljs"), config = cpuOneCfg).use { (manager, control) =>
+        Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
+          for
+            _ <- scheduler.writeConfig(ScheduleConfig(Map("a" -> job("fail", 1).copy(retry = RetryPolicy(maxDelay = "3s")), "b" -> job("other", 1))))
+            _ <- scheduler.dispatch
+            first <- control.calls.get
+            _ <- control.finish(first.head.task.id, "failed")
+            rows <- eventually(scheduler.list)(_.find(_.name == "a").get.status == "retrying")
+            _ = assertEquals(rows.find(_.name == "a").get.attempt, 1)
+            calls <- eventually(control.calls.get)(_.size == 2)
+            _ = assertEquals(calls.map(_.source), Vector("fail", "other"))
+            _ <- control.finish(calls.last.task.id)
+            _ <- eventually(scheduler.list)(_.last.lastExitCode.contains(0))
+            _ <- (2 to 4).toList.traverse_ { attempt =>
+              for
+                state <- new Store(home).state("a")
+                delay = java.time.Duration.between(Instant.parse(state.lastFinishedAt.get), Instant.parse(state.nextRetryAt.get)).toMillis
+                _ = assertEquals(delay, List(1000L, 2000L, 3000L)(attempt - 2))
+                _ <- retryDue(home, "a")
+                _ <- scheduler.dispatch
+                started <- control.calls.get
+                _ <- scheduler.dispatch
+                unchanged <- control.calls.get
+                _ = assertEquals(unchanged.size, started.size)
+                _ <- control.finish(started.last.task.id, "failed")
+                _ <- eventually(scheduler.list)(_.head.lastExitCode.contains(1))
+              yield ()
+            }
+            rows <- scheduler.list
+            _ = assertEquals(rows.head.attempt, 4)
+            _ = assertEquals(rows.head.nextRetryAt, None)
+            _ = assertEquals(rows.head.status, "waiting")
+            _ <- scheduler.dispatch
+            calls <- control.calls.get
+          yield assertEquals(calls.map(_.task.id).distinct.size, 5)
+        }
       }
-    } }
+    }
   }
 
   test("successful retries clear retry state and the next normal interval starts at attempt one; maxRetries zero disables retries") {
@@ -360,7 +365,7 @@ class ScheduleSuite extends ScriptFixtures:
   }
 
   test("real GraalJS tasks capture stdout/stderr, fail on script errors and retry timeouts") {
-    temporary.use { home => GraalManager.resource(home.resolve("graaljs")).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
         for
           _ <- scheduler.put("a/b 空", job("console.log('中文🙂'); console.error('stderr'); throw Error('broken')"))

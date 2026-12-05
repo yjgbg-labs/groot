@@ -108,7 +108,7 @@ class LocalShellSuite extends CatsEffectSuite:
   }
 
   test("real GraalJS SDK returns results and cancels subprocesses on task timeout and explicit cancellation") {
-    registered.use { (_, sdk) => temporary.use { home => GraalManager.resource(home.resolve("tasks"), IO.pure(sdk)).use { manager =>
+    registered.use { (_, sdk) => temporary.use { home => GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       for
         ok <- manager.submit(JavaScript.source("const r=(await tools.shell.execute({env:'local',script:\"printf 'sdk'; exit 9\"})).body; if(r.exitCode!==9||r.stdout!=='sdk')throw Error(JSON.stringify(r)); console.log(r.stdout);"), "1s", "10s")
         done <- manager.await(ok.id)

@@ -242,7 +242,7 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 不按秒扫描配置或状态文件。事件合并为一个待处理信号，较早的新任务会中断旧定时器并重新计算。
 仅内部 I/O/结果持久化错误使用 1–30 秒指数退避恢复，避免异常时忙循环。
 
-完整配置现在仅包含 `resources` 和 `jobs`；旧文件的 `tickMs` 可读取但被忽略，新 API 不再返回它。
+完整调度配置现在仅包含 `jobs`（旧文件的 `resources` 与 `tickMs` 可读取但被忽略，通用逻辑资源池已下沉至 `application.conf` 的 `graaljs.resources`）。
 配置通过 API 更新会立即唤醒调度。`every: "0ms"` 表示前次完成后立即再次执行。
 
 ### Shell 环境与执行
@@ -440,11 +440,12 @@ groot graaljs notifyOnFinish --id gjs_xxx
 `text/plain` UTF-8 请求体发送，提交后保留源码快照。返回 JSON 包含任务 ID、状态、时间限制和日志路径。
 源码必须非空白，换行、引号和 Unicode 原样保留；错误定位使用 `<任务 ID>.graal.js`。
 
-- 服务全局共享一个 Engine 和 Native Image isolate，`engine.MaxIsolateMemory=64MB`（64 MiB）。
-- FIFO 队列每次原子预留 4 MiB 调度额度，额度不足则等待；最多同时运行 16 个任务。
-  这是预算记账，不是对实际空闲堆的检测或物理内存划拨。
-- 每次执行新建 Context，并设置 `sandbox.MaxHeapMemory=4MB`。它限制 JS 保留对象，是可能
-  短暂超出的软限额；运行时、GC/JIT 等仍占用共享 isolate 的堆。调度额度不保证每个任务都能达到其限额。
+- 服务全局共享一个堆外 Native Image isolate（`spawnIsolate(true)`），通过 `application.conf` 的 `graaljs` 段统一管控内存、并发与通用资源池（均支持热更新）：
+  - `engineBytes`：引擎与 JIT/AST 自身预留内存（默认 `64 MiB`）
+  - `maxConcurrent`：最大并发运行脚本数（默认 `16`）
+  - `taskBytes`：单脚本 JS 堆内存软上限（默认 `4 MiB`，对应 Context 的 `sandbox.MaxHeapMemory`）
+  - `resources`：通用命名逻辑资源总容量映射（默认空映射，支持任意非负有限数值令牌如 `adb`、`cpu` 等）；任务（含 `graaljs submit`、`schedule`、`notify.when`）可声明 `resource`，排队扫描允许无冲突任务跳过队头，但会将被跳过任务声明的资源预留计入已占用量，防止饿死队头。
+  - 堆外 Isolate 总内存硬上限为 `engine.MaxIsolateMemory = engineBytes + maxConcurrent * taskBytes`（默认 `128 MiB`），热更新变更时引用计数平滑轮换 Isolate，不中断在途脚本。
 - 使用 `SandboxPolicy.ISOLATED`；Context 隔离脚本状态。宿主文件、网络、Java 类、线程和进程访问受限。
   支持 JavaScript、顶层 `await`、`console.log/info/warn/error` 和 `print`，执行结束后释放 Context。
 - 队列最多等待 1024 个任务，满时返回 429；脚本大小上限 1 MiB。任务输出上限 8 MiB，超限记为
@@ -508,7 +509,7 @@ groot graaljs submit --cpu 2s --timeout 30s --body '
 - 源码作为 async 函数体执行，支持顶层 `await` / `return` 和 `Promise.all` 并行调用。
   顶层 Promise 完成后结束任务；返回值不写入日志，需要输出时使用 `console.log`。
   任务结束、超时或取消时会取消尚未完成的调用，并等待它们的清理完成后释放任务额度。
-- 每个任务最多 64 个待完成 SDK 调用；每次请求 JSON、响应正文及序列化后的响应均不超过 1 MiB。
+- 单脚本待完成并发 SDK 调用数不设硬上限（受单脚本 `taskBytes` 堆内存约束）；每次请求 JSON、响应正文及序列化后的响应均不超过 1 MiB。
   等待命令不占用 guest CPU，但仍计入墙钟超时。被调用命令的 JVM/外部工作不计入 JS 的 4 MiB 堆限制。
 - `tools` 授予脚本与这些服务端命令相同的能力，包括修改定时任务、提交或取消其他 GraalJS 任务。
   它不是只读接口。独立提交的子任务具有自己的生命周期；父任务结束不会自动取消已提交的子任务。

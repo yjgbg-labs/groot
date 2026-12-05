@@ -112,7 +112,7 @@ class FxTwitterSuite extends CatsEffectSuite:
         for
           commands <- Deferred[IO, GraalCommandSdk]
           _ <- FxTwitterService.resource(baseUri = uri).use { svc =>
-            GraalManager.resource(root.resolve("graal"), commands.get).use { manager =>
+            GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
               val app = httpApp { GraalJsRoutes.register(manager); FxTwitterRoutes.register(svc) }
               for
                 _ <- commands.complete(GraalCommandSdk(app))
