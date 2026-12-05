@@ -6,12 +6,12 @@ import framework.rpcDsl.*
 
 object OkxRoutes:
   def register(service: OkxService)(using CommandsScope): Unit = commands("okx") {
-    description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow")
+    description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow or V5 API Key profiles")
     exposeOn(cli, codemode, graaljs)
 
     val invalid = response.json[ErrorBody](400) { description("Invalid OKX parameter, missing explicit profile, sizing error or rejected business request") }
-    val unauth = response.json[ErrorBody](401) { description("OKX profile not found or OAuth token invalid/expired") }
-    val forbidden = response.json[ErrorBody](403) { description("OKX authorization denied, insufficient scope, regional restriction, or blocked by local tradePolicy") }
+    val unauth = response.json[ErrorBody](401) { description("OKX profile not found, OAuth token invalid/expired, or invalid V5 API Key/signature/passphrase") }
+    val forbidden = response.json[ErrorBody](403) { description("OKX authorization denied, insufficient scope/permission, regional restriction, or blocked by local tradePolicy") }
     val missing = response.json[ErrorBody](404) { description("OKX instrument, order or resource not found") }
     val conflict = response.json[ErrorBody](409) { description("OKX duplicate clOrdId/clientId or state conflict") }
     val large = response.json[ErrorBody](413) { description("OKX response or WebSocket frame exceeds maxJsonBytes") }
@@ -35,28 +35,47 @@ object OkxRoutes:
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)
-      description("Log in to OKX via interactive browser OAuth Device Flow and persist under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
-      val profile = param[String]("profile", "Explicit profile name to save (e.g. main, sub1, demo)") { minLength(1); maxLength(64) }
+      description("Log in to OKX via interactive browser OAuth Device Flow (default) or V5 API Key (--apiKey, --secretKey, --passphrase) under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
+      val profile = param[String]("profile", "Explicit profile name to save (e.g. main, scalper, demo)") { minLength(1); maxLength(64) }
+      val apiKey = param[Option[String]]("apiKey", "Optional OKX V5 API Key; when provided, --secretKey and --passphrase are also required (omit for browser OAuth Device Flow)")
+      val secretKey = param[Option[String]]("secretKey", "Optional OKX V5 Secret Key (required when --apiKey is provided)")
+      val passphrase = param[Option[String]]("passphrase", "Optional OKX V5 API Passphrase (required when --apiKey is provided)")
       val simulated = param[Boolean]("simulated", "Enable OKX demo/simulated trading mode (x-simulated-trading: 1)") { default(false) }
       val label = param[Option[String]]("label", "Optional human-readable note for this profile")
-      handle { service.login(profile.value, simulated.value, label.value) }
+      handle {
+        service.login(
+          profileName = profile.value,
+          simulated = simulated.value,
+          label = label.value,
+          apiKey = apiKey.value,
+          secretKey = secretKey.value,
+          passphrase = passphrase.value
+        )
+      }
+    }
+
+    command[WhoamiResult]("loginKey") {
+      exposeOn(cli)
+      description("Verify and persist an OKX V5 API Key profile via JSON body (e.g. --body - from stdin) into $GROOT_HOME/okx/state.json (0600)")
+      val input = body[LoginKeyRequest]("Explicit profile name, V5 apiKey, secretKey, passphrase, optional simulated flag and label")
+      handle { service.loginKey(input.value) }
     }
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Remove an explicitly named OKX OAuth profile from $GROOT_HOME/okx/state.json")
+      description("Remove an explicitly named OKX profile from $GROOT_HOME/okx/state.json")
       val profile = param[String]("profile", "Explicit profile name to remove") { minLength(1); maxLength(64) }
       handle { service.logout(profile.value) }
     }
 
     command[WhoamiResult]("whoami") {
-      description("Inspect a named OKX OAuth profile, token expiry, account mode, permissions and local tradePolicy")
+      description("Inspect a named OKX profile (oauth or api_key), account mode, permissions and local tradePolicy")
       val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
       handle { service.whoami(profile.value) }
     }
 
     command[OkxApiResponse]("api") {
-      description("Send a raw OKX v5 REST request with optional OAuth Bearer token; requires explicit profile when auth=true")
+      description("Send a raw OKX v5 REST request signed with the explicit profile's OAuth token or V5 API Key when auth=true")
       val input = body[OkxApiRequest]("HTTP method, /api/v5/* path, query, headers, JSON body, auth flag and explicit profile (required when auth=true)")
       handle { service.api(input.value) }
     }
@@ -111,9 +130,9 @@ object OkxRoutes:
     }
 
     commands("profile") {
-      description("Inspect saved OKX OAuth profiles (every authenticated operation requires specifying profile explicitly)")
+      description("Inspect saved OKX profiles (oauth and api_key; every authenticated operation requires specifying profile explicitly)")
       command[Vector[ProfileSummary]]("list") {
-        description("List saved OKX OAuth profiles with UID, account mode, scopes, expiry and simulation flags")
+        description("List saved OKX profiles with authType, UID, account mode, masked API key or OAuth scopes/expiry and simulation flags")
         handle { service.profileList }
       }
     }
