@@ -140,11 +140,11 @@ class OkxSuite extends CatsEffectSuite:
             c.get[String]("name").toOption.contains("profile") && c.get[Boolean]("required").toOption.contains(true)
           }
 
-        // login only takes profile, simulated, label (no apiKey/secretKey/passphrase!)
         val loginParamNames = paramsOf("/okx/login").flatMap(_.hcursor.get[String]("name").toOption)
-        assertEquals(loginParamNames, Vector("profile", "simulated", "label"))
+        assertEquals(loginParamNames, Vector("profile", "apiKey", "secretKey", "passphrase", "simulated", "label"))
 
         assertEquals(exposeOf("/okx/login", "get"), Vector("cli"))
+        assertEquals(exposeOf("/okx/loginKey", "post"), Vector("cli"))
         assertEquals(exposeOf("/okx/logout", "get"), Vector("cli"))
         assertEquals(exposeOf("/okx/stream", "get"), Vector("cli"))
         assertEquals(exposeOf("/okx/watch", "get"), Vector("cli", "codemode", "graaljs"))
@@ -466,7 +466,7 @@ class OkxSuite extends CatsEffectSuite:
               // 2. Public candle1m watch via GraalJS SDK (auto-routes to 'business' public WS)
               task <- graal.submit(
                 JavaScript.source(
-                  """if ("login" in tools.okx || "logout" in tools.okx || "stream" in tools.okx) {
+                  """if ("login" in tools.okx || "loginKey" in tools.okx || "logout" in tools.okx || "stream" in tools.okx) {
                     |  throw new Error("CLI-only command leaked into GraalJS");
                     |}
                     |if ("withdraw" in tools.okx.asset || "use" in tools.okx.profile) {
@@ -494,4 +494,144 @@ class OkxSuite extends CatsEffectSuite:
         yield ()
       }
     yield ()
+  }
+
+  test("Dual-mode OAuth and V5 HMAC API Key profiles coexist concurrently, verify exact HMAC signatures, mask secrets, load legacy state.json, and surface code=1 item sMsg") {
+    val subApiKey = "okx_sub_key_1234569999"
+    val subSecret = "okx_sub_secret_SUPER_SECRET_HEX"
+    val subPass = "okx_sub_pass_42!"
+
+    def hdr(req: Request[IO], name: String): Option[String] =
+      req.headers.get(CIString(name)).map(_.head.value)
+
+    def verifyHmac(req: Request[IO], rawBody: String): Boolean =
+      (
+        hdr(req, "OK-ACCESS-KEY"),
+        hdr(req, "OK-ACCESS-SIGN"),
+        hdr(req, "OK-ACCESS-TIMESTAMP"),
+        hdr(req, "OK-ACCESS-PASSPHRASE")
+      ) match
+        case (Some(`subApiKey`), Some(sig), Some(ts), Some(`subPass`)) =>
+          val pathAndQuery = req.uri.toOriginForm.renderString
+          val expected = OkxClient.computeHmacBase64(subSecret, s"$ts${req.method.name}$pathAndQuery$rawBody")
+          ts.endsWith("Z") && sig == expected
+        case _ => false
+
+    val restHandler = (req: Request[IO], rawBody: String) => {
+      val bearerOpt = bearerTokenOf(req)
+      val isHmacValid = verifyHmac(req, rawBody)
+      (req.method, req.uri.path.renderString) match
+        case (Method.GET, "/api/v5/account/config") =>
+          if bearerOpt.contains(validAccessToken) then
+            IO.pure(okxJson("""{"code":"0","msg":"","data":[{"uid":"main_1001","mainUid":"main_1001","acctLv":"2","posMode":"long_short_mode","perm":"read_only,trade","kycLv":"3"}]}"""))
+          else if isHmacValid then
+            IO.pure(okxJson("""{"code":"0","msg":"","data":[{"uid":"sub_2002","mainUid":"main_1001","acctLv":"2","posMode":"net_mode","perm":"read_only,trade","kycLv":"3"}]}"""))
+          else
+            IO.pure(okxJson("""{"code":"50113","msg":"Invalid signature or token","data":[]}""", Status.Unauthorized))
+
+        case (Method.GET, "/api/v5/account/balance") =>
+          if bearerOpt.contains(validAccessToken) then
+            IO.pure(okxJson("""{"code":"0","msg":"","data":[{"totalEq":"20000.00","uTime":"1796300000000","details":[{"ccy":"USDT","eq":"834.43","eqUsd":"834.43","cashBal":"834.43","availBal":"834.43","availEq":"834.43","frozenBal":"0","ordFrozen":"0","upl":"0"}]}]}"""))
+          else if isHmacValid && req.uri.query.params.get("ccy").contains("USDT") then
+            IO.pure(okxJson("""{"code":"0","msg":"","data":[{"totalEq":"500.00","uTime":"1796300000000","details":[{"ccy":"USDT","eq":"500.00","eqUsd":"500.00","cashBal":"500.00","availBal":"500.00","availEq":"500.00","frozenBal":"0","ordFrozen":"0","upl":"0"}]}]}"""))
+          else
+            IO.pure(okxJson("""{"code":"50113","msg":"Invalid signature or query","data":[]}""", Status.Unauthorized))
+
+        case (Method.POST, "/api/v5/trade/order") =>
+          if !isHmacValid then
+            IO.pure(okxJson("""{"code":"50113","msg":"Invalid HMAC signature on POST","data":[]}""", Status.Unauthorized))
+          else
+            val bodyJson = j(rawBody)
+            if bodyJson.hcursor.get[String]("tdMode").toOption.contains("cross") && bodyJson.hcursor.get[String]("instId").toOption.contains("ETH-USDT") then
+              IO.pure(okxJson("""{"code":"1","msg":"All operations failed","data":[{"ordId":"","sCode":"54117","sMsg":"Spot margin trading is no longer supported in Futures mode."}]}"""))
+            else
+              IO.pure(okxJson("""{"code":"0","msg":"","data":[{"ordId":"sub_ord_01","clOrdId":"scalp1","sCode":"0","sMsg":"","ts":"1796300005000"}]}"""))
+
+        case (_, other) =>
+          IO.pure(okxJson(s"""{"code":"50000","msg":"Unhandled $other","data":[]}""", Status.NotFound))
+    }
+
+    val wsNoop = (_: String, wsb: WebSocketBuilder2[IO]) => wsb.build(Stream.empty, _.drain)
+    (temporary, serveMockOkx(restHandler, wsNoop)).tupled.use { (root, port) =>
+      // Seed a legacy state.json (without authType/apiKey fields) to verify 100% backward compatibility
+      val legacyJson =
+        s"""{
+           |  "oauthClients": {},
+           |  "profiles": [
+           |    {
+           |      "name": "main",
+           |      "clientId": "cid_legacy",
+           |      "accessToken": "$validAccessToken",
+           |      "scopes": ["live:read", "live:trade"],
+           |      "simulated": false,
+           |      "uid": "main_1001"
+           |    }
+           |  ]
+           |}""".stripMargin
+      val statePath = root.resolve("okx/state.json")
+      for
+        _ <- IO.blocking {
+          Files.createDirectories(statePath.getParent)
+          Files.writeString(statePath, legacyJson)
+        }
+        cfg = OkxConfig(apiBase = s"http://127.0.0.1:$port")
+        _ <- OkxService.resource(root, IO.pure(cfg)).use { svc =>
+          for
+            // Partial API key flags must fail cleanly with invalid_okx
+            partialErr <- svc.login("scalper", apiKey = Some(subApiKey), secretKey = None, passphrase = None).attempt
+            _ = assert(partialErr.left.exists(_.asInstanceOf[OkxFailure].code == "invalid_okx"))
+
+            // Wrong passphrase fails with okx_unauthenticated (50113)
+            badSigErr <- svc.loginKey(LoginKeyRequest("scalper", subApiKey, subSecret, "wrong_pass")).attempt
+            _ = assert(badSigErr.left.exists(_.asInstanceOf[OkxFailure].code == "okx_unauthenticated"))
+
+            // Register sub-account API Key profile via login(...)
+            loginSse <- svc.login(
+              profileName = "scalper",
+              simulated = false,
+              label = Some("autobot subaccount"),
+              apiKey = Some(subApiKey),
+              secretKey = Some(subSecret),
+              passphrase = Some(subPass)
+            )
+            sseLines <- loginSse.events.map(_.toString).compile.toVector
+            _ = assert(sseLines.exists(_.contains("✓ Logged in to OKX profile 'scalper' via API Key (uid=sub_2002")), s"SSE: $sseLines")
+
+            // Both 'main' (oauth) and 'scalper' (api_key) work concurrently without revoking each other
+            (mainBal, scalpBal) <- (
+              svc.accountBalance(profile = "main"),
+              svc.accountBalance(profile = "scalper", ccy = Some("USDT"))
+            ).parTupled
+            _ = assertEquals(mainBal.totalEqUsd, "20000.00")
+            _ = assertEquals(scalpBal.totalEqUsd, "500.00")
+
+            // POST HMAC signature check (spot order succeeds; code=1 surfaces [54117: ...])
+            ordAck <- svc.tradeOrder(PlaceOrderRequest(profile = "scalper", instId = "BTC-USDT", side = "buy", sz = Some("0.001"), clOrdId = Some("scalp1")))
+            _ = assertEquals(ordAck.ordId, "sub_ord_01")
+
+            err54117 <- svc.api(
+              OkxApiRequest(
+                path = "/api/v5/trade/order",
+                method = "POST",
+                body = Some(j("""{"instId":"ETH-USDT","tdMode":"cross","side":"buy","ordType":"market","sz":"10"}""")),
+                auth = true,
+                profile = Some("scalper")
+              )
+            ).attempt
+            _ = assert(err54117.left.exists(e => e.getMessage.contains("54117") && e.getMessage.contains("Spot margin trading")), s"Got: $err54117")
+
+            // Profile list and whoami mask API Key and never leak secretKey/passphrase
+            plist <- svc.profileList
+            _ = assertEquals(plist.map(p => (p.name, p.authType, p.maskedApiKey)), Vector(("main", "oauth", None), ("scalper", "api_key", Some("okx_...9999"))))
+            plistJson = framework.model.JsonModel[Vector[ProfileSummary]].encoder(plist).noSpaces
+            _ = assert(!plistJson.contains(subSecret) && !plistJson.contains(subPass) && !plistJson.contains(subApiKey), plistJson)
+
+            whoScalp <- svc.whoami("scalper")
+            _ = assertEquals(whoScalp.authType, "api_key")
+            _ = assertEquals(whoScalp.maskedApiKey, Some("okx_...9999"))
+            _ = assertEquals(whoScalp.uid, "sub_2002")
+          yield ()
+        }
+      yield ()
+    }
   }

@@ -50,10 +50,21 @@ final case class OkxConfig(
 
 final case class OkxFailure(code: String, message: String) extends RuntimeException(message)
 
+enum OkxCredentials:
+  case OAuthBearer(accessToken: String)
+  case ApiKeyHmac(apiKey: String, secretKey: String, passphrase: String)
+
 final case class OkxAuthSession(
-    accessToken: String,
+    credentials: OkxCredentials,
     simulated: Boolean = false
 )
+
+object OkxAuthSession:
+  def oauth(accessToken: String, simulated: Boolean = false): OkxAuthSession =
+    OkxAuthSession(OkxCredentials.OAuthBearer(accessToken), simulated)
+
+  def apiKey(apiKey: String, secretKey: String, passphrase: String, simulated: Boolean = false): OkxAuthSession =
+    OkxAuthSession(OkxCredentials.ApiKeyHmac(apiKey, secretKey, passphrase), simulated)
 
 final case class OAuthClientRegistration(
     clientId: String,
@@ -78,12 +89,16 @@ final case class OAuthTokenSet(
 
 final case class StoredOkxProfile(
     name: String,
-    clientId: String,
+    authType: Option[String] = None,
+    clientId: Option[String] = None,
     clientSecret: Option[String] = None,
-    accessToken: String,
+    accessToken: Option[String] = None,
     refreshToken: Option[String] = None,
     expiresAtEpochSec: Option[Long] = None,
     scopes: Vector[String] = Vector.empty,
+    apiKey: Option[String] = None,
+    secretKey: Option[String] = None,
+    passphrase: Option[String] = None,
     apiBase: Option[String] = None,
     simulated: Boolean = false,
     uid: Option[String] = None,
@@ -94,7 +109,11 @@ final case class StoredOkxProfile(
     perm: Option[String] = None,
     label: Option[String] = None,
     updatedAt: Option[String] = None
-) derives Codec.AsObject, JsonModel
+) derives Codec.AsObject, JsonModel:
+  def resolvedAuthType: String =
+    authType.map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse {
+      if apiKey.exists(_.trim.nonEmpty) then "api_key" else "oauth"
+    }
 
 final case class StoredOkxState(
     oauthClients: Map[String, OAuthClientRegistration] = Map.empty,
@@ -102,10 +121,21 @@ final case class StoredOkxState(
     updatedAt: Option[String] = None
 ) derives Codec.AsObject, JsonModel
 
+final case class LoginKeyRequest(
+    profile: String,
+    apiKey: String,
+    secretKey: String,
+    passphrase: String,
+    simulated: Boolean = false,
+    label: Option[String] = None
+) derives JsonModel
+
 final case class ProfileSummary(
     name: String,
+    authType: String = "oauth",
     simulated: Boolean,
     apiBase: Option[String] = None,
+    maskedApiKey: Option[String] = None,
     scopes: Vector[String] = Vector.empty,
     tokenExpiresAt: Option[String] = None,
     uid: Option[String] = None,
@@ -120,9 +150,11 @@ final case class ProfileSummary(
 
 final case class WhoamiResult(
     profile: String,
+    authType: String = "oauth",
     simulated: Boolean,
     apiBase: String,
     tradePolicy: String,
+    maskedApiKey: Option[String] = None,
     scopes: Vector[String] = Vector.empty,
     tokenExpiresAt: Option[String] = None,
     uid: String,
