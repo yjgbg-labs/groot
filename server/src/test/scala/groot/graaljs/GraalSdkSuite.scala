@@ -258,7 +258,7 @@ class GraalSdkSuite extends CatsEffectSuite:
             handle { (started.complete(()) *> IO.never[Unit]).onCancel(finalizing.complete(()) *> release.get) }
           }
         }
-        _ <- GraalManager.managed(home.resolve("data"), GraalRunner.resource(IO.pure(GraalCommandSdk(app))), Limits.taskBytes).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), GraalRunner.resource(IO.pure(GraalCommandSdk(app))), maxConcurrent = 1).use { manager =>
           (for
             first <- manager.submit(JavaScript.source("await tools.wait();"), "5s", "10s")
             _ <- started.get.timeout(5.seconds)
@@ -304,12 +304,16 @@ class GraalSdkSuite extends CatsEffectSuite:
     }
   }
 
-  test("SDK response and outstanding-call bounds reject cleanly and unawaited IO is cancelled") {
+  test("SDK response bounds reject cleanly, >64 concurrent calls succeed, and unawaited IO is cancelled") {
     temporary.use { home =>
       for
         active <- Ref.of[IO, Int](0)
         app = httpApp {
           command[PlainText]("large") { handle { IO.pure(PlainText("x" * (GraalCommandSdk.maxBytes + 1))) } }
+          command[Int]("echoIdx") {
+            val n = param[Int]("n", "index")
+            handle { IO.sleep(10.millis).as(n.value) }
+          }
           command[Unit]("wait") { handle { active.update(_ + 1).bracket(_ => IO.never[Unit])(_ => active.update(_ - 1)) } }
         }
         _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app))).use { manager =>
@@ -317,11 +321,14 @@ class GraalSdkSuite extends CatsEffectSuite:
             bounded <- run(manager, """
               try { await tools.large(); throw Error("missing response bound"); }
               catch (e) { if (!e.message.includes("1 MiB")) throw e; console.log("bounded response"); }
-              const pending = Array.from({length: 65}, () => tools.wait());
-              try { await pending[64]; throw Error("missing pending bound"); }
-              catch (e) { if (!e.message.includes("64")) throw e; console.log("bounded pending"); }
+              const fanout = await Promise.all(Array.from({length: 100}, (_, i) => tools.echoIdx({n: i})));
+              if (fanout.length !== 100 || fanout[99].body !== 99) throw Error("fanout failed");
+              console.log("fanout100 ok");
+              const dangling = Array.from({length: 80}, () => tools.wait());
+              if (dangling.length !== 80) throw Error("unexpected");
             """)
             _ = assertEquals(bounded._1.state, "succeeded", bounded._2)
+            _ = assert(bounded._2.contains("fanout100 ok"), bounded._2)
             count <- active.get
           yield assertEquals(count, 0)
         }

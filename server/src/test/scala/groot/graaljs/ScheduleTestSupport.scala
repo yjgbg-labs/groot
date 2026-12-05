@@ -15,7 +15,7 @@ object ScheduleTestSupport:
         Option.when(state != "succeeded")(TaskError("script_error", "test failure")))).void
     }
 
-  def resource(home: Path, cleanup: IO[Unit] = IO.unit, autoFinish: Boolean = false, budgetBytes: Long = Limits.engineBytes): Resource[IO, (GraalManager, Control)] =
+  def resource(home: Path, cleanup: IO[Unit] = IO.unit, autoFinish: Boolean = false, maxConcurrent: Int = Limits.maxConcurrent): Resource[IO, (GraalManager, Control)] =
     for
       calls <- Resource.eval(Ref.of[IO, Vector[Call]](Vector.empty))
       runner = new GraalRunner:
@@ -30,5 +30,5 @@ object ScheduleTestSupport:
             def result = done.get
             def cancel(reason: TaskError) = cancelled.complete(reason).void *> cleanup *>
               done.complete(RunResult(if reason.code == "timeout" then "failed" else reason.code, Some(1d), 2d, Some(reason))).void
-      manager <- GraalManager.managed(home, Resource.pure(runner), budgetBytes)
+      manager <- GraalManager.managed(home, Resource.pure(runner), maxConcurrent)
     yield (manager, new Control(calls))

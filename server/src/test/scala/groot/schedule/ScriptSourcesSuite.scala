@@ -153,7 +153,7 @@ class ScriptSourcesSuite extends CatsEffectSuite:
 
   test("GraalJS queue and active tasks retain Source identity and persisted text across reload and cache eviction") {
     temporary.use { home => ScriptSources.resource(maxEntries = 1).use { sources =>
-      ScheduleTestSupport.resource(home.resolve("graaljs"), budgetBytes = 4L * 1024 * 1024).use { (manager, control) =>
+      ScheduleTestSupport.resource(home.resolve("graaljs"), maxConcurrent = 1).use { (manager, control) =>
         val path = home.resolve("task.js")
         for
           _ <- write(path, "old")

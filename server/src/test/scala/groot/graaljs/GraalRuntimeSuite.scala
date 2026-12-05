@@ -10,12 +10,14 @@ import scala.concurrent.duration.*
 import GraalTestSupport.*
 
 class GraalRuntimeSuite extends CatsEffectSuite:
-  test("a 64 MiB isolate supports sixteen independent 4 MiB contexts sharing one engine") {
+  test("orthogonal isolate limit (engineBytes + maxConcurrent * taskBytes) supports sixteen independent 4 MiB contexts sharing one engine") {
     IO.blocking {
+      val cfg = GraalJsConfig()
+      assertEquals(cfg.isolateBytes, 128L * 1024 * 1024)
       val output = new ByteArrayOutputStream()
       val engine = Engine.newBuilder("js")
         .sandbox(SandboxPolicy.ISOLATED).spawnIsolate(true)
-        .out(output).err(output).option("engine.MaxIsolateMemory", "64MB").build()
+        .out(output).err(output).option("engine.MaxIsolateMemory", s"${cfg.isolateBytes}B").build()
       try
         val contexts = (1 to 16).map { _ =>
           Context.newBuilder("js").engine(engine).sandbox(SandboxPolicy.ISOLATED)
@@ -131,4 +133,43 @@ class GraalRuntimeSuite extends CatsEffectSuite:
           manager.logs(task.id).map(log => assert(log.contains("settled"), log.toString))
         })
     } }
+  }
+
+  test("hot-reloading engineBytes, maxConcurrent and taskBytes rotates isolate without interrupting in-flight scripts") {
+    import cats.effect.Deferred
+    import fs2.concurrent.SignallingRef
+    import framework.rpcDsl.*
+    temporary.use { home =>
+      for
+        entered <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        app = httpApp {
+          command[String]("hold") { handle { entered.complete(()) *> release.get.as("released") } }
+        }
+        sig <- SignallingRef.of[IO, GraalJsConfig](GraalJsConfig(engineBytes = 64L * 1024 * 1024, maxConcurrent = 1, taskBytes = 4L * 1024 * 1024))
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), sig).use { manager =>
+          for
+            first <- manager.submit(JavaScript.source("console.log(await tools.hold());"), "5s", "15s")
+            _ <- entered.get.timeout(5.seconds)
+            second <- manager.submit(JavaScript.source("console.log('after-swap');"), "5s", "15s")
+            queued <- manager.status(second.id)
+            _ = assertEquals(queued.state, "queued")
+            // Hot-reload maxConcurrent to 2 and taskBytes to 8 MiB (isolateBytes changes from 68 MiB -> 80 MiB)
+            _ <- sig.set(GraalJsConfig(engineBytes = 64L * 1024 * 1024, maxConcurrent = 2, taskBytes = 8L * 1024 * 1024))
+            // Trigger dispatch via third task; both second and third run on the new isolate while first stays alive on old isolate
+            third <- manager.submit(JavaScript.source("console.log('new-isolate');"), "5s", "15s")
+            _ = assertEquals(third.memoryLimitBytes, 8L * 1024 * 1024)
+            doneSecond <- awaitUntil(manager.status(second.id))(_.terminal)
+            _ = assertEquals(doneSecond.state, "succeeded", doneSecond.error.toString)
+            doneThird <- awaitUntil(manager.status(third.id))(_.terminal)
+            _ = assertEquals(doneThird.state, "succeeded", doneThird.error.toString)
+            stillRunning <- manager.status(first.id)
+            _ = assertEquals(stillRunning.state, "running")
+            _ <- release.complete(())
+            doneFirst <- awaitUntil(manager.status(first.id))(_.terminal)
+            _ = assertEquals(doneFirst.state, "succeeded", doneFirst.error.toString)
+          yield ()
+        }
+      yield ()
+    }.timeout(20.seconds)
   }

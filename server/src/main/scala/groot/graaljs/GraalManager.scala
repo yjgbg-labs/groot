@@ -17,10 +17,10 @@ final class GraalManager private (
     runner: GraalRunner,
     mutex: Mutex[IO],
     supervisor: Supervisor[IO],
-    budgetBytesOverride: Option[Long],
+    maxConcurrentOverride: Option[Int],
     config: Signal[IO, GraalJsConfig]
 ):
-  private case class Running(execution: GraalExecution, done: Deferred[IO, Unit], memoryBytes: Long)
+  private case class Running(execution: GraalExecution, done: Deferred[IO, Unit])
   private var running = Map.empty[String, Running]
   private var submitted = Map.empty[String, FiniteDuration]
   private var sources = Map.empty[String, Source]
@@ -55,9 +55,8 @@ final class GraalManager private (
           _ <- IO.raiseWhen(pending.count(_.state == "queued") >= latestCfg.maxQueued)(GraalQueueFull())
           now <- IO.realTimeInstant
           clock <- IO.monotonic
-          taskBytes = budgetBytesOverride.fold(latestCfg.taskBytes)(b => math.min(latestCfg.taskBytes, b))
           task = GraalTask(id, "queued", limits._1, limits._2,
-            taskBytes, now.toString, None, None, None, 0d, None, store.logPath(id).toAbsolutePath.toString, None)
+            latestCfg.taskBytes, now.toString, None, None, None, 0d, None, store.logPath(id).toAbsolutePath.toString, None)
           _ <- store.createLog(id)
           _ <- store.insert(task, text)
           completed <- Deferred[IO, Either[Throwable, GraalTask]]
@@ -80,32 +79,29 @@ final class GraalManager private (
 
   /** Called only while holding the mutex. Reservations precede worker creation. */
   private def dispatch: IO[Unit] = config.get.flatMap { cfg =>
-    val effectiveBudget = budgetBytesOverride.getOrElse(cfg.engineBytes)
-    if !accepting then IO.unit
+    val maxSlots = maxConcurrentOverride.getOrElse(cfg.maxConcurrent)
+    if !accepting || running.size >= maxSlots then IO.unit
     else store.active.flatMap(_.find(_.state == "queued").traverse_ { queued =>
-      val inUse = running.values.map(_.memoryBytes).sum
-      if inUse + queued.memoryLimitBytes > effectiveBudget then IO.unit
-      else
-        for
-          now <- IO.realTimeInstant
-          task = queued.copy(state = "running", startedAt = Some(now.toString))
-          _ <- store.save(task)
-          source <- IO.fromOption(sources.get(task.id))(new IllegalStateException(s"Missing admission snapshot for ${task.id}"))
-          taskContext = contexts.getOrElse(task.id, Map.empty)
-          startClock <- IO.monotonic
-          started <- runner.start(task, source, store.logPath(task.id), taskContext).attempt
-          _ <- started match
-            case Left(error) =>
-              complete(task, RunResult("failed", None, 0d, Some(TaskError("startup_error", error.toString.take(8192))))) *>
-                IO { submitted -= task.id }
-            case Right(execution) =>
-              for
-                done <- Deferred[IO, Unit]
-                _ <- IO { running += task.id -> Running(execution, done, task.memoryLimitBytes) }
-                _ <- supervisor.supervise(watch(task, execution, startClock + task.timeoutMs.millis).guarantee(done.complete(()).void))
-              yield ()
-          _ <- dispatch
-        yield ()
+      for
+        now <- IO.realTimeInstant
+        task = queued.copy(state = "running", startedAt = Some(now.toString))
+        _ <- store.save(task)
+        source <- IO.fromOption(sources.get(task.id))(new IllegalStateException(s"Missing admission snapshot for ${task.id}"))
+        taskContext = contexts.getOrElse(task.id, Map.empty)
+        startClock <- IO.monotonic
+        started <- runner.start(task, source, store.logPath(task.id), taskContext).attempt
+        _ <- started match
+          case Left(error) =>
+            complete(task, RunResult("failed", None, 0d, Some(TaskError("startup_error", error.toString.take(8192))))) *>
+              IO { submitted -= task.id }
+          case Right(execution) =>
+            for
+              done <- Deferred[IO, Unit]
+              _ <- IO { running += task.id -> Running(execution, done) }
+              _ <- supervisor.supervise(watch(task, execution, startClock + task.timeoutMs.millis).guarantee(done.complete(()).void))
+            yield ()
+        _ <- dispatch
+      yield ()
     })
   }
 
@@ -184,15 +180,15 @@ object GraalManager:
   private[graaljs] def managed(
       home: Path,
       runnerResource: Resource[IO, GraalRunner],
-      budgetBytes: Long = Limits.engineBytes
+      maxConcurrent: Int = Limits.maxConcurrent
   ): Resource[IO, GraalManager] =
-    require(budgetBytes >= Limits.taskBytes)
-    managedWithConfig(home, runnerResource, Some(budgetBytes), Signal.constant(GraalJsConfig()))
+    require(maxConcurrent > 0)
+    managedWithConfig(home, runnerResource, Some(maxConcurrent), Signal.constant(GraalJsConfig(maxConcurrent = maxConcurrent)))
 
   private def managedWithConfig(
       home: Path,
       runnerResource: Resource[IO, GraalRunner],
-      budgetBytesOverride: Option[Long],
+      maxConcurrentOverride: Option[Int],
       config: Signal[IO, GraalJsConfig]
   ): Resource[IO, GraalManager] =
     for
@@ -200,7 +196,7 @@ object GraalManager:
       runner <- runnerResource
       mutex <- Resource.eval(Mutex[IO])
       supervisor <- Supervisor[IO](await = true)
-      manager = new GraalManager(store, runner, mutex, supervisor, budgetBytesOverride, config)
+      manager = new GraalManager(store, runner, mutex, supervisor, maxConcurrentOverride, config)
       _ <- Resource.make(manager.recover)(_ => manager.shutdown)
       _ <- config.discrete.changes(using cats.kernel.Eq.fromUniversalEquals).evalMap(_ => manager.serial(manager.dispatch)).compile.drain.background
     yield manager

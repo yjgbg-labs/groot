@@ -130,7 +130,7 @@ class GraalManagerSuite extends CatsEffectSuite:
       for
         release <- Deferred[IO, Unit]
         runner <- stub(release.get)
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), Limits.taskBytes).use { manager =>
+        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), maxConcurrent = 1).use { manager =>
           (for
             first <- submit(manager)
             second <- submit(manager, "50ms")

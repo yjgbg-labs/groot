@@ -20,7 +20,7 @@ object GraalJsRoutes:
     }
 
     command[GraalTask]("submit") {
-      description("Submit JavaScript source from the UTF-8 text body; queued until a 4 MiB slot from the 64 MiB budget is available")
+      description("Submit JavaScript source from the UTF-8 text body; queued when maxConcurrent tasks are already running")
       val source = body.text("JavaScript source code, sent directly as text/plain") { minLength(1) }
       val cpu = param[String]("cpu", "Cumulative guest CPU time limit, e.g. 500ms or 2s") { minLength(1) }
       val timeout = param[String]("timeout", "Wall-clock execution timeout, excluding queue time, e.g. 30s") { minLength(1) }

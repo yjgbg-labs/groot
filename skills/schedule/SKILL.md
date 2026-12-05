@@ -17,7 +17,7 @@ description: 创建、修改或排查Groot定时任务及迁移旧版调度时�
 
 - **服务与存储路径**：默认服务地址 `http://127.0.0.1:18080`（可通过 `GROOT_BASE_URL` 覆盖）；默认数据根目录 `~/.config/groot`（可通过 `GROOT_HOME` 覆盖），包含 `schedule.json`、`schedule/state/`、`schedule/logs/`、`graaljs/tasks.sqlite3` 与 `graaljs/logs/`。
 - **调度间隔 `every`**：非负整数加单一时间单位 `ms`、`s`、`m`、`h` 或 `d`（不支持小数或 `1h30m` 复合写法；`0ms` 表示前次结束后立即再次调度）。
-- **执行限额**：guest CPU 限额 `cpu` 默认 `1s`，墙钟超时 `timeout` 默认 `30s`（不含排队等待时间），均须为正整数加时长单位；单个 GraalJS 上下文堆上限 `4 MiB`（全局 isolate `64 MiB`）。
+- **执行限额**：guest CPU 限额 `cpu` 默认 `1s`，墙钟超时 `timeout` 默认 `30s`（不含排队等待时间），均须为正整数加时长单位；单个 GraalJS 上下文堆上限 `taskBytes` 默认 `4 MiB`，最大并发脚本数 `maxConcurrent` 默认 `16`，引擎自身预留内存 `engineBytes` 默认 `64 MiB`（堆外原生 Isolate 总内存上限为 `engineBytes + maxConcurrent × taskBytes`，默认 `128 MiB`，三项均支持在 `application.conf` 的 `graaljs` 段热更新）。
 - **重试策略 `retry`**：
   - `maxRetries`：额外重试次数，默认 `3`，有效范围 `0`–`100`（`0` 表示禁用重试，默认最多共尝试 `4` 次）。
   - `delay`：首次重试基础等待时长，默认 `1s`（支持 `0ms`）。

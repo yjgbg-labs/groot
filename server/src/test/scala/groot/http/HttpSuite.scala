@@ -270,19 +270,26 @@ class HttpSuite extends CatsEffectSuite:
     }
   }
 
-  test("the generic GraalJS SDK runs http concurrently with other commands and cancels unawaited IO") {
+  test("the generic GraalJS SDK runs >64 http calls concurrently with other commands and cancels unawaited IO") {
     for
       arrivals <- Ref.of[IO, Int](0)
       active <- Ref.of[IO, Int](0)
+      waitEntered <- Ref.of[IO, Int](0)
       ready <- Deferred[IO, Unit]
+      allWaiting <- Deferred[IO, Unit]
       arrive = arrivals.updateAndGet(_ + 1).flatMap(n => (if n == 2 then ready.complete(()).void else IO.unit) *> ready.get)
       client = Client[IO](request => Resource.make(active.update(_ + 1))(_ => active.update(_ - 1)).evalMap { _ =>
-        if request.uri.path.renderString == "/arrive" then arrive.as(Response[IO](Status.Ok).withEntity("http")) else IO.never[Response[IO]]
+        request.uri.path.renderString match
+          case "/arrive" => arrive.as(Response[IO](Status.Ok).withEntity("http"))
+          case "/fast" => IO.pure(Response[IO](Status.Ok).withEntity("ok"))
+          case _ =>
+            waitEntered.updateAndGet(_ + 1).flatMap(n => if n == 40 then allWaiting.complete(()).void else IO.unit) *> IO.never[Response[IO]]
       })
       app = httpApp {
         HttpRoutes.register(new HttpService(client))
         command[String]("arrive") { handle { arrive.as("tool") } }
         command[Unit]("wait") { handle { IO.never[Unit] } }
+        command[Unit]("awaitWaiting") { handle { allWaiting.get } }
       }
       _ <- temporary.use { home => GraalManager.resource(home, IO.pure(GraalCommandSdk(app))).use { manager =>
         run(manager, """
@@ -291,9 +298,11 @@ class HttpSuite extends CatsEffectSuite:
           if (!(promise instanceof Promise)) throw Error("not a native Promise");
           const results = await Promise.all([promise, tools.arrive()]);
           if (results[0].body.bodyBase64 !== "aHR0cA==" || results[1].body !== "tool") throw Error("concurrency");
-          const pending = Array.from({length:64}, (_, i) => i % 2 ? tools.wait() : tools.http({url:"http://example.com/wait"}));
-          try { await tools.http({url:"http://example.com/wait"}); throw Error("missing pending limit"); }
-          catch(e) { if (!e.message.includes("64")) throw e; }
+          const fanout = await Promise.all(Array.from({length:80}, () => tools.http({url:"http://example.com/fast"})));
+          if (fanout.length !== 80 || fanout.some(r => r.body.bodyBase64 !== "b2s=")) throw Error("fanout > 64 failed");
+          const pending = Array.from({length:80}, (_, i) => i % 2 ? tools.wait() : tools.http({url:"http://example.com/wait"}));
+          if (pending.length !== 80) throw Error("pending dispatch");
+          await tools.awaitWaiting();
         """) *> active.get.map(count => assertEquals(count, 0))
       } }
     yield ()

@@ -4,13 +4,18 @@ import framework.model.JsonModel
 import framework.validation.*
 import java.nio.charset.StandardCharsets.UTF_8
 
-@contract[GraalJsConfig](c => c.taskBytes <= c.engineBytes, "taskBytes must not exceed engineBytes")
+@contract[GraalJsConfig](
+  c => BigInt(c.engineBytes) + BigInt(c.maxConcurrent) * BigInt(c.taskBytes) <= BigInt(Long.MaxValue),
+  "engineBytes + maxConcurrent * taskBytes must not overflow 64-bit integer bytes"
+)
 final case class GraalJsConfig(
     @positive engineBytes: Long = Limits.engineBytes,
+    @positive maxConcurrent: Int = Limits.maxConcurrent,
     @positive taskBytes: Long = Limits.taskBytes,
     @positive maxQueued: Int = Limits.maxQueued,
     @positive maxLogBytes: Long = Limits.maxLogBytes
-) derives JsonModel, Validator
+) derives JsonModel, Validator:
+  def isolateBytes: Long = engineBytes + maxConcurrent.toLong * taskBytes
 
 case class TaskError(code: String, message: String) derives JsonModel
 
@@ -36,6 +41,7 @@ object GraalTask:
 
 private[graaljs] object Limits:
   val engineBytes: Long = 64L * 1024 * 1024
+  val maxConcurrent: Int = 16
   val taskBytes: Long = 4L * 1024 * 1024
   val maxQueued = 1024
   val maxSourceBytes = 1024 * 1024

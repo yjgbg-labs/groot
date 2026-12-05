@@ -70,6 +70,7 @@ class ConfigSuite extends CatsEffectSuite:
         |// Nested block + byte units
         |graaljs {
         |  engineBytes = 128MiB
+        |  maxConcurrent = 24
         |  taskBytes = 8MiB
         |}
         |
@@ -95,7 +96,9 @@ class ConfigSuite extends CatsEffectSuite:
     assertEquals(cfg.server.port, 19090)
     assertEquals(cfg.server.maxBodyBytes, 4L * 1024 * 1024)
     assertEquals(cfg.graaljs.engineBytes, 128L * 1024 * 1024)
+    assertEquals(cfg.graaljs.maxConcurrent, 24)
     assertEquals(cfg.graaljs.taskBytes, 8L * 1024 * 1024)
+    assertEquals(cfg.graaljs.isolateBytes, (128L + 24L * 8L) * 1024 * 1024)
     assertEquals(cfg.http.timeout, "45s")
     assertEquals(cfg.http.maxBytes, 2 * 1024 * 1024)
     assertEquals(cfg.notifications.deliveryTimeout, "10s")
@@ -123,11 +126,11 @@ class ConfigSuite extends CatsEffectSuite:
     assert(msg.contains("notifications.deliveryRetry.backoff"), msg)
 
     val badBudget = ConfigLoader.parseHocon[ApplicationConfig](
-      "graaljs { engineBytes = 4MiB, taskBytes = 8MiB }",
+      s"graaljs { engineBytes = 64MiB, maxConcurrent = 1024, taskBytes = ${Long.MaxValue / 512} }",
       ApplicationConfig()
     )
     assert(badBudget.isLeft)
-    assert(badBudget.swap.toOption.get.contains("taskBytes must not exceed engineBytes"))
+    assert(badBudget.swap.toOption.get.contains("engineBytes + maxConcurrent * taskBytes"))
 
     val badKv = ConfigLoader.parseHocon[ApplicationConfig](
       """kv.file = "   " """,

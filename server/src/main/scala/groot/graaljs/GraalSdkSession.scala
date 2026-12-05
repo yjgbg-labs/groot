@@ -25,7 +25,6 @@ private[graaljs] final class GraalSdkSession(sdk: GraalCommandSdk, dispatcher: D
     bindings.install()
 
   private def submit(id: String, input: String, resolve: Value, reject: Value): Unit =
-    require(pending.size < GraalSdkSession.maxPending, "At most 64 SDK calls may be pending per task")
     require(input.getBytes(UTF_8).length <= GraalCommandSdk.maxBytes, "SDK input exceeds 1 MiB")
     val parsed: IO[Option[io.circe.Json]] = if input.isEmpty then IO.pure(None) else IO.fromEither(io.circe.parser.parse(input)).map(Some(_))
     val action = parsed.flatMap(sdk.call(id, _, context)).map { result =>
@@ -56,6 +55,5 @@ private[graaljs] final class GraalSdkSession(sdk: GraalCommandSdk, dispatcher: D
     replies.clear()
 
 private[graaljs] object GraalSdkSession:
-  val maxPending = 64
   def callback(run: Seq[Value] => AnyRef): ProxyExecutable = new ProxyExecutable:
     def execute(arguments: Value*): AnyRef = run(arguments)
