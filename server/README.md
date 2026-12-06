@@ -35,10 +35,13 @@ framework/
 │   ├── Shell.scala
 │   ├── SSE.scala
 │   └── SuccessResponse.scala
- └── runtime/
+└── runtime/
     ├── AccessLog.scala
+    ├── Application.scala
     ├── Cors.scala
-    └── Application.scala
+    ├── DynamicServer.scala
+    ├── Endpoint.scala
+    └── Logging.scala
 ```
 
 - `model` owns JSON codecs, schema definitions and derivation, independently of
@@ -151,8 +154,10 @@ permissions are separate from server CORS configuration.
 
 ### Access logs
 
-Groot's `Main` enables `server { accessLog() }` by default. Both DSLs expose this
-setting; other applications opt in by declaring it. Records are single-line JSON
+Groot's `ServerConfig` (`server.accessLog` in `application.conf`) enables access
+logging by default (`true`) and hot-reloads it across both HTTP (`httpAppWith`)
+and in-process GraalJS calls (`endpointsWith`). Standalone DSL applications opt
+in explicitly with `server { accessLog() }`. Records are single-line JSON
 written directly to **standard output**, collected by systemd/journald when the
 server runs as a service:
 

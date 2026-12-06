@@ -458,3 +458,31 @@ class AccessLogSuite extends CatsEffectSuite:
       assert(!logs.head.noSpaces.contains("network-secret"))
     }
   }
+
+  test("httpAppWith and endpointsWith dynamically toggle accessLog across HTTP and GraalJS calls") {
+    val app = httpApp {
+      command[String]("ping") {
+        exposeOn(cli, codemode, graaljs)
+        val label = param[String]("label", "Label")
+        handle { IO.pure(label.value) }
+      }
+    }
+    for
+      ref <- Ref.of[IO, framework.http.ServerSettings](app.serverSettings.copy(accessLog = true))
+      sdk = GraalCommandSdk(app, ref.get)
+      captured <- capture(for
+        _ <- app.httpAppWith(app.serverSettings.copy(accessLog = true))(request("/ping?label=http-on"))
+        _ <- sdk.call("ping", Json.obj("label" -> Json.fromString("sdk-on")))
+        _ <- ref.update(_.copy(accessLog = false))
+        _ <- app.httpAppWith(app.serverSettings.copy(accessLog = false))(request("/ping?label=http-off"))
+        _ <- sdk.call("ping", Json.obj("label" -> Json.fromString("sdk-off")))
+      yield ())
+    yield
+      val (_, logs) = captured
+      assertEquals(logs.size, 2)
+      assertEquals(logs.map(field(_, "source")), Vector("http", "in_process"))
+      assertEquals(
+        logs.map(log => params(log).hcursor.get[String]("query.label").toOption.get),
+        Vector("http-on", "sdk-on")
+      )
+  }

@@ -66,7 +66,9 @@ class ConfigSuite extends CatsEffectSuite:
         |server.host = "127.0.0.1"
         |server.port = 19090
         |server.maxBodyBytes = 4MiB
-        |
+        |server.accessLog = false
+        |""".stripMargin +
+      """
         |// Nested block + byte units
         |graaljs {
         |  engineBytes = 128MiB
@@ -96,9 +98,12 @@ class ConfigSuite extends CatsEffectSuite:
     val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
     assert(parsed.isRight, s"Expected Right, got $parsed")
     val cfg = parsed.toOption.get
+    assert(ApplicationConfig().server.accessLog)
     assertEquals(cfg.server.host, "127.0.0.1")
     assertEquals(cfg.server.port, 19090)
     assertEquals(cfg.server.maxBodyBytes, 4L * 1024 * 1024)
+    assertEquals(cfg.server.accessLog, false)
+    assertEquals(cfg.server.toSettings.accessLog, false)
     assertEquals(cfg.graaljs.engineBytes, 128L * 1024 * 1024)
     assertEquals(cfg.graaljs.maxConcurrent, 24)
     assertEquals(cfg.graaljs.taskBytes, 8L * 1024 * 1024)

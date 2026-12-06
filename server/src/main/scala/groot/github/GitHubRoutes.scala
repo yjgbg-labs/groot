@@ -44,7 +44,7 @@ object GitHubRoutes:
     command[SSE[PlainText]]("login") {
       exposeOn(cli)
       description("Log in to GitHub via interactive browser OAuth Device Flow (default) or a Personal Access Token (--token)")
-      val token = param[Option[String]]("token", "Optional Personal Access Token (or '-' for stdin); omit for browser Device Flow")
+      val token = param[Option[String]]("token", "Optional Personal Access Token (or '-' for stdin); omit for browser Device Flow") { logSkip() }
       val scopes = param[String]("scopes", "Comma-separated OAuth scopes for Device Flow") { default(GitHubAuth.defaultScopes) }
       val clientId = param[Option[String]]("clientId", "Optional OAuth App Client ID override")
       handle { service.login(token.value, scopes.value, clientId.value) }
@@ -61,7 +61,7 @@ object GitHubRoutes:
     command[ApiResponse]("api") {
       description("Send an authenticated GitHub REST API request; supports {owner}/{repo} placeholders and Link pagination")
       val cwd = param[Option[String]]("cwd", "Caller working directory for {owner}/{repo} inference")
-      val input = body[ApiRequest]("REST method, path, query, headers, JSON body, paginate flag and optional repo override")
+      val input = body[ApiRequest]("REST method, path, query, headers, JSON body, paginate flag and optional repo override") { logSkip() }
       handle { service.api(cwd.value, input.value) }
     }
     command[Json]("graphql") {

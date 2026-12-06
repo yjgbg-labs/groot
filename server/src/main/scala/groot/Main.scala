@@ -112,7 +112,7 @@ object Main extends IOApp.Simple:
           handle { IO.pure(PlainText("ok")) }
         }
       }
-      commands.complete(GraalCommandSdk(app)) *>
+      commands.complete(GraalCommandSdk(app, readCfg.map(_.server.toSettings))) *>
         scheduler.loop.background.use(_ =>
           notifyTriggers.loop.background.use(_ =>
             DynamicServer.serve(app, cfgSignal.map(_.server.toSettings))

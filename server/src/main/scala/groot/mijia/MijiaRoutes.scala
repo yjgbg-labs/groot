@@ -41,7 +41,7 @@ object MijiaRoutes:
     command[WhoamiResult]("loginToken") {
       exposeOn(cli)
       description("Verify and persist a Xiaomi passToken JSON payload (e.g. --body @file or --body -) into $GROOT_HOME/mijia/state.json (0600)")
-      val input = body[LoginTokenRequest]("Xiaomi userId, passToken, optional cUserId and region")
+      val input = body[LoginTokenRequest]("Xiaomi userId, passToken, optional cUserId and region") { logSkip() }
       handle { service.loginToken(input.value) }
     }
 

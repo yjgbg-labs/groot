@@ -71,13 +71,13 @@ object MihomoRoutes:
 
       command[ConfigValidateResult]("validate") {
         description("Validate candidate YAML on the router with mihomo -t without modifying the active config")
-        val content = body.text("Candidate Mihomo YAML configuration") { minLength(1) }
+        val content = body.text("Candidate Mihomo YAML configuration") { minLength(1); logSkip() }
         handle { service.validateConfig(content.value) }
       }
 
       command[ConfigWriteResult]("write") {
         description("Validate YAML with mihomo -t, create a backup, install atomically and hot-reload via PUT /configs?force=true")
-        val content = body.text("Complete Mihomo YAML configuration") { minLength(1) }
+        val content = body.text("Complete Mihomo YAML configuration") { minLength(1); logSkip() }
         handle { service.writeConfig(content.value) }
       }
 
