@@ -62,7 +62,7 @@ object CloudflareRoutes:
 
     command[Json]("graphql") {
       description("Execute an authenticated Cloudflare Analytics GraphQL query and return its data object")
-      val input = body[GraphqlRequest]("GraphQL query string and variables map")
+      val input = body[GraphqlRequest]("GraphQL query string and variables map") { logSkip() }
       handle { service.graphql(input.value) }
     }
 
@@ -183,7 +183,7 @@ object CloudflareRoutes:
       }
       command[Vector[D1StatementResult]]("query") {
         description("Execute a parameterized SQL query against a D1 database (by name or UUID)")
-        val input = body[D1QueryRequest]("Target D1 database name or UUID, SQL query string and optional positional params")
+        val input = body[D1QueryRequest]("Target D1 database name or UUID, SQL query string and optional positional params") { logSkip() }
         handle { service.d1Query(input.value) }
       }
     }

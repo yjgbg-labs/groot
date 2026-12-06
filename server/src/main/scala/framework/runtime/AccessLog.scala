@@ -7,10 +7,9 @@ import framework.http.EndpointSpec
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
-import java.util.UUID
 import org.http4s.{Request, Response}
 
-/** One JSON line per request, or an open/close pair for streaming responses. */
+/** One compact JSON line per matched command (emitted on stream close for streaming responses). */
 private[runtime] object AccessLog:
   private val maxValueBytes = 2048
   private val maxLineBytes = 8192
@@ -45,10 +44,11 @@ private[runtime] object AccessLog:
 
   private def write(fields: Vector[(String, Json)], inputs: Vector[(String, Json)]): IO[Unit] = IO.blocking {
     var kept = inputs
-    def line: String = Json.fromFields(fields ++ Vector(
-      "params" -> Json.fromFields(kept),
-      "paramsTruncated" -> Json.fromBoolean(kept.size != inputs.size)
-    )).noSpaces
+    def line: String =
+      val extra =
+        (if kept.nonEmpty then Vector("params" -> Json.fromFields(kept)) else Vector.empty) ++
+          (if kept.size != inputs.size then Vector("paramsTruncated" -> Json.True) else Vector.empty)
+      Json.fromFields(fields ++ extra).noSpaces
     var rendered = line
     while rendered.getBytes(UTF_8).length > maxLineBytes && kept.nonEmpty do
       kept = kept.dropRight(1)
@@ -60,60 +60,52 @@ private[runtime] object AccessLog:
   def apply(
       enabled: Boolean,
       request: Request[IO],
-      endpoint: Option[EndpointSpec],
-      source: String
+      endpoint: Option[EndpointSpec]
   )(run: Context => IO[Response[IO]]): IO[Response[IO]] =
-    if !enabled || endpoint.exists(_.logSkip) then run(disabled)
-    else for
-      started <- IO.monotonic
-      id <- IO(UUID.randomUUID().toString)
-      state <- Ref.of[IO, State](State())
-      closed <- Ref.of[IO, Boolean](false)
-      context = new Context(Some(state))
-      response <- {
-        def emit(event: String, status: Option[Int], outcome: String, error: Option[String] = None): IO[Unit] =
-          (IO.realTime, IO.monotonic, state.get).tupled.flatMap { (now, end, snapshot) =>
-            val fields = Vector(
-              "type" -> Json.fromString("access"),
-              "event" -> Json.fromString(event),
-              "time" -> Json.fromString(Instant.ofEpochMilli(now.toMillis).toString),
-              "requestId" -> Json.fromString(id),
-              "source" -> Json.fromString(source),
-              "command" -> endpoint.fold(Json.Null)(e => Json.fromString(shorten(e.operationId, 256))),
-              "method" -> Json.fromString(shorten(request.method.name, 32)),
-              "path" -> Json.fromString(shorten(endpoint.fold(request.uri.path.renderString)(_.path.value), 512)),
-              "status" -> status.fold(Json.Null)(Json.fromInt),
-              "durationMs" -> Json.fromLong((end - started).toMillis),
-              "outcome" -> Json.fromString(outcome)
-            ) ++ error.orElse(snapshot.error).map(e => "error" -> Json.fromString(shorten(e, 256)))
-            write(fields, snapshot.inputs)
-          }
+    endpoint match
+      case Some(spec) if enabled && !spec.logSkip =>
+        for
+          started <- IO.monotonic
+          state <- Ref.of[IO, State](State())
+          closed <- Ref.of[IO, Boolean](false)
+          context = new Context(Some(state))
+          response <- {
+            def emit(status: Option[Int], error: Option[String] = None): IO[Unit] =
+              (IO.realTime, IO.monotonic, state.get).tupled.flatMap { (now, end, snapshot) =>
+                val fields = Vector(
+                  "type" -> Json.fromString("access"),
+                  "time" -> Json.fromString(Instant.ofEpochMilli(now.toMillis).toString),
+                  "command" -> Json.fromString(shorten(spec.operationId, 256)),
+                  "status" -> status.fold(Json.Null)(Json.fromInt),
+                  "durationMs" -> Json.fromLong((end - started).toMillis)
+                ) ++ error.orElse(snapshot.error).map(e => "error" -> Json.fromString(shorten(e, 256)))
+                write(fields, snapshot.inputs)
+              }
 
-        IO.uncancelable { poll =>
-          poll(IO.defer(run(context))).guaranteeCase {
-            case Outcome.Canceled() => emit("request", None, "canceled")
-            case Outcome.Errored(error) => emit("request", None, "error", Some(error.getClass.getName))
-            case _ => IO.unit
-          }.flatMap { response =>
-            state.get.flatMap { snapshot =>
-              if snapshot.streaming && request.method.name != "HEAD" then
-                emit("stream_open", Some(response.status.code), "open").as {
-                  response.withBodyStream(response.body.onFinalizeCase { exit =>
-                    closed.getAndSet(true).flatMap {
-                      case true => IO.unit
-                      case false =>
-                        val (outcome, error) = exit match
-                          case Resource.ExitCase.Succeeded => ("completed", None)
-                          case Resource.ExitCase.Canceled => ("canceled", None)
-                          case Resource.ExitCase.Errored(error) => ("error", Some(error.getClass.getName))
-                        emit("stream_close", Some(response.status.code), outcome, error)
-                    }
-                  })
+            IO.uncancelable { poll =>
+              poll(IO.defer(run(context))).guaranteeCase {
+                case Outcome.Canceled() => emit(None)
+                case Outcome.Errored(error) => emit(None, Some(error.getClass.getName))
+                case _ => IO.unit
+              }.flatMap { response =>
+                state.get.flatMap { snapshot =>
+                  if snapshot.streaming && request.method.name != "HEAD" then
+                    IO.pure(
+                      response.withBodyStream(response.body.onFinalizeCase { exit =>
+                        closed.getAndSet(true).flatMap {
+                          case true => IO.unit
+                          case false =>
+                            val streamErr = exit match
+                              case Resource.ExitCase.Errored(error) => Some(error.getClass.getName)
+                              case _ => None
+                            emit(Some(response.status.code), streamErr)
+                        }
+                      })
+                    )
+                  else emit(Some(response.status.code)).as(response)
                 }
-              else emit("request", Some(response.status.code),
-                if snapshot.error.nonEmpty || response.status.code >= 500 then "error" else "completed").as(response)
+              }
             }
           }
-        }
-      }
-    yield response
+        yield response
+      case _ => run(disabled)

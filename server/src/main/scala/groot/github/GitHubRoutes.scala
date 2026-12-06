@@ -66,7 +66,7 @@ object GitHubRoutes:
     }
     command[Json]("graphql") {
       description("Execute an authenticated GitHub GraphQL query or mutation and return its data object")
-      val input = body[GraphqlRequest]("GraphQL query string, variables map and optional operationName")
+      val input = body[GraphqlRequest]("GraphQL query string, variables map and optional operationName") { logSkip() }
       handle { service.graphql(input.value) }
     }
     command[Vector[NotificationSummary]]("notifications") {

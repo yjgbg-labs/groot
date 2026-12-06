@@ -205,39 +205,27 @@ scopes implement this interface, so shared helpers can accept `using LogScope`.
 RPC command wrappers delegate to the underlying HTTP scope's configuration and
 freeze gate; command groups use their own declaration state.
 
-Example record (shown without its timestamp and request ID):
+Example record:
 
 ```json
-{"type":"access","event":"request","source":"http","command":"users.get","method":"GET","path":"/users/get","status":200,"durationMs":12,"outcome":"completed","params":{"query.id":"7"},"paramsTruncated":false}
+{"type":"access","time":"2026-12-06T16:45:00.123Z","command":"users.get","status":200,"durationMs":12,"params":{"query.id":"7"}}
 ```
 
-Each record includes `time` (UTC) and a generated `requestId`. `source` is `http`
-for the public application or `in_process` for endpoint/GraalJS calls. Inputs in
-`params` use location-qualified keys (`query.id`, `path.id`, `header.x-token`,
-`cookie.session`, `body`) to avoid collisions. Non-body values are the submitted
-strings (arrays for repeated inputs), or declared defaults when absent; bodies
-are parsed JSON or text. Invalid or unreadable bodies are omitted.
+Each record includes `type` (`"access"`), `time` (UTC), `command` (`operationId`),
+`status`, and `durationMs` (plus `error` with the exception class name on unhandled
+errors). Inputs in `params` use location-qualified keys (`query.id`, `path.id`,
+`header.x-token`, `cookie.session`, `body`) to avoid collisions; `params` is omitted
+when empty, and `paramsTruncated: true` is included only when trailing inputs are
+dropped to keep the line within 8 KiB. Non-body values are the submitted strings
+(arrays for repeated inputs), or declared defaults when absent; bodies are parsed
+JSON or text. Invalid or unreadable bodies are omitted. Input values over 2 KiB
+become a marked preview.
 
-Only declared, unskipped inputs are captured. Matched paths use the route template,
-so skipped path values cannot reappear there; raw query strings, undeclared
-headers/cookies, response payloads and exception messages are not part of access
-records. For an unknown route, the path is recorded without its query string.
-Input values over 2 KiB become a marked preview; entire lines are limited to
-8 KiB by dropping trailing inputs and setting `paramsTruncated`.
-
-Logging surrounds validation, error handling and CORS, covering 400/413/415,
-404/405/500, OpenAPI, HEAD and preflight responses. A preflight uses its requested
-method's logging policy. For a 405 with several methods at the same path, it is
-skipped only if all those endpoints skip logging. Access logging does not change
-the separate application error logs.
-
-Ordinary requests emit `event: "request"` when the response is ready;
-`durationMs` measures time to that response, excluding its subsequent transmission.
-Cancellation before a response emits `outcome: "canceled"` with `status: null`.
-Streaming responses emit `stream_open` when ready and `stream_close` when consumed,
-failed or canceled, sharing the request ID. Close duration measures the entire
-lifetime, and `outcome` distinguishes `completed`, `error` and `canceled`.
-Logging observes the stream's finalizer without reading or buffering its contents.
+Only matched commands not marked with `logSkip()` emit access records — unmatched
+routes (`404`/`405`), CORS `OPTIONS` preflights, and `/openapi.json` are not logged.
+Cancellation before a response emits `status: null`. Streaming responses (SSE) stay
+lazy and emit a single access record when the stream closes, recording total lifetime
+`durationMs`.
 
 ## RPC
 
