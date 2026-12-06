@@ -16,6 +16,7 @@ final case class ServerConfig(
     @hostAddress host: String = "0.0.0.0",
     @min(1) @max(65535) port: Int = 18080,
     @positive maxBodyBytes: Long = 1024L * 1024L,
+    accessLog: Boolean = true,
     cors: CorsConfig = CorsConfig()
 ) derives JsonModel, Validator:
   def toSettings: ServerSettings =
@@ -33,10 +34,17 @@ final case class ServerConfig(
           allowCredentials = false,
           maxAge = Contracts.parseDuration(cors.maxAge)
         )
-      )
+      ),
+      accessLog = accessLog
     )
 
-final case class ServerSettings(host: String, port: Int, maxBodyBytes: Long, cors: Option[CorsSettings] = None)
+final case class ServerSettings(
+    host: String,
+    port: Int,
+    maxBodyBytes: Long,
+    cors: Option[CorsSettings] = None,
+    accessLog: Boolean = false
+)
 final case class CorsSettings(
     allowedOrigins: Set[String],
     allowedMethods: Set[String],
@@ -52,14 +60,15 @@ private[framework] final case class ScopeDecl(
     responses: Vector[ResponseSpec],
     middleware: Vector[Handler => Handler],
     tags: Vector[String],
-    exposedOn: Set[Client] = Client.all
+    exposedOn: Set[Client] = Client.all,
+    logSkip: Boolean = false
 )
 
 private[framework] object ScopeDecl:
   def combine(scopes: Vector[ScopeDecl]): ScopeDecl =
     ScopeDecl(scopes.flatMap(_.inputs), scopes.flatMap(_.responses),
       scopes.flatMap(_.middleware), scopes.flatMap(_.tags).distinct,
-      scopes.foldLeft(Client.all)((clients, scope) => clients.intersect(scope.exposedOn)))
+      scopes.foldLeft(Client.all)((clients, scope) => clients.intersect(scope.exposedOn)), scopes.exists(_.logSkip))
 
 private[framework] final case class EndpointDecl(
     method: String,

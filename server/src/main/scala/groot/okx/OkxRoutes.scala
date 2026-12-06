@@ -37,9 +37,9 @@ object OkxRoutes:
       exposeOn(cli)
       description("Log in to OKX via interactive browser OAuth Device Flow (default) or V5 API Key (--apiKey, --secretKey, --passphrase) under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
       val profile = param[String]("profile", "Explicit profile name to save (e.g. main, scalper, demo)") { minLength(1); maxLength(64) }
-      val apiKey = param[Option[String]]("apiKey", "Optional OKX V5 API Key; when provided, --secretKey and --passphrase are also required (omit for browser OAuth Device Flow)")
-      val secretKey = param[Option[String]]("secretKey", "Optional OKX V5 Secret Key (required when --apiKey is provided)")
-      val passphrase = param[Option[String]]("passphrase", "Optional OKX V5 API Passphrase (required when --apiKey is provided)")
+      val apiKey = param[Option[String]]("apiKey", "Optional OKX V5 API Key; when provided, --secretKey and --passphrase are also required (omit for browser OAuth Device Flow)") { logSkip() }
+      val secretKey = param[Option[String]]("secretKey", "Optional OKX V5 Secret Key (required when --apiKey is provided)") { logSkip() }
+      val passphrase = param[Option[String]]("passphrase", "Optional OKX V5 API Passphrase (required when --apiKey is provided)") { logSkip() }
       val simulated = param[Boolean]("simulated", "Enable OKX demo/simulated trading mode (x-simulated-trading: 1)") { default(false) }
       val label = param[Option[String]]("label", "Optional human-readable note for this profile")
       handle {
@@ -57,7 +57,7 @@ object OkxRoutes:
     command[WhoamiResult]("loginKey") {
       exposeOn(cli)
       description("Verify and persist an OKX V5 API Key profile via JSON body (e.g. --body - from stdin) into $GROOT_HOME/okx/state.json (0600)")
-      val input = body[LoginKeyRequest]("Explicit profile name, V5 apiKey, secretKey, passphrase, optional simulated flag and label")
+      val input = body[LoginKeyRequest]("Explicit profile name, V5 apiKey, secretKey, passphrase, optional simulated flag and label") { logSkip() }
       handle { service.loginKey(input.value) }
     }
 
@@ -76,7 +76,7 @@ object OkxRoutes:
 
     command[OkxApiResponse]("api") {
       description("Send a raw OKX v5 REST request signed with the explicit profile's OAuth token or V5 API Key when auth=true")
-      val input = body[OkxApiRequest]("HTTP method, /api/v5/* path, query, headers, JSON body, auth flag and explicit profile (required when auth=true)")
+      val input = body[OkxApiRequest]("HTTP method, /api/v5/* path, query, headers, JSON body, auth flag and explicit profile (required when auth=true)") { logSkip() }
       handle { service.api(input.value) }
     }
 

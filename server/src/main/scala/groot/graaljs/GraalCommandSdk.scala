@@ -120,3 +120,6 @@ object GraalCommandSdk:
 
   def apply(app: Application): GraalCommandSdk =
     new GraalCommandSdk(app.endpoints.filter(_.exposedOn.contains(Client.graaljs)))
+
+  def apply(app: Application, settings: IO[framework.http.ServerSettings]): GraalCommandSdk =
+    new GraalCommandSdk(app.endpointsWith(settings).filter(_.exposedOn.contains(Client.graaljs)))

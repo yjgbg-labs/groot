@@ -37,7 +37,7 @@ object CloudflareRoutes:
     command[WhoamiResult]("login") {
       exposeOn(cli)
       description("Verify a Cloudflare User or Account API Token, discover accounts/zones and persist to $GROOT_HOME/cloudflare/state.json")
-      val token = param[String]("token", "Cloudflare API Token") { minLength(10) }
+      val token = param[String]("token", "Cloudflare API Token") { minLength(10); logSkip() }
       val accountId = param[Option[String]]("accountId", "Optional default Cloudflare account ID override")
       val defaultZone = param[Option[String]]("defaultZone", "Optional default zone domain name or zone ID")
       handle { service.login(token.value, accountId.value, defaultZone.value) }
@@ -56,7 +56,7 @@ object CloudflareRoutes:
 
     command[ApiResponse]("api") {
       description("Send an authenticated Cloudflare v4 REST API request; supports {account_id}/{zone_id} path placeholders and pagination")
-      val input = body[ApiRequest]("HTTP method, v4 path, query, headers, JSON/raw body, unwrapResult flag and optional accountId/zone overrides")
+      val input = body[ApiRequest]("HTTP method, v4 path, query, headers, JSON/raw body, unwrapResult flag and optional accountId/zone overrides") { logSkip() }
       handle { service.api(input.value) }
     }
 
@@ -149,7 +149,7 @@ object CloudflareRoutes:
       }
       command[WorkerDeployResult]("deploy") {
         description("Deploy an ES Module Worker from inline code or local scriptPath with bindings and optional customDomains")
-        val input = body[WorkerDeployRequest]("Worker name, inline code or scriptPath, compatibility settings, bindings, observability and customDomains")
+        val input = body[WorkerDeployRequest]("Worker name, inline code or scriptPath, compatibility settings, bindings, observability and customDomains") { logSkip() }
         handle { service.workerDeploy(input.value) }
       }
       command[CloudflareActionAck]("delete") {
@@ -162,7 +162,7 @@ object CloudflareRoutes:
       }
       command[CloudflareActionAck]("secretPut") {
         description("Create or update an encrypted secret_text binding on a Worker")
-        val input = body[WorkerSecretPutRequest]("Target workerName, secretName and plaintext secretValue")
+        val input = body[WorkerSecretPutRequest]("Target workerName, secretName and plaintext secretValue") { logSkip() }
         handle { service.workerSecretPut(input.value) }
       }
       command[CloudflareActionAck]("secretDelete") {
