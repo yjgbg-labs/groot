@@ -25,10 +25,10 @@ class GraalRuntimeSuite extends CatsEffectSuite:
       val readRecords = IO {
         bytes.toString(UTF_8).linesIterator
           .flatMap(line => io.circe.parser.parse(line).toOption)
-          .filter(_.hcursor.get[String]("type") == Right("graaljs"))
           .toVector
       }
-      run(readRecords).flatMap(res => readRecords.map(res -> _))
+      run(readRecords.map(_.filter(_.hcursor.get[String]("type") == Right("graaljs"))))
+        .flatMap(res => readRecords.map(res -> _))
     }
 
   test("orthogonal isolate limit (engineBytes + maxConcurrent * taskBytes) supports sixteen independent 4 MiB contexts sharing one engine") {
@@ -70,20 +70,36 @@ class GraalRuntimeSuite extends CatsEffectSuite:
     }
   }
 
-  test("real isolate captures return values, emits JSON stdout/stderr records with taskId, and enforces CPU, wall, heap, result and output limits") {
+  test("real isolate disables built-in console/print, emits awaited tools.log.* JSON records with taskId, and enforces CPU, wall, heap and result limits") {
     temporary.use { home =>
       captureGraalStdout { readLogs =>
-        GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk.empty), Signal.constant(GraalJsConfig(maxLogBytes = 256L * 1024))).use { manager =>
+        val app = httpApp {
+          server { accessLog() }
+          LogRoutes.register(IO.pure(framework.runtime.LogLevel.info))
+        }
+        GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), Signal.constant(GraalJsConfig())).use { manager =>
           def run(code: String, cpu: String = "5s", timeout: String = "10s") =
             manager.submit(JavaScript.source(code), cpu, timeout)
               .flatMap(task => manager.result(task.id, wait = true))
           for
-            success <- run("console.log('你好🙂');\nconsole.error('stderr'); print('print'); return { answer: 42, ok: true };")
+            success <- run("""
+              if (typeof console !== "undefined") throw new Error("console must be disabled");
+              if (typeof print !== "undefined") throw new Error("print must be disabled");
+              await tools.log.debug("filtered debug");
+              await tools.log.info("你好🙂");
+              await tools.log.warn({ step: 2, ok: true });
+              await tools.log.error("boom-detail");
+              await tools.log.info("x".repeat(12000));
+              return { answer: 42, ok: true };
+            """)
             _ = assertEquals(success.state, "succeeded", success.error.toString)
             _ = assert(success.cpuTimeMs.exists(_ > 0d))
             _ = assert(success.runTimeMs.exists(_ > 0d))
             _ = assert(success.hasResult)
             _ = assertEquals(success.result, Some(Json.obj("answer" -> Json.fromInt(42), "ok" -> Json.True)))
+            consoleErr <- run("console.log('should fail');")
+            _ = assertEquals(consoleErr.state, "failed")
+            _ = assertEquals(consoleErr.error.map(_.code), Some("script_error"))
             nullRes <- run("return null;")
             _ = assert(nullRes.hasResult)
             _ = assertEquals(nullRes.result, Some(Json.Null))
@@ -107,15 +123,13 @@ class GraalRuntimeSuite extends CatsEffectSuite:
             _ = assertEquals(scriptError.error.map(_.code), Some("script_error"))
             host <- run("Java.type('java.lang.System').exit(0)")
             _ = assertEquals(host.state, "failed")
-            long <- manager.submit(JavaScript.source("console.log('ready'); while(true) {}"), "30s", "30s")
+            long <- manager.submit(JavaScript.source("await tools.log.info('ready'); while(true) {}"), "30s", "30s")
             _ <- awaitUntil(readLogs)(_.exists(j => j.hcursor.get[String]("taskId") == Right(long.id) && j.hcursor.get[String]("message") == Right("ready")))
             _ <- manager.cancel(long.id)
             cancelled <- awaitUntil(manager.status(long.id))(_.terminal)
             _ = assertEquals(cancelled.state, "cancelled")
             memory <- run("globalThis.leak = new Array(1000000).fill('retained'); while(true) {}")
             _ = assertEquals(memory.error.map(_.code), Some("memory_limit"), memory.toString)
-            output <- run("const line = 'x'.repeat(8192); for(let i=0;i<40;i++) console.log(line);")
-            _ = assertEquals(output.error.map(_.code), Some("output_limit"), output.toString)
             finalTask <- run("return 'still usable';")
             _ = assertEquals(finalTask.state, "succeeded", finalTask.error.toString)
             _ = assertEquals(finalTask.result, Some(Json.fromString("still usable")))
@@ -123,10 +137,16 @@ class GraalRuntimeSuite extends CatsEffectSuite:
             _ = assertEquals(active, Nil)
           yield success.id
         }
-      }.map { (successId, logs) =>
-        val outForSuccess = logs.filter(j => j.hcursor.get[String]("taskId") == Right(successId) && j.hcursor.get[String]("event") == Right("output"))
-        assertEquals(outForSuccess.flatMap(_.hcursor.get[String]("message").toOption), Vector("你好🙂", "stderr", "print"))
-        assertEquals(outForSuccess.flatMap(_.hcursor.get[String]("stream").toOption), Vector("stdout", "stderr", "stdout"))
+      }.map { (successId, allRecords) =>
+        val accessLogs = allRecords.filter(_.hcursor.get[String]("type") == Right("access"))
+        assertEquals(accessLogs, Vector.empty, s"log.* commands must skip AccessLog: $accessLogs")
+        val logs = allRecords.filter(_.hcursor.get[String]("type") == Right("graaljs"))
+        val outForSuccess = logs.filter(j => j.hcursor.get[String]("taskId") == Right(successId) && j.hcursor.get[String]("event") == Right("log"))
+        assertEquals(outForSuccess.flatMap(_.hcursor.get[String]("level").toOption), Vector("info", "warn", "error", "info"))
+        assertEquals(outForSuccess(0).hcursor.get[String]("message"), Right("你好🙂"))
+        assertEquals(outForSuccess(1).hcursor.downField("message").focus, Some(Json.obj("step" -> Json.fromInt(2), "ok" -> Json.True)))
+        assertEquals(outForSuccess(2).hcursor.get[String]("message"), Right("boom-detail"))
+        assertEquals(outForSuccess(3).hcursor.get[Boolean]("truncated"), Right(true))
         assert(logs.forall(_.noSpaces.getBytes(UTF_8).length <= 8192))
       }
     }.timeout(45.seconds)

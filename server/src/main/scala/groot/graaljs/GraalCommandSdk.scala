@@ -23,7 +23,7 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
     id
   }
 
-  private val alwaysImplicitOptional = Set("cwd")
+  private val alwaysImplicitOptional = Set("cwd", "taskId")
 
   def call(id: String, input: Json): IO[Json] = call(id, Some(input), Map.empty)
 

@@ -65,7 +65,7 @@ final class Catalog(val document: Json):
   private val operationPattern = "[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*)*"
   private val methods = Set("get", "post", "put", "patch", "delete", "head", "options")
   private val locations = Set("path", "query", "header", "cookie")
-  private val implicitParams = Set("sessionId", "cwd")
+  private val implicitParams = Set("sessionId", "cwd", "taskId")
 
   private def exposedToGraalJs(declaration: Json): Boolean = field(declaration, "x-expose-on").forall { value =>
     val clients = value.asArray.getOrElse(throw new IllegalArgumentException("Expected x-expose-on array"))

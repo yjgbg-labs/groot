@@ -126,7 +126,7 @@ private[graaljs] object GraalRunner:
       val context = new AtomicReference[Context]()
       val stop = new AtomicReference[TaskError]()
       val completed = new CompletableFuture[RunResult]()
-      val session = new GraalSdkSession(sdk, dispatcher, taskContext)
+      val session = new GraalSdkSession(sdk, dispatcher, taskContext.updated("taskId", task.id))
       val execution = new GraalExecution:
         // Cancelling an observer never cancels the worker or its completion signal.
         def result: IO[RunResult] = IO.async_ { callback =>
@@ -146,22 +146,18 @@ private[graaljs] object GraalRunner:
       Thread.ofPlatform().daemon().name(s"graaljs-${task.id}").start(() => {
         val started = System.nanoTime()
         val initialCpu = cpuNanos()
-        val limiter = new GraalLog.OutputLimiter(cfg.maxLogBytes)
-        var stdout: OutputStream = null
-        var stderr: OutputStream = null
         var slot: EngineSlot = null
         var error: Option[TaskError] = None
         var resultJson: Option[Json] = None
         var returned = false
         try
-          stdout = GraalLog.streamWriter(task.id, "stdout", limiter)
-          stderr = GraalLog.streamWriter(task.id, "stderr", limiter)
           if stop.get() == null then
             slot = pool.acquire(cfg.isolateBytes)
             val current = Context.newBuilder("js").engine(slot.engine).sandbox(SandboxPolicy.ISOLATED)
               .allowHostAccess(HostAccess.ISOLATED)
-              .in(InputStream.nullInputStream()).out(stdout).err(stderr)
-              .option("js.console", "true")
+              .in(InputStream.nullInputStream()).out(OutputStream.nullOutputStream()).err(OutputStream.nullOutputStream())
+              .option("js.console", "false")
+              .option("js.print", "false")
               .option("sandbox.MaxHeapMemory", s"${task.memoryLimitBytes}B")
               .option("sandbox.MaxCPUTime", s"${task.cpuLimitMs}ms")
               .build()
@@ -211,14 +207,6 @@ private[graaljs] object GraalRunner:
             try current.close(true)
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
           if slot != null then pool.release(slot)
-          if stdout != null then
-            try stdout.close()
-            catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
-          if stderr != null then
-            try stderr.close()
-            catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
-          if limiter.exceeded.get() then
-            error = Some(TaskError("output_limit", s"Task output exceeded ${framework.validation.Contracts.formatBytes(cfg.maxLogBytes)}"))
           error = Option(stop.get()).orElse(error)
           if !returned && error.isEmpty then error = Some(TaskError("runtime_error", "Worker terminated unexpectedly"))
           val state = error.map(_.code) match

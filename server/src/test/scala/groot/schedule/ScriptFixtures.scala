@@ -8,7 +8,7 @@ import scala.jdk.CollectionConverters.*
 trait ScriptFixtures extends CatsEffectSuite:
   private val scripts = Files.createTempDirectory(Path.of("/tmp/opencode"), "schedule-fixtures-")
 
-  protected def job(source: String = "console.log('hello')", cpu: Double = 0): ScheduleJob =
+  protected def job(source: String = "return 'hello'", cpu: Double = 0): ScheduleJob =
     val name = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
       .digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
     val path = scripts.resolve(s"$name.js")

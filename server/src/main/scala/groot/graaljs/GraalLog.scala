@@ -1,30 +1,16 @@
 package groot.graaljs
 
 import cats.effect.IO
-import framework.validation.Contracts
+import framework.rpc.CommandsScope
+import framework.rpcDsl.*
+import framework.runtime.LogLevel
 import io.circe.Json
-import java.io.{ByteArrayOutputStream, IOException, OutputStream}
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 
-/** Single-line JSON records on stdout for GraalJS task console output and terminal states, matching AccessLog. */
+/** Single-line JSON records on stdout for GraalJS task logs and terminal states, matching AccessLog. */
 private[graaljs] object GraalLog:
   private val maxLineBytes = 8192
-  private val maxBufferPreviewBytes = 16384
-
-  final class OutputLimiter(val limitBytes: Long):
-    private val written = new AtomicLong(0L)
-    val exceeded = new AtomicBoolean(false)
-
-    def claim(count: Int): Unit =
-      if count > 0 then
-        val total = written.addAndGet(count.toLong)
-        if total > limitBytes then
-          exceeded.set(true)
-          throw new IOException(s"Task output exceeded ${Contracts.formatBytes(limitBytes)}")
 
   // Surrogate-safe prefix truncation, matching AccessLog.shorten.
   private def shorten(text: String, count: Int): String =
@@ -32,37 +18,45 @@ private[graaljs] object GraalLog:
     else if text.length <= count then text
     else text.take(if Character.isHighSurrogate(text.charAt(count - 1)) then count - 1 else count) + "…"
 
-  private def decodeUtf8(bytes: Array[Byte]): String =
-    val decoder = UTF_8.newDecoder()
-      .onMalformedInput(CodingErrorAction.REPLACE)
-      .onUnmappableCharacter(CodingErrorAction.REPLACE)
-    decoder.decode(ByteBuffer.wrap(bytes)).toString
+  def log(minLevel: IO[LogLevel], level: LogLevel, taskId: Option[String], message: Json): IO[Unit] =
+    minLevel.flatMap { currentMin =>
+      if level.ordinal < currentMin.ordinal then IO.unit
+      else IO.blocking {
+        try
+          val now = Instant.now().toString
+          def build(payload: Json, truncated: Boolean): String =
+            val base = Vector(
+              "type" -> Json.fromString("graaljs"),
+              "event" -> Json.fromString("log"),
+              "time" -> Json.fromString(now),
+              "taskId" -> taskId.fold(Json.Null)(Json.fromString),
+              "level" -> Json.fromString(level.toString),
+              "message" -> payload
+            )
+            val fields = if truncated then base :+ ("truncated" -> Json.True) else base
+            Json.fromFields(fields).noSpaces
 
-  def emitOutput(taskId: String, stream: String, rawLine: String, preTruncated: Boolean = false): Unit =
-    try
-      val now = Instant.now().toString
-      def build(msg: String, trunc: Boolean): String =
-        Json.obj(
-          "type" -> Json.fromString("graaljs"),
-          "event" -> Json.fromString("output"),
-          "time" -> Json.fromString(now),
-          "taskId" -> Json.fromString(taskId),
-          "stream" -> Json.fromString(stream),
-          "message" -> Json.fromString(msg),
-          "truncated" -> Json.fromBoolean(trunc)
-        ).noSpaces
-
-      var current = rawLine
-      var truncated = preTruncated
-      var rendered = build(current, truncated)
-      while rendered.getBytes(UTF_8).length > maxLineBytes && current.nonEmpty do
-        truncated = true
-        val targetChars = math.max(0, math.min(current.length - 1, (current.length * 3) / 4))
-        current = if targetChars == 0 then "" else shorten(rawLine, targetChars)
-        if targetChars == 0 then rendered = build("…", true)
-        else rendered = build(current, true)
-      System.out.println(rendered)
-    catch case _: Throwable => ()
+          var rendered = build(message, truncated = false)
+          if rendered.getBytes(UTF_8).length > maxLineBytes then
+            message.asString match
+              case Some(rawText) =>
+                var current = rawText
+                rendered = build(Json.fromString(current), truncated = true)
+                while rendered.getBytes(UTF_8).length > maxLineBytes && current.nonEmpty do
+                  val targetChars = math.max(0, math.min(current.length - 1, (current.length * 3) / 4))
+                  current = if targetChars == 0 then "" else shorten(rawText, targetChars)
+                  rendered = build(Json.fromString(if targetChars == 0 then "…" else current), truncated = true)
+              case None =>
+                val encoded = message.noSpaces
+                var previewLen = 1024
+                rendered = build(Json.obj("preview" -> Json.fromString(shorten(encoded, previewLen))), truncated = true)
+                while rendered.getBytes(UTF_8).length > maxLineBytes && previewLen > 0 do
+                  previewLen = previewLen / 2
+                  rendered = build(Json.obj("preview" -> Json.fromString(shorten(encoded, previewLen))), truncated = true)
+          System.out.println(rendered)
+        catch case _: Throwable => ()
+      }
+    }
 
   def task(finished: GraalTask): IO[Unit] = IO.blocking {
     try
@@ -87,44 +81,22 @@ private[graaljs] object GraalLog:
     catch case _: Throwable => ()
   }
 
-  def streamWriter(taskId: String, stream: String, limiter: OutputLimiter): OutputStream = new OutputStream:
-    private val buf = new ByteArrayOutputStream(256)
-    private var lineOverflowed = false
-    private var closed = false
+object LogRoutes:
+  def register(minLevel: IO[LogLevel] = IO.pure(LogLevel.info))(using CommandsScope): Unit = commands("log") {
+    exposeOn(graaljs)
+    logSkip()
+    description("Write structured single-line JSON log records with taskId to server stdout")
 
-    private def flushLine(): Unit =
-      val rawBytes = buf.toByteArray
-      buf.reset()
-      val overflow = lineOverflowed
-      lineOverflowed = false
-      val cleaned =
-        if !overflow && rawBytes.nonEmpty && rawBytes(rawBytes.length - 1) == '\r'.toByte then
-          java.util.Arrays.copyOf(rawBytes, rawBytes.length - 1)
-        else rawBytes
-      emitOutput(taskId, stream, decodeUtf8(cleaned), preTruncated = overflow)
+    def levelCommand(lvl: LogLevel, summary: String): Unit =
+      command[Unit](lvl.toString) {
+        description(summary)
+        val taskId = param[Option[String]]("taskId", "Implicit caller GraalJS task ID")
+        val message = body[Json]("Log message string or structured JSON value")
+        handle { GraalLog.log(minLevel, lvl, taskId.value, message.value) }
+      }
 
-    override def write(b: Int): Unit = write(Array(b.toByte), 0, 1)
-
-    override def write(bytes: Array[Byte], offset: Int, length: Int): Unit = synchronized {
-      if length > 0 then
-        limiter.claim(length)
-        var i = offset
-        val end = offset + length
-        while i < end do
-          val byte = bytes(i)
-          if byte == '\n'.toByte then
-            flushLine()
-          else if buf.size() < maxBufferPreviewBytes then
-            buf.write(byte.toInt)
-          else
-            lineOverflowed = true
-          i += 1
-    }
-
-    override def flush(): Unit = ()
-
-    override def close(): Unit = synchronized {
-      if !closed then
-        closed = true
-        if buf.size() > 0 || lineOverflowed then flushLine()
-    }
+    levelCommand(LogLevel.debug, "Write a debug-level log record to server stdout (emitted when log.level <= debug)")
+    levelCommand(LogLevel.info, "Write an info-level log record to server stdout")
+    levelCommand(LogLevel.warn, "Write a warn-level log record to server stdout")
+    levelCommand(LogLevel.error, "Write an error-level log record to server stdout")
+  }

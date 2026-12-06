@@ -368,7 +368,7 @@ class ScheduleSuite extends ScriptFixtures:
     temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
         for
-          _ <- scheduler.put("a/b 空", job("console.log('中文🙂'); console.error('stderr'); throw Error('broken')"))
+          _ <- scheduler.put("a/b 空", job("throw Error('中文🙂 broken')"))
           _ <- scheduler.put("timeout", job("await new Promise(() => {})").copy(timeout = "500ms"))
           _ <- scheduler.dispatch
           rows <- eventually(scheduler.list)(_.forall(_.lastExitCode.nonEmpty))

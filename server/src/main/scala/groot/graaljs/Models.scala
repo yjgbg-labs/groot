@@ -14,7 +14,6 @@ final case class GraalJsConfig(
     @positive maxConcurrent: Int = 16,
     @positive taskBytes: Long = 4L * 1024 * 1024,
     @positive maxQueued: Int = 1024,
-    @positive maxLogBytes: Long = 8L * 1024 * 1024,
     @contract[Map[String, Double]](
       _.forall { case (k, v) => k.nonEmpty && v.isFinite && v >= 0d },
       "must contain non-empty names and non-negative finite capacities"

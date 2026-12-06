@@ -34,8 +34,8 @@ final class McpServer(loader: CatalogLoader, executor: Executor):
     Json.obj(
       "name" -> Json.fromString("execute"),
       "description" -> Json.fromString(
-        "Execute a GraalJS script on Groot Server with `tools.*` bound to all GraalJS-exposed commands (`sessionId` and `cwd` are supplied implicitly by the runtime). " +
-          "Supports top-level `await` and returns the top-level `return` value (`console` output goes only to server stdout logs)."
+        "Execute a GraalJS script on Groot Server with `tools.*` bound to all GraalJS-exposed commands (`sessionId`, `cwd`, and `taskId` are supplied implicitly by the runtime). " +
+          "Supports top-level `await` and returns the top-level `return` value (`console` is disabled; use `await tools.log.info(...)` when server logging is needed)."
       ),
       "inputSchema" -> Json.obj(
         "type" -> Json.fromString("object"),
