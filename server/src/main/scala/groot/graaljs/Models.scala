@@ -2,6 +2,7 @@ package groot.graaljs
 
 import framework.model.JsonModel
 import framework.validation.*
+import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 
 @contract[GraalJsConfig](
@@ -13,7 +14,6 @@ final case class GraalJsConfig(
     @positive maxConcurrent: Int = 16,
     @positive taskBytes: Long = 4L * 1024 * 1024,
     @positive maxQueued: Int = 1024,
-    @positive maxLogBytes: Long = 8L * 1024 * 1024,
     @contract[Map[String, Double]](
       _.forall { case (k, v) => k.nonEmpty && v.isFinite && v >= 0d },
       "must contain non-empty names and non-negative finite capacities"
@@ -36,17 +36,29 @@ case class GraalTask(
     cpuTimeMs: Option[Double],
     elapsedTimeMs: Double,
     runTimeMs: Option[Double],
-    logPath: String,
     error: Option[TaskError],
-    resource: Map[String, Double] = Map.empty
+    resource: Map[String, Double],
+    hasResult: Boolean
 ) derives JsonModel:
   def terminal: Boolean = !GraalTask.activeStates.contains(state)
 
 object GraalTask:
   val activeStates = Set("queued", "running", "cancelling")
 
+case class GraalTaskResult(
+    id: String,
+    state: String,
+    hasResult: Boolean,
+    result: Option[Json] = None,
+    cpuTimeMs: Option[Double] = None,
+    runTimeMs: Option[Double] = None,
+    elapsedTimeMs: Double = 0d,
+    error: Option[TaskError] = None
+) derives JsonModel
+
 private[graaljs] object Limits:
   val maxSourceBytes = 1024 * 1024
+  val maxResultBytes = 1024 * 1024
 
 case class InvalidGraalTask(message: String) extends RuntimeException(message)
 case class MissingGraalTask(id: String) extends RuntimeException(s"No GraalJS task named $id")

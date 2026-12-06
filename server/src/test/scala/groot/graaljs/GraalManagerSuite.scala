@@ -6,10 +6,9 @@ import framework.rpcDsl.*
 import fs2.concurrent.{Signal, SignallingRef}
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardOpenOption}
 import java.sql.DriverManager
 import munit.CatsEffectSuite
-import org.http4s.{Header, MediaType, Method, Request, Status, Uri}
+import org.http4s.{Header, Method, Request, Status, Uri}
 import org.http4s.circe.*
 import org.typelevel.ci.CIString
 import org.graalvm.polyglot.Source
@@ -20,7 +19,7 @@ import GraalTestSupport.*
 class GraalManagerSuite extends CatsEffectSuite:
   private case class Invocation(task: GraalTask, source: String, done: Deferred[IO, RunResult], cancellation: Deferred[IO, TaskError])
   private class StubRunner(val calls: Ref[IO, Vector[Invocation]], cleanup: IO[Unit]) extends GraalRunner:
-    def start(task: GraalTask, source: Source, log: Path): IO[GraalExecution] =
+    def start(task: GraalTask, source: Source): IO[GraalExecution] =
       for
         done <- Deferred[IO, RunResult]
         cancellation <- Deferred[IO, TaskError]
@@ -32,16 +31,16 @@ class GraalManagerSuite extends CatsEffectSuite:
           cancellation.complete(reason).void *> cleanup *> done.complete(RunResult(state, Some(1d), 2d, Some(reason))).void
 
     def invocation(id: String): IO[Invocation] = calls.get.map(_.find(_.task.id == id).get)
-    def finish(id: String): IO[Unit] = invocation(id).flatMap(_.done.complete(RunResult("succeeded", Some(1d), 2d, None))).void
+    def finish(id: String, result: Option[Json] = None): IO[Unit] =
+      invocation(id).flatMap(_.done.complete(RunResult("succeeded", Some(1d), 2d, None, result))).void
 
   private def stub(cleanup: IO[Unit] = IO.unit): IO[StubRunner] = Ref.of[IO, Vector[Invocation]](Vector.empty).map(new StubRunner(_, cleanup))
-  private val source = "  const message = '中文🙂';\nconsole.log(message, \"quoted\");\n"
+  private val source = "  const message = '中文🙂';\nreturn message;\n"
   private def defaultCfg: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
   private def submit(manager: GraalManager, timeout: String = "30s", resource: Map[String, Double] = Map.empty) =
     manager.submit(Source.newBuilder("js", source, "test.js").buildLiteral(), "10s", timeout, Map.empty, resource)
-  private def append(path: Path, text: String): IO[Unit] = IO.blocking { Files.writeString(path, text, StandardOpenOption.APPEND); () }
 
-  test("completion waiters are independent and observe terminal state only after context cleanup and log persistence") {
+  test("completion waiters are independent and observe terminal state only after context cleanup and persistence") {
     temporary.use { home =>
       for
         release <- Deferred[IO, Unit]
@@ -65,8 +64,9 @@ class GraalManagerSuite extends CatsEffectSuite:
             _ = assertEquals(result.state, "cancelled")
             saved <- manager.status(task.id)
             _ = assertEquals(result, saved)
-            logs <- manager.logs(task.id)
-            _ = assert(logs.contains("state=cancelled"))
+            resView <- manager.result(task.id, wait = false)
+            _ = assertEquals(resView.state, "cancelled")
+            _ = assert(!resView.hasResult)
             completed <- manager.await(task.id)
             _ = assertEquals(completed, saved)
             _ <- waiting.joinWithNever
@@ -155,91 +155,152 @@ class GraalManagerSuite extends CatsEffectSuite:
     }
   }
 
-  test("file followers replay, stream split UTF-8 without loss, terminate after summary and can disconnect independently") {
+  test("graaljs.result distinguishes undefined, null and structured JSON values and awaits when requested") {
     temporary.use { home =>
       for
         runner <- stub()
-        _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
+        results <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
           for
-            task <- submit(manager)
-            path = Path.of(task.logPath)
-            _ <- append(path, "first\n")
-            short <- manager.follow(task.id)
-            first <- short.events.take(1).compile.toList
-            _ = assertEquals(first.map(_.toString), List("first"))
-            state <- manager.status(task.id)
-            _ = assertEquals(state.state, "running")
-            stream <- manager.follow(task.id)
-            fiber <- stream.events.compile.toList.start
-            bytes = "中文🙂\n".getBytes(UTF_8)
-            _ <- IO.blocking(Files.write(path, bytes.take(1), StandardOpenOption.APPEND))
-            partial <- manager.logs(task.id)
-            _ = assertEquals(partial.toString, "first\n")
-            _ <- IO.sleep(150.millis)
-            _ <- IO.blocking(Files.write(path, bytes.drop(1), StandardOpenOption.APPEND))
-            _ <- append(path, "last without newline")
-            _ <- runner.finish(task.id)
-            lines <- fiber.joinWithNever.timeout(5.seconds)
-            snapshot <- manager.logs(task.id)
-            _ = assertEquals(lines.mkString("\n").trim, snapshot.toString.trim)
-            _ = assertEquals(lines.count(_.contains("state=succeeded")), 1)
-            completed <- manager.follow(task.id).flatMap(_.events.compile.toList)
-          yield assertEquals(completed, lines)
+            tUndef <- submit(manager)
+            tNull <- submit(manager)
+            tObj <- submit(manager)
+            inFlight <- manager.result(tObj.id, wait = false)
+            _ = assertEquals(inFlight.state, "running")
+            _ = assert(!inFlight.hasResult)
+            _ = assertEquals(inFlight.result, None)
+            waiter <- manager.result(tObj.id, wait = true).start
+            _ <- runner.finish(tUndef.id, None)
+            _ <- runner.finish(tNull.id, Some(Json.Null))
+            expectedJson = Json.obj("ok" -> Json.True, "items" -> Json.arr(Json.fromInt(1), Json.fromString("中文🙂")))
+            _ <- runner.finish(tObj.id, Some(expectedJson))
+            awaitedObj <- waiter.joinWithNever.timeout(5.seconds)
+            rUndef <- manager.result(tUndef.id, wait = false)
+            rNull <- manager.result(tNull.id, wait = false)
+          yield (rUndef, rNull, awaitedObj, expectedJson)
         }
-      yield ()
+      yield
+        val (rUndef, rNull, awaitedObj, expectedJson) = results
+        assertEquals(rUndef.hasResult, false)
+        assertEquals(rUndef.result, None)
+        assertEquals(rNull.hasResult, true)
+        assertEquals(rNull.result, Some(Json.Null))
+        assertEquals(awaitedObj.hasResult, true)
+        assertEquals(awaitedObj.result, Some(expectedJson))
     }
   }
 
-  test("SQLite retains completed tasks and source snapshots; recovery interrupts abandoned tasks and ownership is exclusive") {
+  test("SQLite fully migrates v1 databases into normalized v2 tables with deduplicated sources and cleans legacy log dirs") {
     temporary.use { home =>
-      val data = home.resolve("data")
+      val data = home.resolve("graaljs")
+      val schedLogs = home.resolve("schedule/logs")
       for
+        _ <- IO.blocking {
+          java.nio.file.Files.createDirectories(data.resolve("logs"))
+          java.nio.file.Files.createDirectories(schedLogs)
+          java.nio.file.Files.writeString(data.resolve("logs/gjs_legacy1.log"), "old log\n", UTF_8)
+          java.nio.file.Files.writeString(schedLogs.resolve("sample.log"), "old schedule log\n", UTF_8)
+          Class.forName("org.sqlite.JDBC")
+          Using.resource(DriverManager.getConnection(s"jdbc:sqlite:${data.resolve("tasks.sqlite3")}")) { db =>
+            Using.resource(db.createStatement()) { st =>
+              st.execute("PRAGMA journal_mode=WAL")
+              st.execute("""CREATE TABLE tasks (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL,
+                task_json TEXT NOT NULL,
+                source TEXT NOT NULL
+              )""")
+              st.execute("PRAGMA user_version=1")
+              // Row 1: early Oct-style completed row without resource field, repeated source
+              st.executeUpdate(
+                """INSERT INTO tasks(id, state, task_json, source) VALUES (
+                  'gjs_legacy_ok_1', 'succeeded',
+                  '{"id":"gjs_legacy_ok_1","state":"succeeded","cpuLimitMs":2000,"timeoutMs":15000,"memoryLimitBytes":4194304,"createdAt":"2026-10-30T16:28:11Z","startedAt":"2026-10-30T16:28:11Z","finishedAt":"2026-10-30T16:28:12Z","cpuTimeMs":12.5,"elapsedTimeMs":100.0,"runTimeMs":95.0,"logPath":"/old/1.log","error":null}',
+                  'const repeated = 1;'
+                )"""
+              )
+              // Row 2: failed row with resource object, error object, and IDENTICAL source (must deduplicate in sources!)
+              st.executeUpdate(
+                """INSERT INTO tasks(id, state, task_json, source) VALUES (
+                  'gjs_legacy_fail_2', 'failed',
+                  '{"id":"gjs_legacy_fail_2","state":"failed","cpuLimitMs":1000,"timeoutMs":10000,"memoryLimitBytes":4194304,"createdAt":"2026-11-10T00:00:00Z","startedAt":"2026-11-10T00:00:01Z","finishedAt":"2026-11-10T00:00:02Z","cpuTimeMs":3.2,"elapsedTimeMs":50.0,"runTimeMs":45.0,"logPath":"/old/2.log","error":{"code":"timeout","message":"Wall-clock timeout"},"resource":{"cpu":50.0,"memory":20.0}}',
+                  'const repeated = 1;'
+                )"""
+              )
+              // Row 3: abandoned running row with legacy script/cwd fields
+              st.executeUpdate(
+                """INSERT INTO tasks(id, state, task_json, source) VALUES (
+                  'gjs_legacy_run_3', 'running',
+                  '{"id":"gjs_legacy_run_3","state":"running","cpuLimitMs":1000,"timeoutMs":5000,"memoryLimitBytes":4194304,"createdAt":"2026-11-15T00:00:00Z","startedAt":"2026-11-15T00:00:00Z","finishedAt":null,"cpuTimeMs":null,"elapsedTimeMs":0.0,"runTimeMs":null,"logPath":"/old/3.log","error":null,"script":"/old/script.js","cwd":"/old"}',
+                  'return 1;'
+                )"""
+              )
+            }
+          }
+        }
         runner <- stub()
         id <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use { manager =>
           for
             second <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use(_ => IO.unit).attempt
             _ = assert(second.isLeft)
+            ok1 <- manager.status("gjs_legacy_ok_1")
+            _ = assertEquals(ok1.state, "succeeded")
+            _ = assertEquals(ok1.cpuTimeMs, Some(12.5))
+            _ = assertEquals(ok1.resource, Map.empty[String, Double])
+            fail2 <- manager.status("gjs_legacy_fail_2")
+            _ = assertEquals(fail2.state, "failed")
+            _ = assertEquals(fail2.error, Some(TaskError("timeout", "Wall-clock timeout")))
+            _ = assertEquals(fail2.resource, Map("cpu" -> 50.0, "memory" -> 20.0))
+            recovered <- manager.status("gjs_legacy_run_3")
+            _ = assertEquals(recovered.state, "interrupted")
+            _ = assertEquals(recovered.cpuTimeMs, None)
             task <- submit(manager)
-            _ <- runner.finish(task.id)
+            _ <- runner.finish(task.id, Some(Json.fromInt(99)))
             _ <- awaitUntil(manager.status(task.id))(_.terminal)
           yield task.id
         }
         _ <- GraalStore.resource(data).use { store =>
           for
-            saved <- store.get(id)
+            (saved, resOpt) <- store.getWithResult(id)
             _ = assertEquals(saved.state, "succeeded")
+            _ = assertEquals(saved.hasResult, true)
+            _ = assertEquals(resOpt, Some(Json.fromInt(99)))
             savedSource <- store.source(id)
             _ = assertEquals(savedSource, source)
-            _ <- store.save(saved.copy(state = "running", finishedAt = None, cpuTimeMs = None))
-            _ <- IO.blocking(Files.write(store.logPath(id), Array(0xe4.toByte), StandardOpenOption.APPEND))
+            legacySrc1 <- store.source("gjs_legacy_ok_1")
+            legacySrc2 <- store.source("gjs_legacy_fail_2")
+            _ = assertEquals(legacySrc1, "const repeated = 1;")
+            _ = assertEquals(legacySrc2, "const repeated = 1;")
           yield ()
         }
-        // Older task JSON includes file metadata. It must remain readable after the API change.
+        // Verify normalized schema on disk: user_version == 2, NO task_json column, and 4 tasks share only 3 unique sources!
         _ <- IO.blocking {
           Using.resource(DriverManager.getConnection(s"jdbc:sqlite:${data.resolve("tasks.sqlite3")}")) { db =>
-            Using.resource(db.createStatement()) { statement =>
-              statement.executeUpdate("UPDATE tasks SET task_json = json_set(task_json, '$.script', '/old/script.js', '$.cwd', '/old')")
+            Using.resource(db.createStatement()) { st =>
+              val ver = Using.resource(st.executeQuery("PRAGMA user_version")) { r => r.next(); r.getInt(1) }
+              assertEquals(ver, 2)
+              val cols = Using.resource(st.executeQuery("PRAGMA table_info(tasks)")) { r =>
+                val b = Set.newBuilder[String]
+                while r.next() do b += r.getString("name")
+                b.result()
+              }
+              assert(!cols.contains("task_json"), s"Unexpected task_json in v2 schema: $cols")
+              assert(cols.contains("source_sha256") && cols.contains("result_json") && cols.contains("has_result"))
+              val taskCnt = Using.resource(st.executeQuery("SELECT count(*) FROM tasks")) { r => r.next(); r.getInt(1) }
+              val srcCnt = Using.resource(st.executeQuery("SELECT count(*) FROM sources")) { r => r.next(); r.getInt(1) }
+              assertEquals(taskCnt, 4)
+              assertEquals(srcCnt, 3)
             }
           }
         }
-        _ <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use { manager =>
-          for
-            recovered <- manager.status(id)
-            _ = assertEquals(recovered.state, "interrupted")
-            _ = assertEquals(recovered.cpuTimeMs, None)
-            logs <- manager.logs(id)
-            _ = assert(logs.contains("state=interrupted"))
-            replay <- manager.follow(id).flatMap(_.events.compile.toList)
-            _ = assert(replay.exists(_.contains("state=interrupted")))
-            active <- manager.list
-          yield assertEquals(active, Nil)
-        }
-        header <- IO.blocking(Files.readAllBytes(data.resolve("tasks.sqlite3")).take(16))
+        _ = assert(!java.nio.file.Files.exists(data.resolve("logs")))
+        _ = assert(!java.nio.file.Files.exists(schedLogs))
+        header <- IO.blocking(java.nio.file.Files.readAllBytes(data.resolve("tasks.sqlite3")).take(16))
       yield assertEquals(new String(header, UTF_8), "SQLite format 3\u0000")
     }
   }
 
-  test("HTTP validates required CPU/timeout, exposes text and SSE, and reserves notifications with 501") {
+  test("HTTP validates required CPU/timeout, exposes graaljs.result, and removes logs/notifyOnFinish") {
     temporary.use { home =>
       for
         runner <- stub()
@@ -257,7 +318,7 @@ class GraalManagerSuite extends CatsEffectSuite:
             id = json.hcursor.get[String]("id").toOption.get
             call <- runner.invocation(id)
             _ = assertEquals(call.source, JavaScript.source(source).getCharacters.toString)
-            _ = assert(!json.asObject.get.contains("script") && !json.asObject.get.contains("cwd"))
+            _ = assert(!json.asObject.get.contains("logPath"))
             missingCpu <- app.httpApp(start(input.filterNot(_._1 == "cpu")))
             _ = assertEquals(missingCpu.status, Status.BadRequest)
             missingTimeout <- app.httpApp(start(input.filterNot(_._1 == "timeout")))
@@ -275,23 +336,24 @@ class GraalManagerSuite extends CatsEffectSuite:
             _ = assertEquals(oversized.status, Status.PayloadTooLarge)
             invalidUtf8 <- app.httpApp(start().withBodyStream(fs2.Stream.emits(Array[Byte](0xc3.toByte, 0x28)).covary[IO]))
             _ = assertEquals(invalidUtf8.status, Status.BadRequest)
-            calls <- runner.calls.get
-            _ = assertEquals(calls.size, 1)
-            absent <- app.httpApp(request("/graaljs/logsFollow", "id" -> "../../outside"))
+            absent <- app.httpApp(request("/graaljs/result", "id" -> "gjs_missing", "wait" -> "false"))
             _ = assertEquals(absent.status, Status.NotFound)
-            notify <- app.httpApp(request("/graaljs/notifyOnFinish", "id" -> id))
-            _ = assertEquals(notify.status, Status.NotImplemented)
-            _ <- runner.finish(id)
-            _ <- awaitUntil(manager.status(id))(_.terminal)
-            text <- app.httpApp(request("/graaljs/logs", "id" -> id))
-            _ = assertEquals(text.contentType.map(_.mediaType), MediaType.parse("text/plain").toOption)
-            sse <- app.httpApp(request("/graaljs/logsFollow", "id" -> id))
-            _ = assertEquals(sse.contentType.map(_.mediaType), MediaType.parse("text/event-stream").toOption)
-            wire <- sse.as[String]
-            _ = assert(wire.contains("data: [graaljs] state=succeeded"))
+            removedNotify <- app.httpApp(request("/graaljs/notifyOnFinish", "id" -> id))
+            _ = assertEquals(removedNotify.status, Status.NotFound)
+            removedLogs <- app.httpApp(request("/graaljs/logsFollow", "id" -> id))
+            _ = assertEquals(removedLogs.status, Status.NotFound)
+            runningRes <- app.httpApp(request("/graaljs/result", "id" -> id, "wait" -> "false")).flatMap(_.as[Json])
+            _ = assertEquals(runningRes.hcursor.get[String]("state"), Right("running"))
+            _ = assertEquals(runningRes.hcursor.get[Boolean]("hasResult"), Right(false))
+            _ <- runner.finish(id, Some(Json.fromString("中文🙂")))
+            doneRes <- app.httpApp(request("/graaljs/result", "id" -> id)).flatMap(_.as[Json])
+            _ = assertEquals(doneRes.hcursor.get[String]("state"), Right("succeeded"))
+            _ = assertEquals(doneRes.hcursor.get[Boolean]("hasResult"), Right(true))
+            _ = assertEquals(doneRes.hcursor.get[String]("result"), Right("中文🙂"))
             openapi <- app.httpApp(request("/openapi.json")).flatMap(_.as[Json])
           yield
-            assertEquals(openapi.hcursor.downField("paths").focus.get.asObject.get.size, 7)
+            assertEquals(openapi.hcursor.downField("paths").focus.get.asObject.get.keys.toSet,
+              Set("/graaljs/submit", "/graaljs/list", "/graaljs/status", "/graaljs/result", "/graaljs/cancel"))
             val operation = openapi.hcursor.downField("paths").downField("/graaljs/submit").downField("post")
             assertEquals(operation.downField("requestBody").get[Boolean]("required"), Right(true))
             assertEquals(operation.downField("requestBody").downField("content").downField("text/plain").downField("schema").get[String]("type"), Right("string"))
@@ -308,37 +370,27 @@ class GraalManagerSuite extends CatsEffectSuite:
         cfg <- SignallingRef.of[IO, GraalJsConfig](GraalJsConfig(maxConcurrent = 8, resources = Map("cpu" -> 100d, "adb" -> 1d)))
         _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), cfg).use { manager =>
           for
-            // Reject unconfigured or over-capacity resource claims at submit
             unconfigured <- submit(manager, resource = Map("gpu" -> 1d)).attempt
             _ = assert(unconfigured.isLeft)
             overCap <- submit(manager, resource = Map("cpu" -> 150d)).attempt
             _ = assert(overCap.isLeft)
 
-            // tA holds cpu=60, adb=1 (running); remaining free: cpu=40, adb=0
             tA <- submit(manager, resource = Map("cpu" -> 60d, "adb" -> 1d))
             _ = assertEquals(tA.state, "running")
 
-            // tB wants cpu=50 (queued; skipped -> reserved becomes cpu=110, adb=1)
             tB <- submit(manager, resource = Map("cpu" -> 50d))
             _ = assertEquals(tB.state, "queued")
 
-            // tC wants cpu=30: would fit into raw free cpu=40, but MUST wait behind tB's reserved cpu=50 to prevent starving tB!
             tC <- submit(manager, resource = Map("cpu" -> 30d))
             _ = assertEquals(tC.state, "queued")
 
-            // tD declares no conflicting resource -> skips tB and tC immediately!
             tD <- submit(manager, resource = Map.empty)
             _ = assertEquals(tD.state, "running")
 
-            // Hot-reloading cpu capacity to 150 allows BOTH tB (60+50=110<=150) and tC (110+30=140<=150) to start immediately!
             _ <- cfg.update(_.copy(resources = Map("cpu" -> 150d, "adb" -> 1d)))
             _ <- awaitUntil(manager.status(tB.id))(_.state == "running")
             _ <- awaitUntil(manager.status(tC.id))(_.state == "running")
 
-            // Now running cpu = 60(A)+50(B)+30(C) = 140 (10 free out of 150), while adb=1 is still held by tA.
-            // Queue tE(adb=1, cpu=8): skipped on adb -> reserved cpu becomes 140+8 = 148.
-            // tF(cpu=2) fits alongside tE's reservation (148+2=150<=150 -> running cpu = 142),
-            // whereas tG(cpu=5) fits raw free cpu (8), but blocks behind tE's reserved cpu=8 (150+5>150)!
             tE <- submit(manager, resource = Map("adb" -> 1d, "cpu" -> 8d))
             _ = assertEquals(tE.state, "queued")
             tF <- submit(manager, resource = Map("cpu" -> 2d))
@@ -346,7 +398,6 @@ class GraalManagerSuite extends CatsEffectSuite:
             tG <- submit(manager, resource = Map("cpu" -> 5d))
             _ = assertEquals(tG.state, "queued")
 
-            // Cancelling skipped tE frees its reserved cpu=8 (142+5=147<=150), immediately allowing tG to start!
             _ <- manager.cancel(tE.id)
             _ <- awaitUntil(manager.status(tG.id))(_.state == "running")
 

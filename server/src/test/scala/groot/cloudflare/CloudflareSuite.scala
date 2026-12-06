@@ -447,7 +447,7 @@ class CloudflareSuite extends CatsEffectSuite:
                         const paged = (await cf.api({ path: "/accounts/{account_id}/items", paginate: true })).body;
                         const gql = (await cf.graphql({ query: "query { viewer { zones { requests } } }" })).body;
 
-                        console.log(JSON.stringify({
+                        return {
                           email: who.body.userEmail,
                           zonesCount: zones.body.length,
                           c1Action: c1.action,
@@ -462,15 +462,14 @@ class CloudflareSuite extends CatsEffectSuite:
                           rowCnt: qRes[0].results[0].cnt,
                           pagedLen: paged.body.length,
                           gqlReqs: gql.viewer.zones[0].requests
-                        }));
+                        };
                       """),
                       "15s",
                       "25s"
                     )
-                    done <- awaitUntil(manager.status(sub.id))(_.terminal)
-                    log <- manager.logs(sub.id).map(_.toString)
-                    _ = assertEquals(done.state, "succeeded", log)
-                    s = j(log.linesIterator.find(_.startsWith("{")).getOrElse(fail(log))).hcursor
+                    done <- manager.result(sub.id)
+                    _ = assertEquals(done.state, "succeeded", done.error.toString)
+                    s = done.result.get.hcursor
                     _ = assertEquals(s.get[String]("email"), Right("dev@example.com"))
                     _ = assertEquals(s.get[Int]("zonesCount"), Right(1))
                     _ = assertEquals(s.get[String]("c1Action"), Right("created"))

@@ -548,21 +548,20 @@ class MijiaSuite extends CatsEffectSuite:
                         mj.health.daily({ key: "sleep" }),
                         mj.health.workouts({})
                       ]);
-                      console.log(JSON.stringify({
+                      return {
                         nick: who.body.nickname,
                         memberCount: members.body.length,
                         dogWeight: dogRecs.body[0].weightKg,
                         sleepScore: daily.body[0].value.sleep_score,
                         workoutDist: workouts.body[0].distanceMeters
-                      }));
+                      };
                     """),
                     "15s",
                     "25s"
                   )
-                  done <- awaitUntil(manager.status(sub.id))(_.terminal)
-                  log <- manager.logs(sub.id).map(_.toString)
-                  _ = assertEquals(done.state, "succeeded", log)
-                  s = j(log.linesIterator.find(_.startsWith("{")).getOrElse(fail(log))).hcursor
+                  done <- manager.result(sub.id)
+                  _ = assertEquals(done.state, "succeeded", done.error.toString)
+                  s = done.result.get.hcursor
                   _ = assertEquals(s.get[String]("nick"), Right("于见怪不怪"))
                   _ = assertEquals(s.get[Int]("memberCount"), Right(2))
                   _ = assertEquals(s.get[Double]("dogWeight"), Right(41.7))

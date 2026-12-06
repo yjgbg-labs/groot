@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import groot.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
 import groot.schedule.{JobState, RetryPolicy, ScheduleBackend, ScheduledItem, Scheduler, Validation => ScheduleValidation}
 import io.circe.Json
-import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -142,8 +141,6 @@ object NotifyTriggerManager:
 
   def triggerId(): String = s"ntf_${UUID.randomUUID().toString.replace("-", "")}"
 
-  private def markerFor(id: String): String = s"__GROOT_NOTIFY_RESULT_${id}__:"
-
   private def definitionHash(t: StoredTrigger): String =
     val resText = t.resource.toVector.sortBy(_._1).map((k, v) => s"$k=$v").mkString(",")
     val key = s"${t.id}|${t.sessionId}|${t.every}|${t.delay}|${t.once}|${t.cpu}|${t.scriptTimeout}|$resText|${t.code}"
@@ -209,20 +206,18 @@ object NotifyTriggerManager:
     def state(name: String): IO[JobState] = store.state(name)
     def writeState(name: String, state: JobState): IO[Unit] = store.writeState(name, state)
     def removeState(name: String): IO[Unit] = store.clearInFlightState(name)
-    def appendLog(name: String, text: String): IO[Unit] = IO.unit
 
     def loadSource(name: String, item: ScheduledItem): IO[Source] =
       store.get(name).flatMap {
         case None => IO.raiseError(NotifyFailure("notify_not_found", s"Trigger $name disappeared"))
         case Some(t) =>
-          val wrapped = wrapPredicate(t.code, markerFor(name))
-          IO(JavaScript.source(wrapped, name = s"$name.js", cached = false))
+          IO(JavaScript.source(t.code, name = s"$name.js", cached = false))
       }
 
-    override def onSucceeded(name: String, item: ScheduledItem, task: GraalTask, output: String, finishedAt: Instant): IO[Option[TaskError]] =
+    override def onSucceeded(name: String, item: ScheduledItem, task: GraalTask, result: Option[Json], finishedAt: Instant): IO[Option[TaskError]] =
       store.get(name).flatMap {
         case Some(current) if current.status == "active" =>
-          extractMessage(output, markerFor(name)) match
+          result.flatMap(_.asString).filter(_.trim.nonEmpty) match
             case None =>
               store.update(name)(t => t.copy(checkCount = t.checkCount + 1)).as(None)
             case Some(message) =>
@@ -257,25 +252,6 @@ object NotifyTriggerManager:
         throw NotifyFailure("invalid_notify", s"$name must be non-negative and fit in a nanosecond duration")
       millis.toLong
     case _ => throw NotifyFailure("invalid_notify", s"$name must be 0 or an integer followed by ms, s, m, h or d")
-
-  private[notify] def wrapPredicate(code: String, marker: String): String =
-    val markerLiteral = Json.fromString(marker).noSpaces
-    s"""const __groot_notify_res = await (async () => {
-       |$code
-       |})();
-       |if (typeof __groot_notify_res === "string" && __groot_notify_res.trim().length > 0) {
-       |  console.log($markerLiteral + JSON.stringify(__groot_notify_res));
-       |}""".stripMargin
-
-  private[notify] def extractMessage(logText: String, marker: String): Option[String] =
-    logText.linesIterator
-      .filter(_.startsWith(marker))
-      .toList
-      .lastOption
-      .flatMap { line =>
-        val rawJson = line.stripPrefix(marker)
-        parse(rawJson).toOption.flatMap(_.asString).filter(_.trim.nonEmpty)
-      }
 
   private[notify] def parseAtTime(raw: String, now: Instant): Instant =
     val text = raw.trim

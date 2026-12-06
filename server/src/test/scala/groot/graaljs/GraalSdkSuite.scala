@@ -4,6 +4,7 @@ import cats.effect.{Deferred, IO, Ref}
 import cats.syntax.all.*
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
+import io.circe.Json
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import GraalTestSupport.*
@@ -16,12 +17,11 @@ class GraalSdkSuite extends CatsEffectSuite:
 
   private val defaultCfg: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
 
-  private def run(manager: GraalManager, source: String, cpu: String = "5s", timeout: String = "10s", context: Map[String, String] = Map.empty): IO[(GraalTask, String)] =
+  private def run(manager: GraalManager, source: String, cpu: String = "5s", timeout: String = "10s", context: Map[String, String] = Map.empty): IO[GraalTaskResult] =
     for
       submitted <- manager.submit(JavaScript.source(source), cpu, timeout, context)
-      task <- awaitUntil(manager.status(submitted.id))(_.terminal)
-      log <- manager.logs(task.id)
-    yield (task, log.toString)
+      res <- manager.result(submitted.id, wait = true)
+    yield res
 
   test("the read-only command tree supports native Promises, nested/hyphenated names, typed inputs, all response kinds and API errors") {
     temporary.use { home =>
@@ -69,19 +69,19 @@ class GraalSdkSuite extends CatsEffectSuite:
             if (!Object.keys(tools).includes("sample") || tools.getClass !== undefined) throw Error("invalid namespace");
             const promise = tools.health(undefined);
             if (!(promise instanceof Promise) || (await promise).body !== "ok") throw Error("expected native Promise");
-            console.log((await tools.health()).body, (await tools.sample()).body);
-            console.log((await tools.sample.name()).body, (await tools.sample.length()).body, (await tools.sample.prototype()).body);
-            console.log((await tools.sample.deep["echo-text"]({words: ["a&b", "中文/🙂"], body: "raw\ntext"})).body);
+            const rootPair = `${(await tools.health()).body} ${(await tools.sample()).body}`;
+            const reserved = `${(await tools.sample.name()).body} ${(await tools.sample.length()).body} ${(await tools.sample.prototype()).body}`;
+            const echoed = (await tools.sample.deep["echo-text"]({words: ["a&b", "中文/🙂"], body: "raw\ntext"})).body;
             const result = await tools.sample.json({scale: 3, body: {text: "你好", values: [2, 4]}});
             if (result.status !== 200 || result.headers["content-type"] !== "application/json" || result.body.text !== "你好" || result.body.values.join(',') !== "6,12") throw Error("invalid JSON response");
-            console.log(JSON.stringify(result.body));
-            console.log((await tools.sample.empty()).body === null);
-            console.log((await tools.sample.shell()).body);
-            console.log((await tools.sample.events()).body);
+            const emptyIsNull = (await tools.sample.empty()).body === null;
+            const shellText = (await tools.sample.shell()).body;
+            const eventsText = (await tools.sample.events()).body;
+            const apiErrors = [];
             for (const invoke of [() => tools.sample.denied(), () => tools.sample.json({body: {text: "missing values"}}),
                  () => tools.sample.json({scale: 0, body: {text: "x", values: []}})]) {
               try { await invoke(); throw Error("expected rejection"); }
-              catch (error) { if (!(error instanceof Error) || error.name !== "ApiError") throw error; console.log(error.operationId, error.response.status); }
+              catch (error) { if (!(error instanceof Error) || error.name !== "ApiError") throw error; apiErrors.push(`${error.operationId} ${error.response.status}`); }
             }
             const cyclic = {}; cyclic.self = cyclic;
             for (const input of [{scale: "3"}, {typo: 1}, {query: {scale: 3}}, {unknown: true}, null, cyclic, 1n, () => {}]) {
@@ -90,16 +90,19 @@ class GraalSdkSuite extends CatsEffectSuite:
               try { await rejected; throw Error("accepted invalid input"); }
               catch (error) { if (!(error instanceof Error) || error.message === "accepted invalid input") throw error; }
             }
-          """).flatMap { (task, log) =>
+            return { rootPair, reserved, echoed, jsonBody: result.body, emptyIsNull, shellText, eventsText, apiErrors };
+          """).flatMap { res =>
             IO {
-              assertEquals(task.state, "succeeded", log)
-              assert(log.contains("ok also a namespace"), log)
-              assert(log.contains("name length prototype"), log)
-              assert(log.contains("2:a&b|中文/🙂:raw\ntext"), log)
-              assert(log.contains("{\"text\":\"你好\",\"values\":[6,12]}"), log)
-              assert(log.contains("true\necho sdk-does-not-execute-shell"), log)
-              assert(log.contains("data: one") && log.contains("data: two"), log)
-              assert(log.contains("sample.denied 409") && log.contains("sample.json 400"), log)
+              assertEquals(res.state, "succeeded", res.error.toString)
+              val c = res.result.get.hcursor
+              assertEquals(c.get[String]("rootPair"), Right("ok also a namespace"))
+              assertEquals(c.get[String]("reserved"), Right("name length prototype"))
+              assertEquals(c.get[String]("echoed"), Right("2:a&b|中文/🙂:raw\ntext"))
+              assertEquals(c.downField("jsonBody").focus, Some(Json.obj("text" -> Json.fromString("你好"), "values" -> Json.arr(Json.fromInt(6), Json.fromInt(12)))))
+              assertEquals(c.get[Boolean]("emptyIsNull"), Right(true))
+              assertEquals(c.get[String]("shellText"), Right("echo sdk-does-not-execute-shell"))
+              assert(c.get[String]("eventsText").toOption.exists(s => s.contains("data: one") && s.contains("data: two")))
+              assertEquals(c.get[List[String]]("apiErrors"), Right(List("sample.denied 409", "sample.json 400", "sample.json 400")))
             } *> calls.get.map(count => assert(count >= 8))
           }
         }
@@ -126,10 +129,10 @@ class GraalSdkSuite extends CatsEffectSuite:
           if (tools.external !== undefined || tools.mixed.hidden !== undefined) throw Error("leaked command");
           if (typeof tools.mixed === "function") throw Error("leaked callable namespace");
           if (Object.keys(tools).sort().join(",") !== "mixed,shared") throw Error("leaked namespace");
-          console.log((await tools.mixed.read()).body, (await tools.shared()).body);
-        """).map { (task, log) =>
-          assertEquals(task.state, "succeeded", log)
-          assert(log.contains("3 5"), log)
+          return [(await tools.mixed.read()).body, (await tools.shared()).body];
+        """).map { res =>
+          assertEquals(res.state, "succeeded", res.error.toString)
+          assertEquals(res.result, Some(Json.arr(Json.fromInt(3), Json.fromInt(5))))
         }
       }
     }
@@ -168,7 +171,7 @@ class GraalSdkSuite extends CatsEffectSuite:
             catch (e) { if (e.message === "expected rejection") throw e; }
           }
           if ((await tools.namedBody({body:"parameter"})).body !== "parameter") throw Error("parameter consumed as body");
-        """).map { (task, log) => assertEquals(task.state, "succeeded", s"${task.error}\n$log") }
+        """).map { res => assertEquals(res.state, "succeeded", res.error.toString) }
       }
     }
   }
@@ -191,7 +194,7 @@ class GraalSdkSuite extends CatsEffectSuite:
             const jobs = (await tools.schedule.list()).body;
             if (jobs.length !== 1 || jobs[0].name !== "example" || jobs[0].every !== "10m") throw Error("config not written");
             await tools.schedule.delete({name:"example"});
-          """).map { (task, log) => assertEquals(task.state, "succeeded", s"${task.error}\n$log") }
+          """).map { res => assertEquals(res.state, "succeeded", res.error.toString) }
         }
       } }
     }
@@ -220,10 +223,10 @@ class GraalSdkSuite extends CatsEffectSuite:
             await tools.sqlite.env.import({name: "imported", path: env.body.path});
             const entries = (await tools.sqlite.env.list()).body;
             if (entries.length !== 1 || entries[0].name !== "imported" || entries[0].managed) throw Error("invalid environments");
-            console.log(JSON.stringify(row));
-          """).map { (task, log) =>
-            assertEquals(task.state, "succeeded", log)
-            assert(log.contains("[\"hello\",\"9223372036854775807\"]"), log)
+            return row;
+          """).map { res =>
+            assertEquals(res.state, "succeeded", res.error.toString)
+            assertEquals(res.result, Some(Json.arr(Json.fromString("hello"), Json.fromString("9223372036854775807"))))
           }
         }
       }
@@ -243,8 +246,8 @@ class GraalSdkSuite extends CatsEffectSuite:
           }
         }
         _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
-          run(manager, "const results = await Promise.all([tools.arrive(), tools.arrive()]); console.log(results.map(r => r.body).sort().join(','));")
-            .map { (task, log) => assertEquals(task.state, "succeeded", log); assert(log.contains("1,2"), log) }
+          run(manager, "const results = await Promise.all([tools.arrive(), tools.arrive()]); return results.map(r => r.body).sort().join(',');")
+            .map { res => assertEquals(res.state, "succeeded", res.error.toString); assertEquals(res.result, Some(Json.fromString("1,2"))) }
         }
       yield ()
     }
@@ -266,7 +269,7 @@ class GraalSdkSuite extends CatsEffectSuite:
           (for
             first <- manager.submit(JavaScript.source("await tools.wait();"), "5s", "10s")
             _ <- started.get.timeout(5.seconds)
-            second <- manager.submit(JavaScript.source("console.log('next');"), "5s", "10s")
+            second <- manager.submit(JavaScript.source("return 'next';"), "5s", "10s")
             _ <- manager.cancel(first.id)
             _ <- finalizing.get.timeout(5.seconds)
             waiting <- manager.status(second.id)
@@ -276,8 +279,11 @@ class GraalSdkSuite extends CatsEffectSuite:
             _ <- release.complete(())
             cancelled <- awaitUntil(manager.status(first.id))(_.terminal)
             _ = assertEquals(cancelled.state, "cancelled")
-            finished <- awaitUntil(manager.status(second.id))(_.terminal)
-          yield assertEquals(finished.state, "succeeded")).guarantee(release.complete(()).void)
+            finished <- manager.result(second.id)
+          yield
+            assertEquals(finished.state, "succeeded")
+            assertEquals(finished.result, Some(Json.fromString("next")))
+          ).guarantee(release.complete(()).void)
         }
       yield ()
     }
@@ -294,15 +300,15 @@ class GraalSdkSuite extends CatsEffectSuite:
         _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           for
             timed <- run(manager, "await tools.wait();", timeout = "500ms")
-            _ = assertEquals(timed._1.error.map(_.code), Some("timeout"), timed._2)
+            _ = assertEquals(timed.error.map(_.code), Some("timeout"), timed.toString)
             _ <- cancelled.get.timeout(5.seconds)
             cpu <- run(manager, "await tools.health(); while(true) {}", cpu = "100ms")
-            _ = assertEquals(cpu._1.error.map(_.code), Some("cpu_limit"), cpu._2)
+            _ = assertEquals(cpu.error.map(_.code), Some("cpu_limit"), cpu.toString)
             failed <- run(manager, "await tools.health(); throw new Error('async failure');")
-            _ = assertEquals(failed._1.error.map(_.code), Some("script_error"), failed._2)
-            _ = assert(failed._2.contains("async failure"), failed._2)
+            _ = assertEquals(failed.error.map(_.code), Some("script_error"), failed.toString)
+            _ = assert(failed.error.exists(_.message.contains("async failure")), failed.toString)
             unresolved <- run(manager, "await new Promise(() => {});", timeout = "100ms")
-          yield assertEquals(unresolved._1.error.map(_.code), Some("timeout"), unresolved._2)
+          yield assertEquals(unresolved.error.map(_.code), Some("timeout"), unresolved.toString)
         }
       yield ()
     }
@@ -324,15 +330,15 @@ class GraalSdkSuite extends CatsEffectSuite:
           for
             bounded <- run(manager, """
               try { await tools.large(); throw Error("missing response bound"); }
-              catch (e) { if (!e.message.includes("1 MiB")) throw e; console.log("bounded response"); }
+              catch (e) { if (!e.message.includes("1 MiB")) throw e; }
               const fanout = await Promise.all(Array.from({length: 100}, (_, i) => tools.echoIdx({n: i})));
               if (fanout.length !== 100 || fanout[99].body !== 99) throw Error("fanout failed");
-              console.log("fanout100 ok");
               const dangling = Array.from({length: 80}, () => tools.wait());
               if (dangling.length !== 80) throw Error("unexpected");
+              return "fanout100 ok";
             """)
-            _ = assertEquals(bounded._1.state, "succeeded", bounded._2)
-            _ = assert(bounded._2.contains("fanout100 ok"), bounded._2)
+            _ = assertEquals(bounded.state, "succeeded", bounded.error.toString)
+            _ = assertEquals(bounded.result, Some(Json.fromString("fanout100 ok")))
             count <- active.get
           yield assertEquals(count, 0)
         }
@@ -340,7 +346,7 @@ class GraalSdkSuite extends CatsEffectSuite:
     }
   }
 
-  test("the complete live registry includes GraalJS itself and handles nested tasks through text bodies and SSE") {
+  test("the complete live registry includes GraalJS itself and retrieves nested task results via graaljs.result") {
     temporary.use { home =>
       for
         commands <- Deferred[IO, GraalCommandSdk]
@@ -350,16 +356,16 @@ class GraalSdkSuite extends CatsEffectSuite:
             command[PlainText]("health") { handle { IO.pure(PlainText("ok")) } }
           }
           commands.complete(GraalCommandSdk(app)) *> run(manager, """
-            const child = await tools.graaljs.submit({cpu: "1s", timeout: "5s", body: 'console.log((await tools.health()).body)'});
-            const logs = await tools.graaljs.logsFollow({id: child.body.id});
-            const status = await tools.graaljs.status({id: child.body.id});
-            if (status.body.state !== "succeeded" || !logs.body.includes("data: ok")) throw Error(JSON.stringify(status));
-            console.log("nested task succeeded");
-            try { await tools.graaljs.notifyOnFinish({id: child.body.id}); }
-            catch (e) { if (e.response.status !== 501) throw e; console.log("501 preserved"); }
-          """).map { (task, log) =>
-            assertEquals(task.state, "succeeded", log)
-            assert(log.contains("nested task succeeded") && log.contains("501 preserved"), log)
+            if (tools.graaljs.notifyOnFinish !== undefined || tools.graaljs.logs !== undefined || tools.graaljs.logsFollow !== undefined) {
+              throw Error("legacy commands must not exist");
+            }
+            const child = await tools.graaljs.submit({cpu: "1s", timeout: "5s", body: 'return (await tools.health()).body;'});
+            const childRes = await tools.graaljs.result({id: child.body.id});
+            if (childRes.body.state !== "succeeded" || childRes.body.result !== "ok") throw Error(JSON.stringify(childRes));
+            return { childId: child.body.id, childResult: childRes.body.result };
+          """).map { res =>
+            assertEquals(res.state, "succeeded", res.error.toString)
+            assertEquals(res.result.flatMap(_.hcursor.get[String]("childResult").toOption), Some("ok"))
           }
         }
       yield ()
@@ -386,25 +392,24 @@ class GraalSdkSuite extends CatsEffectSuite:
               manager,
               """
                 const direct = await tools.echoCtx({ text: "hello", values: [1] });
-                const child = await tools.graaljs.submit({ cpu: "1s", timeout: "5s", body: 'console.log((await tools.echoCtx({ text: "nested", values: [] })).body)' });
-                const childLogs = await tools.graaljs.logsFollow({ id: child.body.id });
-                console.log("direct=" + direct.body);
-                console.log("child=" + childLogs.body);
+                const child = await tools.graaljs.submit({ cpu: "1s", timeout: "5s", body: 'return (await tools.echoCtx({ text: "nested", values: [] })).body;' });
+                const childRes = await tools.graaljs.result({ id: child.body.id });
+                return { direct: direct.body, child: childRes.body.result };
               """,
               context = Map("sessionId" -> "ses_ctx_1", "cwd" -> "/work/dir")
             )
-            _ = assertEquals(implicitRun._1.state, "succeeded", implicitRun._2)
-            _ = assert(implicitRun._2.contains("direct=ses_ctx_1|/work/dir|hello"), implicitRun._2)
-            _ = assert(implicitRun._2.contains("data: ses_ctx_1|/work/dir|nested"), implicitRun._2)
+            _ = assertEquals(implicitRun.state, "succeeded", implicitRun.error.toString)
+            _ = assertEquals(implicitRun.result.flatMap(_.hcursor.get[String]("direct").toOption), Some("ses_ctx_1|/work/dir|hello"))
+            _ = assertEquals(implicitRun.result.flatMap(_.hcursor.get[String]("child").toOption), Some("ses_ctx_1|/work/dir|nested"))
             explicitRun <- run(
               manager,
               """
                 const res = await tools.echoCtx({ sessionId: "ses_explicit", body: { text: "manual", values: [] } });
-                console.log("explicit=" + res.body);
+                return res.body;
               """
             )
-            _ = assertEquals(explicitRun._1.state, "succeeded", explicitRun._2)
-            _ = assert(explicitRun._2.contains("explicit=ses_explicit|-|manual"), explicitRun._2)
+            _ = assertEquals(explicitRun.state, "succeeded", explicitRun.error.toString)
+            _ = assertEquals(explicitRun.result, Some(Json.fromString("ses_explicit|-|manual")))
           yield ()
         }
       yield ()

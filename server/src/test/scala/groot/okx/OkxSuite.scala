@@ -473,22 +473,18 @@ class OkxSuite extends CatsEffectSuite:
                     |  throw new Error("Unsupported commands should not exist");
                     |}
                     |const res = (await tools.okx.watch({ channel: "candle1m", instId: "BTC-USDT", maxEvents: 2, duration: "5s" })).body;
-                    |console.log(JSON.stringify({ scope: res.scope, count: res.count, last: res.events[1].data[0].last }));
+                    |return { scope: res.scope, count: res.count, last: res.events[1].data[0].last };
                     |""".stripMargin
                 ),
                 "10s",
                 "20s"
               )
-              done <- {
-                def waitDone: IO[String] = graal.status(task.id).flatMap { st =>
-                  if st.state == "succeeded" || st.state == "failed" then graal.logs(task.id).map(_.toString)
-                  else IO.sleep(25.millis) *> waitDone
-                }
-                waitDone.timeout(15.seconds)
-              }
-              _ = assert(done.contains(""""scope":"business""""), s"GraalJS logs: $done")
-              _ = assert(done.contains(""""count":2"""), s"GraalJS logs: $done")
-              _ = assert(done.contains(""""last":"53250""""), s"GraalJS logs: $done")
+              done <- graal.result(task.id).timeout(15.seconds)
+              _ = assertEquals(done.state, "succeeded", done.error.toString)
+              doneStr = done.result.map(_.noSpaces).getOrElse("")
+              _ = assert(doneStr.contains(""""scope":"business""""), s"GraalJS result: $doneStr")
+              _ = assert(doneStr.contains(""""count":2"""), s"GraalJS result: $doneStr")
+              _ = assert(doneStr.contains(""""last":"53250""""), s"GraalJS result: $doneStr")
             yield ()
           }
         yield ()

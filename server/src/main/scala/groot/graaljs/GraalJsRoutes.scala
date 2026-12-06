@@ -50,28 +50,16 @@ object GraalJsRoutes:
       handle { manager.status(id.value) }
     }
 
-    command[PlainText]("logs") {
-      description("Read the current combined stdout/stderr log as plain text, including the final timing summary")
+    command[GraalTaskResult]("result") {
+      description("Read a task's JSON return value and terminal status; waits for completion when wait=true (default)")
       val id = param[String]("id", "Task ID") { minLength(1) }
-      handle { manager.logs(id.value) }
-    }
-
-    command[SSE[PlainText]]("logsFollow") {
-      description("Replay the local log then stream new lines until the task finishes; disconnecting does not cancel the task")
-      val id = param[String]("id", "Task ID") { minLength(1) }
-      handle { manager.follow(id.value) }
+      val waitForCompletion = param[Boolean]("wait", "Wait until the task reaches a terminal state before returning") { default(true) }
+      handle { manager.result(id.value, waitForCompletion.value) }
     }
 
     command[GraalTask]("cancel") {
       description("Cancel a queued or running task; release its reservation only after Context cleanup")
       val id = param[String]("id", "Task ID") { minLength(1) }
       handle { manager.cancel(id.value) }
-    }
-
-    command[Unit]("notifyOnFinish") {
-      description("Reserved completion-notification API; currently returns 501 Not Implemented")
-      val id = param[String]("id", "Task ID") { minLength(1) }
-      val unavailable = response.json[ErrorBody](501) { description("Notifications are not implemented") }
-      handle { manager.status(id.value).flatMap(_ => unavailable.raise(ErrorBody("not_implemented", "Completion notifications are not implemented"))) }
     }
   }

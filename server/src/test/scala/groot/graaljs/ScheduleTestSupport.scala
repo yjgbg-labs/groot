@@ -3,6 +3,7 @@ package groot.graaljs
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import fs2.concurrent.Signal
+import io.circe.Json
 import java.nio.file.Path
 import org.graalvm.polyglot.Source
 
@@ -11,9 +12,16 @@ object ScheduleTestSupport:
   case class Call(task: GraalTask, source: String, done: Deferred[IO, RunResult], cancelled: Deferred[IO, TaskError], snapshot: Source)
 
   class Control private[ScheduleTestSupport] (val calls: Ref[IO, Vector[Call]]):
-    def finish(id: String, state: String = "succeeded"): IO[Unit] = calls.get.flatMap { values =>
-      values.find(_.task.id == id).get.done.complete(RunResult(state, Some(1d), 2d,
-        Option.when(state != "succeeded")(TaskError("script_error", "test failure")))).void
+    def finish(id: String, state: String = "succeeded", result: Option[Json] = None): IO[Unit] = calls.get.flatMap { values =>
+      values.find(_.task.id == id).get.done.complete(
+        RunResult(
+          state = state,
+          cpuTimeMs = Some(1d),
+          runTimeMs = 2d,
+          error = Option.when(state != "succeeded")(TaskError("script_error", "test failure")),
+          result = if state == "succeeded" then result else None
+        )
+      ).void
     }
 
   def resource(
@@ -25,7 +33,7 @@ object ScheduleTestSupport:
     for
       calls <- Resource.eval(Ref.of[IO, Vector[Call]](Vector.empty))
       runner = new GraalRunner:
-        def start(task: GraalTask, source: Source, log: Path): IO[GraalExecution] =
+        def start(task: GraalTask, source: Source): IO[GraalExecution] =
           for
             done <- Deferred[IO, RunResult]
             cancelled <- Deferred[IO, TaskError]

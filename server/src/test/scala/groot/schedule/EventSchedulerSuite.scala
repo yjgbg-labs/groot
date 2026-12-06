@@ -121,7 +121,7 @@ class EventSchedulerSuite extends ScriptFixtures:
     temporary.use { home => Stub.resource(home.resolve("graaljs"), autoFinish = true).use { (manager, control) =>
       Scheduler.resource(manager, home).use { scheduler =>
         for
-          _ <- (1 to 30).toList.parTraverse_(i => scheduler.put(s"job-$i", job(s"console.log($i)")))
+          _ <- (1 to 30).toList.parTraverse_(i => scheduler.put(s"job-$i", job(s"return $i")))
           rows <- eventually(scheduler.list, 5.seconds)(rows => rows.size == 30 && rows.forall(_.lastTaskState.contains("succeeded")))
           calls <- control.calls.get
           _ = assertEquals(calls.size, 30)

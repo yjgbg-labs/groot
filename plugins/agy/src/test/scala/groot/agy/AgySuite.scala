@@ -15,6 +15,7 @@ class AgySuite extends munit.FunSuite:
       |      { "name": "shell.env", "description": "Manage shell environments" },
       |      { "name": "fs", "description": "Server filesystem operations" },
       |      { "name": "schedule", "description": "Event-driven scheduling" },
+      |      { "name": "log", "description": "Write structured single-line JSON log records with taskId to server stdout" },
       |      { "name": "notify", "description": "Session notifications" }
       |    ]
       |  },
@@ -114,6 +115,21 @@ class AgySuite extends munit.FunSuite:
       |        "x-expose-on": ["cli"],
       |        "responses": { "200": { "content": { "application/json": { "schema": { "type": "object" } } } } }
       |      }
+      |    },
+      |    "/log/info": {
+      |      "post": {
+      |        "operationId": "log.info",
+      |        "summary": "Write an info-level log record to server stdout",
+      |        "x-expose-on": ["graaljs"],
+      |        "parameters": [
+      |          { "name": "taskId", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Implicit caller GraalJS task ID" }
+      |        ],
+      |        "requestBody": {
+      |          "required": true,
+      |          "content": { "application/json": { "schema": {} } }
+      |        },
+      |        "responses": { "204": { "description": "No Content" } }
+      |      }
       |    }
       |  }
       |}""".stripMargin
@@ -121,14 +137,20 @@ class AgySuite extends munit.FunSuite:
   test("Catalog filters strictly by graaljs exposure and includes graaljs-only endpoints") {
     val catalog = new Catalog(Catalog.parse(sampleOpenApi))
     val ids = catalog.operations.map(_.id)
-    assertEquals(ids, Vector("fs.read", "health", "schedule.new", "shell.execute"))
+    assertEquals(ids, Vector("fs.read", "health", "log.info", "schedule.new", "shell.execute"))
     assert(!ids.contains("notify.send"))
     assert(catalog.byId("shell.execute").bodyOnly)
+    assert(catalog.byId("log.info").bodyOnly)
+    assertEquals(catalog.byId("log.info").parameters, Vector.empty)
     assert(!catalog.byId("schedule.new").bodyOnly)
   }
 
   test("Search renders body-only vs mixed parameter TypeScript signatures accurately") {
     val catalog = new Catalog(Catalog.parse(sampleOpenApi))
+    val logOut = Search.query(catalog, Some("log"), None)
+    assert(logOut.contains("tools.log.info(input: unknown): Promise<SdkResponse<null>>"), logOut)
+    assert(!logOut.contains("taskId?:"), logOut)
+
     val shellOut = Search.query(catalog, Some("shell"), None)
     assert(shellOut.contains("tools.shell.execute(input: {"), shellOut)
     assert(!shellOut.contains("\n  body:"), s"body-only command should not wrap body: $shellOut")
@@ -202,9 +224,10 @@ class AgySuite extends munit.FunSuite:
       scala.util.Try(java.nio.file.Files.deleteIfExists(tmpDir))
   }
 
-  test("Executor passes sessionId/cwd on /graaljs/submit, captures return value, and strips graaljs trailer") {
+  test("Executor passes sessionId/cwd on /graaljs/submit and reads return value from /graaljs/result") {
     var submittedBody = ""
     var submittedQuery = Vector.empty[(String, String)]
+    var resultQuery = Vector.empty[(String, String)]
     val mockTransport = new HttpTransport:
       def send(request: HttpRequest, onEvent: String => Unit): HttpResponse =
         request.path match
@@ -212,24 +235,21 @@ class AgySuite extends munit.FunSuite:
             submittedBody = request.body.getOrElse("")
             submittedQuery = request.query
             HttpResponse(200, Vector("Content-Type" -> "application/json"), """{"id":"gjs_test1","state":"running"}""")
-          case "/graaljs/logsFollow" =>
-            onEvent("hello from script")
-            onEvent("")
-            onEvent("[graaljs] state=succeeded cpu=1.200ms elapsed=5.000ms")
-            HttpResponse(200, Vector("Content-Type" -> "text/event-stream"), "")
-          case "/graaljs/status" =>
+          case "/graaljs/result" =>
+            resultQuery = request.query
             HttpResponse(200, Vector("Content-Type" -> "application/json"),
-              """{"id":"gjs_test1","state":"succeeded","logPath":"/tmp/gjs_test1.log","cpuTimeMs":1.2,"elapsedTimeMs":5.0}""")
+              """{"id":"gjs_test1","state":"succeeded","hasResult":true,"result":"hello from script","cpuTimeMs":1.2,"elapsedTimeMs":5.0}""")
           case other =>
             fail(s"Unexpected path: $other")
 
     val executor = new Executor(mockTransport)
-    val result = executor.run("return 42;", timeout = Some("15s"), context = Some(Catalog.parse("""{"conversationId":"c-1","cwd":"/work"}""")))
-    assert(!submittedBody.contains("const ctx"), submittedBody)
-    assert(submittedBody.contains("return 42;"), submittedBody)
+    val result = executor.run("return 'hello from script';", timeout = Some("15s"), context = Some(Catalog.parse("""{"conversationId":"c-1","cwd":"/work"}""")))
+    assertEquals(submittedBody, "return 'hello from script';")
     assertEquals(submittedQuery.toMap.get("sessionId"), Some("c-1"))
     assertEquals(submittedQuery.toMap.get("cwd"), Some("/work"))
+    assertEquals(resultQuery.toMap, Map("id" -> "gjs_test1", "wait" -> "true"))
     assertEquals(result.state, "succeeded")
+    assert(result.hasResult)
     assertEquals(result.output, "hello from script")
     assert(!result.isError)
   }
@@ -240,12 +260,9 @@ class AgySuite extends munit.FunSuite:
         request.path match
           case "/openapi.json" => HttpResponse(200, Vector("Content-Type" -> "application/json"), sampleOpenApi)
           case "/graaljs/submit" => HttpResponse(200, Vector("Content-Type" -> "application/json"), """{"id":"gjs_mcp1","state":"running"}""")
-          case "/graaljs/logsFollow" =>
-            onEvent("42")
-            onEvent("[graaljs] state=succeeded cpu=1.0ms elapsed=2.0ms")
-            HttpResponse(200, Vector("Content-Type" -> "text/event-stream"), "")
-          case "/graaljs/status" =>
-            HttpResponse(200, Vector("Content-Type" -> "application/json"), """{"id":"gjs_mcp1","state":"succeeded"}""")
+          case "/graaljs/result" =>
+            HttpResponse(200, Vector("Content-Type" -> "application/json"),
+              """{"id":"gjs_mcp1","state":"succeeded","hasResult":true,"result":42,"cpuTimeMs":1.0,"elapsedTimeMs":2.0}""")
           case other => fail(s"Unexpected: $other")
 
     val server = new McpServer(new CatalogLoader(mockTransport), new Executor(mockTransport))

@@ -126,7 +126,7 @@ class FxTwitterSuite extends CatsEffectSuite:
                   let searchCode = 0;
                   try { await fx.api({ path: "/2/search", query: { q: "test" } }); }
                   catch (e) { searchCode = e.response.status; }
-                  console.log(JSON.stringify({
+                  return {
                     articleTitle: st.article.title,
                     articleBody: st.article.content,
                     translation: st.translation,
@@ -139,12 +139,11 @@ class FxTwitterSuite extends CatsEffectSuite:
                     replyTombstone: conv.replies[1].tombstoneReason,
                     topTrend: tr.trends[0].name,
                     searchCode
-                  }));
+                  };
                 """), "5s", "15s")
-                done <- awaitUntil(manager.status(sub.id))(_.terminal)
-                log <- manager.logs(sub.id).map(_.toString)
-                _ = assertEquals(done.state, "succeeded", log)
-                s = j(log.linesIterator.find(_.startsWith("{")).getOrElse(fail(log))).hcursor
+                done <- manager.result(sub.id)
+                _ = assertEquals(done.state, "succeeded", done.error.toString)
+                s = done.result.get.hcursor
                 _ = assertEquals(s.get[String]("articleTitle"), Right("Long Essay"))
                 _ = assertEquals(s.get[String]("articleBody"), Right("Para 1\nPara 2"))
                 _ = assertEquals(s.get[String]("translation"), Right("中文翻译"))
