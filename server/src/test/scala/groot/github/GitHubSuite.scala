@@ -136,18 +136,17 @@ class GitHubSuite extends CatsEffectSuite:
                       const issues = (await tools.github.issue.list()).body;
                       const failLogs = (await tools.github.run.logs({ runId: 9001, tailLines: 3 })).body;
                       const tags = (await tools.github.api({ path: "/repos/{owner}/{repo}/tags", paginate: true })).body;
-                      console.log(JSON.stringify({
+                      return {
                         repo: repo.fullName, readme: readme.content,
                         checks: [pr.checks.total, pr.checks.passed, pr.checks.failed, pr.checks.pending],
                         unresolved: pr.unresolvedThreads, createdNum: createdPr.number,
                         merged: merged.merged && merged.branchDeleted, issueCount: issues.length,
                         hasFail: failLogs.includes("ERROR: assertion failed in FooSuite"), tagCount: tags.body.length
-                      }));
+                      };
                     """), "5s", "15s", Map("cwd" -> repoDir.toString, "sessionId" -> "ses_test"))
-                    done1 <- awaitUntil(manager.status(sub1.id))(_.terminal)
-                    log1 <- manager.logs(sub1.id).map(_.toString)
-                    _ = assertEquals(done1.state, "succeeded", log1)
-                    s = j(log1.linesIterator.find(_.startsWith("{")).getOrElse(fail(log1))).hcursor
+                    done1 <- manager.result(sub1.id)
+                    _ = assertEquals(done1.state, "succeeded", done1.error.toString)
+                    s = done1.result.get.hcursor
                     _ = assertEquals((s.get[String]("repo"), s.get[String]("readme"), s.get[Vector[Int]]("checks")),
                       (Right("yjgbg-labs/groot"), Right("# Groot\n"), Right(Vector(3, 1, 1, 1))))
                     _ = assertEquals((s.get[Int]("unresolved"), s.get[Int]("createdNum"), s.get[Boolean]("merged"), s.get[Int]("issueCount"), s.get[Boolean]("hasFail"), s.get[Int]("tagCount")),
@@ -158,12 +157,11 @@ class GitHubSuite extends CatsEffectSuite:
                     sub2 <- manager.submit(JavaScript.source("""
                       const rel = (await tools.github.release.get({ repo: "MetaCubeX/mihomo" })).body;
                       const created = (await tools.github.issue.create({ repo: "yjgbg-labs/groot", title: "Scheduled", body: "Details" })).body;
-                      console.log(rel.tagName + "|" + created.number);
+                      return rel.tagName + "|" + created.number;
                     """), "5s", "15s")
-                    done2 <- awaitUntil(manager.status(sub2.id))(_.terminal)
-                    log2 <- manager.logs(sub2.id).map(_.toString)
-                    _ = assertEquals(done2.state, "succeeded", log2)
-                    _ = assert(log2.contains("v1.19.0|101"), log2)
+                    done2 <- manager.result(sub2.id)
+                    _ = assertEquals(done2.state, "succeeded", done2.error.toString)
+                    _ = assertEquals(done2.result, Some(Json.fromString("v1.19.0|101")))
                   yield ()
                 }
               }

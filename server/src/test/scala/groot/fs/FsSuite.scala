@@ -401,10 +401,9 @@ class FsSuite extends CatsEffectSuite:
             catch (e) { if (e.name !== "ApiError" || e.response.status !== 404 || e.response.body.code !== "not_found") throw e; }
             await tools.fs.remove({path: root, recursive: true});
           """), "5s", "10s")
-          done <- awaitUntil(manager.status(task.id))(_.terminal)
-          log <- manager.logs(task.id)
+          done <- manager.result(task.id)
         yield
-          assertEquals(done.state, "succeeded", s"${done.error}\n$log")
+          assertEquals(done.state, "succeeded", done.error.toString)
           assert(!Files.exists(home.resolve("workflow")))
       }
     }

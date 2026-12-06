@@ -152,7 +152,7 @@ await tools.schedule.new({
   name: "example",
   body: {every: "5m", script: "/home/user/.config/groot/scripts/hello.js", enabled: false}
 });
-await tools.schedule.log({name: "example", lines: 20});
+await tools.schedule.reset({name: "example"});
 
 // 命令只声明请求体时，直接传入请求体对象。
 const config = (await tools.schedule.config.read()).body;
@@ -425,19 +425,17 @@ GraalJS 直接按服务端声明构建工具树。仅暴露给 GraalJS 的命令
 ### GraalJS 脚本任务
 
 ```sh
-groot graaljs submit --body 'console.log("hello")' --cpu 2s --timeout 30s
+groot graaljs submit --body 'return "hello"' --cpu 2s --timeout 30s
 groot graaljs list
 groot graaljs status --id gjs_xxx
-groot graaljs logs --id gjs_xxx
-groot graaljs logsFollow --id gjs_xxx
+groot graaljs result --id gjs_xxx
 groot graaljs cancel --id gjs_xxx
-groot graaljs notifyOnFinish --id gjs_xxx
 ```
 
 `submit` 必须指定 `cpu` 和 `timeout`，支持正整数加 `ms/s/m/h/d`（另支持可选的隐式上下文参数 `sessionId`、`cwd`：传入后，当前任务内 SDK 调用同名参数的命令时将自动注入并从 JS 入参中隐去）。`cpu` 是 GraalVM
 累计 guest CPU 时间限额；`timeout` 是开始执行后的墙钟超时，包含 Context 初始化、不包含排队。
 `--body` 直接传入 JavaScript 源码，通过 `POST /graaljs/submit?cpu=2s&timeout=30s` 的
-`text/plain` UTF-8 请求体发送，提交后保留源码快照。返回 JSON 包含任务 ID、状态、时间限制和日志路径。
+`text/plain` UTF-8 请求体发送，提交后保留源码快照。返回 JSON 包含任务 ID、状态和时间限制。
 源码必须非空白，换行、引号和 Unicode 原样保留；错误定位使用 `<任务 ID>.graal.js`。
 
 - 服务全局共享一个堆外 Native Image isolate（`spawnIsolate(true)`），通过 `application.conf` 的 `graaljs` 段统一管控内存、并发与通用资源池（均支持热更新）：
@@ -447,22 +445,20 @@ groot graaljs notifyOnFinish --id gjs_xxx
   - `resources`：通用命名逻辑资源总容量映射（默认空映射，支持任意非负有限数值令牌如 `adb`、`cpu` 等）；任务（含 `graaljs submit`、`schedule`、`notify.when`）可声明 `resource`，排队扫描允许无冲突任务跳过队头，但会将被跳过任务声明的资源预留计入已占用量，防止饿死队头。
   - 堆外 Isolate 总内存硬上限为 `engine.MaxIsolateMemory = engineBytes + maxConcurrent * taskBytes`（默认 `128 MiB`），热更新变更时引用计数平滑轮换 Isolate，不中断在途脚本。
 - 使用 `SandboxPolicy.ISOLATED`；Context 隔离脚本状态。宿主文件、网络、Java 类、线程和进程访问受限。
-  支持 JavaScript、顶层 `await`、`console.log/info/warn/error` 和 `print`，执行结束后释放 Context。
-- 队列最多等待 1024 个任务，满时返回 429；脚本大小上限 1 MiB。任务输出上限 8 MiB，超限记为
-  `output_limit`；错误和最终摘要另外保留。
+  支持 JavaScript、顶层 `await`、顶层 `return`、`console.log/info/warn/error` 和 `print`，执行结束后释放 Context。
+- 队列最多等待 1024 个任务，满时返回 429；脚本与 JSON 返回值大小上限均为 1 MiB（返回值超限记为 `result_limit`）。任务标准输出总量上限 8 MiB，超限记为 `output_limit`。
 
 任务状态为 `queued → running → succeeded/failed`，运行时取消先进入 `cancelling`，Context
 关闭后才变为 `cancelled` 并归还额度；排队中的任务直接取消。`cancel` 幂等。
-`list` 只返回 `queued/running/cancelling`，结束任务仍能按 ID 查询。
+`list` 只返回 `queued/running/cancelling`，结束任务仍能按 ID 查询 `status` 与 `result`。
+`result` 默认等待任务完成后返回结构化 JSON 返回值（`wait=false` 时立即返回当前状态）。
 CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码。
 
-日志写入 `$GROOT_HOME/graaljs/logs/<id>.log`；`GROOT_HOME` 默认是 `~/.config/groot`。
-`logs` 返回当前快照字符串；`logsFollow` 按行通过 SSE 回放并追踪文件，结束后输出摘要并关闭流。
-UTF-8 字符跨写入块也能正确处理；断开日志连接只停止订阅，任务继续运行。
+任务的 `console` 输出与终态摘要直接以与 `AccessLog` 一致的单行 JSON（含 `taskId`）写入服务端标准输出，由 `systemd`/`journald` 采集：
 
-```text
-你好
-[graaljs] state=succeeded cpu=18.420ms elapsed=73.810ms
+```json
+{"type":"graaljs","event":"output","time":"2026-12-06T01:00:00Z","taskId":"gjs_xxx","stream":"stdout","message":"你好","truncated":false}
+{"type":"graaljs","event":"task","time":"2026-12-06T01:00:00Z","taskId":"gjs_xxx","state":"succeeded","cpuTimeMs":18.42,"runTimeMs":70.1,"elapsedTimeMs":73.81,"hasResult":true}
 ```
 
 `cpuTimeMs` 是专用执行线程从启动到 Context 清理完成的 CPU 时间，包含该线程上的初始化和宿主回调，
@@ -470,10 +466,9 @@ UTF-8 字符跨写入块也能正确处理；断开日志连接只停止订阅�
 `elapsedTimeMs` 是提交入队以来的总耗时，`runTimeMs` 是实际运行阶段耗时，正常运行中用单调时钟计时。
 未执行或异常重启后无法恢复的 CPU 数据为 `null`。
 
-任务状态、限制、时间、错误和源码快照保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`，SQLite 使用 WAL。
+任务状态、限制、时间、错误、源码快照和 JSON 返回值保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`，SQLite 使用 WAL。
 退出时终止活动任务；启动时将遗留的未完成任务标记为 `interrupted`，不自动重跑。
-日志和历史记录保留在本地；同一数据目录只允许一个服务实例持有。
-`notifyOnFinish` 已注册，当前返回 `501 not_implemented`。
+历史任务记录保留在本地；同一数据目录只允许一个服务实例持有。
 
 #### 命令树 SDK
 
@@ -485,7 +480,7 @@ UTF-8 字符跨写入块也能正确处理；断开日志连接只停止订阅�
 `groot.graaljs.GraalCommandSdk(app)` 自行筛选暴露给 GraalJS 的端点，实现参数映射、同名校验、响应包装及 SDK 大小限制；
 这些 SDK 规则全部位于 `groot/graaljs`，框架继续负责 HTTP 校验、中间件和执行。
 工具方法统一使用小驼峰命名，例如 `schedule.list` 映射为 `tools.schedule.list()`，
-`graaljs.logsFollow` 映射为 `tools.graaljs.logsFollow({id})`。
+`graaljs.result` 映射为 `tools.graaljs.result({id})`。
 参数定义沿用 `/openapi.json`；GraalJS 内不提供 `search()`。
 
 ```sh
@@ -494,10 +489,9 @@ groot graaljs submit --cpu 2s --timeout 30s --body '
     tools.health(),
     tools.schedule.list()
   ]);
-  console.log(health.body);
-  console.log(JSON.stringify(jobs.body));
-   // 带参数：await tools.schedule.log({name: "example", lines: 20})
-   // 原始文本请求体：await tools.graaljs.submit({cpu: "1s", timeout: "5s", body: "console.log(42)"})
+  return { health: health.body, jobsCount: jobs.body.length };
+  // 带参数：await tools.graaljs.result({id: "gjs_xxx"})
+  // 原始文本请求体：await tools.graaljs.submit({cpu: "1s", timeout: "5s", body: "return 42;"})
 '
 ```
 
@@ -507,7 +501,7 @@ groot graaljs submit --cpu 2s --timeout 30s --body '
 - 非 2xx 响应拒绝 Promise，错误为 `ApiError`，包含 `operationId` 和 `response`（同样的响应结构）。
   调用经过本进程内的 HTTP 分发、参数校验和中间件，不建立额外的网络连接。
 - 源码作为 async 函数体执行，支持顶层 `await` / `return` 和 `Promise.all` 并行调用。
-  顶层 Promise 完成后结束任务；返回值不写入日志，需要输出时使用 `console.log`。
+  顶层 Promise 完成后结束任务；JSON 可序列化的顶层 `return` 值持久化在任务结果中（通过 `graaljs.result` 读取），`console.log` 输出直接写入服务端标准输出日志。
   任务结束、超时或取消时会取消尚未完成的调用，并等待它们的清理完成后释放任务额度。
 - 单脚本待完成并发 SDK 调用数不设硬上限（受单脚本 `taskBytes` 堆内存约束）；每次请求 JSON、响应正文及序列化后的响应均不超过 1 MiB。
   等待命令不占用 guest CPU，但仍计入墙钟超时。被调用命令的 JVM/外部工作不计入 JS 的 4 MiB 堆限制。

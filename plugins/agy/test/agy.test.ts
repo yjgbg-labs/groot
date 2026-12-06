@@ -52,12 +52,15 @@ beforeAll(() => {
         lastSubmittedParams = Object.fromEntries(url.searchParams.entries());
         return Response.json({ id: "gjs_e2e_1", state: "running" });
       }
-      if (url.pathname === "/graaljs/logsFollow") {
-        const body = "data: ok-from-e2e\n\ndata: [graaljs] state=succeeded cpu=1.0ms elapsed=2.0ms\n\n";
-        return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-      }
-      if (url.pathname === "/graaljs/status") {
-        return Response.json({ id: "gjs_e2e_1", state: "succeeded", logPath: "/tmp/gjs_e2e_1.log" });
+      if (url.pathname === "/graaljs/result") {
+        return Response.json({
+          id: "gjs_e2e_1",
+          state: "succeeded",
+          hasResult: true,
+          result: "ok-from-e2e",
+          cpuTimeMs: 1.0,
+          elapsedTimeMs: 2.0,
+        });
       }
       if (url.pathname === "/graaljs/cancel" && req.method === "POST") {
         return Response.json({ id: "gjs_e2e_1", state: "cancelled" });

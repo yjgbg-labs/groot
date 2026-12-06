@@ -5,6 +5,7 @@ import cats.effect.std.{Mutex, Queue, Supervisor}
 import cats.syntax.all.*
 import framework.model.JsonModel
 import groot.graaljs.{GraalManager, GraalTask, MissingGraalTask, TaskError}
+import io.circe.Json
 import java.nio.file.Path
 import java.time.Instant
 import org.graalvm.polyglot.Source
@@ -29,10 +30,9 @@ private[groot] trait ScheduleBackend:
   def state(name: String): IO[JobState]
   def writeState(name: String, state: JobState): IO[Unit]
   def removeState(name: String): IO[Unit]
-  def appendLog(name: String, text: String): IO[Unit]
   def loadSource(name: String, item: ScheduledItem): IO[Source]
   /** Optional post-run hook when the guest succeeds; returning Some(err) marks the attempt failed and eligible for retry. */
-  def onSucceeded(name: String, item: ScheduledItem, task: GraalTask, output: String, finishedAt: Instant): IO[Option[TaskError]] =
+  def onSucceeded(name: String, item: ScheduledItem, task: GraalTask, result: Option[Json], finishedAt: Instant): IO[Option[TaskError]] =
     IO.pure(None)
   /** Called when an item's expiresAt has passed before launch. */
   def onExpired(name: String, now: Instant): IO[Unit] =
@@ -139,18 +139,6 @@ final class Scheduler private (
     yield JobState()
   }.guarantee(wake)
 
-  def log(name: String, lines: Int): IO[String] = serial {
-    val store = requireStore
-    for
-      config <- store.config
-      _ <- requireJob(config, name)
-      _ <- IO.raiseWhen(lines <= 0 || lines > 10000)(InvalidSchedule("lines must be between 1 and 10000"))
-      history <- store.log(name, lines)
-      live <- running.get(name).flatMap(_.state.lastTaskId).traverse(id => graaljs.logs(id).map(_.toString)
-        .recover { case _: MissingGraalTask => "" })
-    yield (List(history) ++ live.toList).filter(_.nonEmpty).mkString("\n").linesIterator.toList.takeRight(lines).mkString("\n")
-  }
-
   def list: IO[List[ScheduleEntry]] = serial {
     val store = requireStore
     for
@@ -178,9 +166,6 @@ final class Scheduler private (
       }
     yield entries
   }
-
-  private def appendLog(name: String, text: String): IO[Unit] = backend.appendLog(name, text)
-    .handleErrorWith(error => IO(scribe.error(s"Cannot append schedule log $name", error)))
 
   /** Only called with the scheduler mutex held; waiting for the guest never holds that mutex. */
   private def observe(name: String, item: ScheduledItem, state: JobState, result: IO[Option[GraalTask]], fallback: TaskError, record: Boolean = true): IO[Unit] =
@@ -215,22 +200,27 @@ final class Scheduler private (
       rawOutcome = task.fold(if fallback.code == "interrupted" || fallback.code == "missing_task" then "interrupted" else "failed")(_.state)
       rawError = task.fold(Some(fallback))(_.error)
       finishedAt = task.flatMap(_.finishedAt).getOrElse(now.toString)
-      output <- task.traverse(value => graaljs.logs(value.id).map(_.toString)).handleError(_ => None)
       isRecorded = running.get(name).exists(_.record)
+      taskResult <- if isRecorded && rawOutcome == "succeeded" && task.nonEmpty then
+        graaljs.result(task.get.id, wait = false).map(_.result).handleError(_ => None)
+      else IO.pure(None)
       hookError <- if isRecorded && rawOutcome == "succeeded" && task.nonEmpty then
-        backend.onSucceeded(name, active.item, task.get, output.getOrElse(""), Instant.parse(finishedAt))
+        backend.onSucceeded(name, active.item, task.get, taskResult, Instant.parse(finishedAt))
       else IO.pure(None)
       outcome = if hookError.nonEmpty then "failed" else rawOutcome
       error = hookError.orElse(rawError)
       retryAt = Option.when(outcome != "succeeded" && active.state.attempt <= active.item.retry.maxRetries)(
         Instant.parse(finishedAt).plusMillis(Validation.retryDelayMs(active.item.retry, active.state.attempt)).toString)
-      _ <- appendLog(name, output.getOrElse("") + s"[$now] task=${active.state.lastTaskId.getOrElse("unsubmitted")} attempt=${active.state.attempt} state=$outcome" +
-        error.fold("")(value => s" error=${value.code}: ${value.message}") + "\n")
       _ <- IO.whenA(isRecorded) {
-        backend.writeState(name, active.state.copy(lastExitCode = Some(if outcome == "succeeded" then 0 else if outcome == "cancelled" || outcome == "interrupted" then 143 else 1),
-          lastTaskId = task.map(_.id), lastTaskState = Some(outcome), lastFinishedAt = Some(finishedAt), lastError = error,
-          nextRetryAt = retryAt, inFlight = false)) *>
-          retryAt.traverse_(at => appendLog(name, s"[$now] retry ${active.state.attempt}/${active.item.retry.maxRetries} at $at\n"))
+        backend.writeState(name, active.state.copy(
+          lastExitCode = Some(if outcome == "succeeded" then 0 else if outcome == "cancelled" || outcome == "interrupted" then 143 else 1),
+          lastTaskId = task.map(_.id),
+          lastTaskState = Some(outcome),
+          lastFinishedAt = Some(finishedAt),
+          lastError = error,
+          nextRetryAt = retryAt,
+          inFlight = false
+        ))
       }
       _ <- IO { running -= name; recoveryAfter -= name }
     yield ()
@@ -256,7 +246,6 @@ final class Scheduler private (
         attempt = if previous.nextRetryAt.nonEmpty then previous.attempt + 1 else 1, inFlight = true, definitionHash = Some(item.definitionHash))
       fallback = submitted.fold(error => TaskError(if error.isInstanceOf[ScriptReadError] then "source_error" else "submission_error", error.toString.take(8192)),
         _ => TaskError("missing_task", "GraalJS task disappeared"))
-      _ <- appendLog(name, s"\n[$now] start task=${state.lastTaskId.getOrElse("unsubmitted")} attempt=${state.attempt}\n")
       // Admission returns the ID. Keep live ownership even if persisting it fails; process-loss recovery
       // intentionally accepts the window between admission and this state write.
       _ <- backend.writeState(name, state).guarantee(observe(name, item, state, result(state), fallback))
@@ -345,7 +334,6 @@ object Scheduler:
     def state(name: String): IO[JobState] = store.state(name)
     def writeState(name: String, state: JobState): IO[Unit] = store.writeState(name, state)
     def removeState(name: String): IO[Unit] = store.removeState(name)
-    def appendLog(name: String, text: String): IO[Unit] = store.appendLog(name, text)
     def loadSource(name: String, item: ScheduledItem): IO[Source] =
       IO.fromOption(item.scriptPath)(MissingJob(name)).flatMap(path => sources.snapshot(Path.of(path)))
 

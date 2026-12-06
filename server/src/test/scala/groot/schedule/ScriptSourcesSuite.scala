@@ -199,20 +199,22 @@ class ScriptSourcesSuite extends CatsEffectSuite:
           _ <- scheduler.put("sample", ScheduleJob("1h", path.toString, retry = RetryPolicy(delay = "300ms", maxDelay = "300ms", maxRetries = 10)))
           failed <- awaitUntil(scheduler.list)(_.head.lastError.exists(_.code == "syntax_error"))
           firstId = failed.head.lastTaskId.get
-          _ <- write(path, "console.log('repaired')")
+          _ <- write(path, "return 'repaired';")
           success <- awaitUntil(scheduler.list)(_.head.lastTaskState.contains("succeeded"))
           _ = assert(success.head.attempt >= 2)
           _ = assert(success.head.lastTaskId.get != firstId)
+          repairedRes <- manager.result(success.head.lastTaskId.get, wait = false)
+          _ = assertEquals(repairedRes.result.flatMap(_.asString), Some("repaired"))
           _ <- IO.blocking(Files.delete(path))
           // File errors belong to schedule; no GraalJS task exists until Source construction succeeds.
           _ <- scheduler.put("sample", ScheduleJob("100ms", path.toString, retry = RetryPolicy(delay = "300ms", maxDelay = "300ms")))
           missing <- awaitUntil(scheduler.list)(_.head.lastError.exists(_.code == "source_error"))
           _ = assertEquals(missing.head.lastTaskId, None)
           _ = assertEquals(missing.head.lastTaskState, Some("failed"))
-          _ <- write(path, "console.log('recreated')")
-          _ <- awaitUntil(scheduler.list)(_.head.lastTaskState.contains("succeeded"))
-          logs <- scheduler.log("sample", 100)
-        yield assert(logs.contains("repaired") && logs.contains("recreated"), logs)
+          _ <- write(path, "return 'recreated';")
+          recreated <- awaitUntil(scheduler.list)(_.head.lastTaskState.contains("succeeded"))
+          recreatedRes <- manager.result(recreated.head.lastTaskId.get, wait = false)
+        yield assertEquals(recreatedRes.result.flatMap(_.asString), Some("recreated"))
       }
     } }
   }

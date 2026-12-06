@@ -3,19 +3,21 @@ package groot.graaljs
 import cats.effect.{IO, Resource}
 import cats.effect.std.Dispatcher
 import cats.syntax.all.*
-import java.io.{IOException, InputStream, OutputStream}
+import io.circe.Json
+import java.io.{InputStream, OutputStream}
 import java.lang.management.ManagementFactory
-import java.nio.file.{Files, Path, StandardOpenOption}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
-import org.graalvm.polyglot.{Context, Engine, HostAccess, PolyglotException, SandboxPolicy, Source}
+import java.util.concurrent.atomic.AtomicReference
+import org.graalvm.polyglot.{Context, Engine, HostAccess, PolyglotException, SandboxPolicy, Source, Value}
 import scala.util.control.NonFatal
 
 private[graaljs] case class RunResult(
     state: String,
     cpuTimeMs: Option[Double],
     runTimeMs: Double,
-    error: Option[TaskError]
+    error: Option[TaskError],
+    result: Option[Json] = None
 )
 
 private[graaljs] trait GraalExecution:
@@ -24,29 +26,17 @@ private[graaljs] trait GraalExecution:
   def cancel(reason: TaskError): IO[Unit]
 
 private[graaljs] trait GraalRunner:
-  def start(task: GraalTask, source: Source, log: Path): IO[GraalExecution]
-  def start(task: GraalTask, source: Source, log: Path, context: Map[String, String]): IO[GraalExecution] =
-    start(task, source, log)
+  def start(task: GraalTask, source: Source): IO[GraalExecution]
+  def start(task: GraalTask, source: Source, context: Map[String, String]): IO[GraalExecution] =
+    start(task, source)
 
 private[graaljs] object GraalRunner:
   val cancelled = TaskError("cancelled", "Cancelled by user")
   val timeout = TaskError("timeout", "Wall-clock timeout exceeded")
   val stopped = TaskError("interrupted", "Server stopped before task completion")
 
-  private final class LogOutput(path: Path, limitBytes: Long) extends OutputStream:
-    private val output = Files.newOutputStream(path, StandardOpenOption.APPEND)
-    private var written = 0L
-    val exceeded = new AtomicBoolean(false)
-    override def write(value: Int): Unit = write(Array(value.toByte), 0, 1)
-    override def write(bytes: Array[Byte], offset: Int, length: Int): Unit = synchronized {
-      if length > limitBytes - written then
-        exceeded.set(true)
-        throw new IOException(s"Task output exceeded ${framework.validation.Contracts.formatBytes(limitBytes)}")
-      output.write(bytes, offset, length)
-      written += length
-    }
-    override def flush(): Unit = synchronized(output.flush())
-    override def close(): Unit = synchronized(output.close())
+  private val encodeResultScript =
+    "(v => v === undefined ? null : (() => { const s = JSON.stringify(v); if (typeof s !== 'string') throw new TypeError('Return value must be JSON serializable'); return s; })())"
 
   private def failure(error: Throwable): TaskError =
     val message = Option(error.getMessage).getOrElse(error.getClass.getSimpleName).take(8192)
@@ -129,10 +119,10 @@ private[graaljs] object GraalRunner:
       if !cpu.isCurrentThreadCpuTimeSupported then None
       else Option(cpu.getCurrentThreadCpuTime).filter(_ >= 0)
 
-    def start(task: GraalTask, source: Source, log: Path): IO[GraalExecution] =
-      start(task, source, log, Map.empty)
+    def start(task: GraalTask, source: Source): IO[GraalExecution] =
+      start(task, source, Map.empty)
 
-    override def start(task: GraalTask, source: Source, log: Path, taskContext: Map[String, String]): IO[GraalExecution] = (commands, config).tupled.flatMap { (sdk, cfg) => IO {
+    override def start(task: GraalTask, source: Source, taskContext: Map[String, String]): IO[GraalExecution] = (commands, config).tupled.flatMap { (sdk, cfg) => IO {
       val context = new AtomicReference[Context]()
       val stop = new AtomicReference[TaskError]()
       val completed = new CompletableFuture[RunResult]()
@@ -156,17 +146,21 @@ private[graaljs] object GraalRunner:
       Thread.ofPlatform().daemon().name(s"graaljs-${task.id}").start(() => {
         val started = System.nanoTime()
         val initialCpu = cpuNanos()
-        var output: LogOutput = null
+        val limiter = new GraalLog.OutputLimiter(cfg.maxLogBytes)
+        var stdout: OutputStream = null
+        var stderr: OutputStream = null
         var slot: EngineSlot = null
         var error: Option[TaskError] = None
+        var resultJson: Option[Json] = None
         var returned = false
         try
-          output = new LogOutput(log, cfg.maxLogBytes)
+          stdout = GraalLog.streamWriter(task.id, "stdout", limiter)
+          stderr = GraalLog.streamWriter(task.id, "stderr", limiter)
           if stop.get() == null then
             slot = pool.acquire(cfg.isolateBytes)
             val current = Context.newBuilder("js").engine(slot.engine).sandbox(SandboxPolicy.ISOLATED)
               .allowHostAccess(HostAccess.ISOLATED)
-              .in(InputStream.nullInputStream()).out(output).err(output)
+              .in(InputStream.nullInputStream()).out(stdout).err(stderr)
               .option("js.console", "true")
               .option("sandbox.MaxHeapMemory", s"${task.memoryLimitBytes}B")
               .option("sandbox.MaxCPUTime", s"${task.cpuLimitMs}ms")
@@ -174,8 +168,25 @@ private[graaljs] object GraalRunner:
             context.set(current)
             if stop.get() == null then
               session.install(current)
+              val encodeResult = current.eval("js", encodeResultScript)
+              def captureValue(raw: Value): Unit =
+                val encoded = encodeResult.execute(raw)
+                if !encoded.isNull then
+                  val str = encoded.asString()
+                  if str.getBytes(UTF_8).length > Limits.maxResultBytes then
+                    error = Some(TaskError("result_limit", "Task return value exceeds 1 MiB"))
+                  else
+                    io.circe.parser.parse(str) match
+                      case Right(parsed) => resultJson = Some(parsed)
+                      case Left(err) => error = Some(TaskError("script_error", s"Invalid JSON return value: ${err.message}"))
+
               var settled = false
-              val success = GraalSdkSession.callback { _ => settled = true; null }
+              val success = GraalSdkSession.callback { arguments =>
+                try if arguments.nonEmpty then captureValue(arguments(0))
+                catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
+                settled = true
+                null
+              }
               val rejected = GraalSdkSession.callback { arguments =>
                 val value = arguments(0)
                 val detail = if value.hasMember("stack") then value.getMember("stack") else value
@@ -188,6 +199,8 @@ private[graaljs] object GraalRunner:
               if value.hasMember("then") && value.getMember("then").canExecute then
                 value.invokeMember("then", success, rejected)
                 while !settled && stop.get() == null do session.next()
+              else
+                captureValue(value)
           returned = true
         catch case NonFatal(cause) => error = Some(failure(cause))
         finally
@@ -198,10 +211,14 @@ private[graaljs] object GraalRunner:
             try current.close(true)
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
           if slot != null then pool.release(slot)
-          if output != null then
-            try output.close()
+          if stdout != null then
+            try stdout.close()
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
-            if output.exceeded.get() then error = Some(TaskError("output_limit", s"Task output exceeded ${framework.validation.Contracts.formatBytes(cfg.maxLogBytes)}"))
+          if stderr != null then
+            try stderr.close()
+            catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
+          if limiter.exceeded.get() then
+            error = Some(TaskError("output_limit", s"Task output exceeded ${framework.validation.Contracts.formatBytes(cfg.maxLogBytes)}"))
           error = Option(stop.get()).orElse(error)
           if !returned && error.isEmpty then error = Some(TaskError("runtime_error", "Worker terminated unexpectedly"))
           val state = error.map(_.code) match
@@ -210,7 +227,15 @@ private[graaljs] object GraalRunner:
             case Some(_) => "failed"
             case None => "succeeded"
           val usedCpu = for initial <- initialCpu; end <- cpuNanos() yield math.max(0L, end - initial).toDouble / 1000000d
-          completed.complete(RunResult(state, usedCpu, (System.nanoTime() - started).toDouble / 1000000d, error))
+          completed.complete(
+            RunResult(
+              state = state,
+              cpuTimeMs = usedCpu,
+              runTimeMs = (System.nanoTime() - started).toDouble / 1000000d,
+              error = error,
+              result = if error.isEmpty then resultJson else None
+            )
+          )
       })
       execution
     } }

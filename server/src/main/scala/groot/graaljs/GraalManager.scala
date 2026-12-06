@@ -3,13 +3,12 @@ package groot.graaljs
 import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.{Mutex, Supervisor}
 import cats.syntax.all.*
-import framework.rpc.{PlainText, SSE}
 import fs2.concurrent.Signal
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 import org.graalvm.polyglot.Source
-import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.duration.*
 
 final class GraalManager private (
@@ -72,8 +71,7 @@ final class GraalManager private (
           now <- IO.realTimeInstant
           clock <- IO.monotonic
           task = GraalTask(id, "queued", limits._1, limits._2,
-            latestCfg.taskBytes, now.toString, None, None, None, 0d, None, store.logPath(id).toAbsolutePath.toString, None, resource)
-          _ <- store.createLog(id)
+            latestCfg.taskBytes, now.toString, None, None, None, 0d, None, None, resource)
           _ <- store.insert(task, text)
           completed <- Deferred[IO, Either[Throwable, GraalTask]]
           _ <- IO { submitted += id -> clock; completions += id -> completed; sources += id -> source; contexts += id -> context }
@@ -84,14 +82,31 @@ final class GraalManager private (
     yield task
 
   def status(id: String): IO[GraalTask] = serial(store.get(id).flatMap(elapsed))
+
   /** Waiting is cancellable and never owns the worker. Completion follows Context cleanup and persistence. */
   def await(id: String): IO[GraalTask] = serial {
     store.get(id).map(task => if task.terminal then IO.pure(task) else completions.get(id).fold(
       IO.raiseError[GraalTask](new IllegalStateException(s"Cannot await untracked GraalJS task $id")))(_.get.rethrow))
   }.flatten
+
+  def result(id: String, wait: Boolean = true): IO[GraalTaskResult] =
+    val ready = if wait then await(id).void else IO.unit
+    ready *> serial(store.getWithResult(id).flatMap { (task, res) =>
+      elapsed(task).map { current =>
+        GraalTaskResult(
+          id = current.id,
+          state = current.state,
+          hasResult = res.isDefined,
+          result = res,
+          cpuTimeMs = current.cpuTimeMs,
+          runTimeMs = current.runTimeMs,
+          elapsedTimeMs = current.elapsedTimeMs,
+          error = current.error
+        )
+      }
+    })
+
   def list: IO[List[GraalTask]] = serial(store.active.flatMap(_.traverse(elapsed)))
-  def logs(id: String): IO[PlainText] = store.logs(id).map(PlainText(_))
-  def follow(id: String): IO[SSE[PlainText]] = store.get(id).as(SSE(store.follow(id).map(PlainText(_))))
 
   private[groot] def validateResources(requested: Map[String, Double], owner: Option[String] = None): IO[Unit] =
     config.get.flatMap(cfg => IO(Validation.resourcesAgainstPool(requested, cfg.resources, owner)))
@@ -127,7 +142,7 @@ final class GraalManager private (
                   source <- IO.fromOption(sources.get(task.id))(new IllegalStateException(s"Missing admission snapshot for ${task.id}"))
                   taskContext = contexts.getOrElse(task.id, Map.empty)
                   startClock <- IO.monotonic
-                  started <- runner.start(task, source, store.logPath(task.id), taskContext).attempt
+                  started <- runner.start(task, source, taskContext).attempt
                   nextState <- started match
                     case Left(error) =>
                       complete(task, RunResult("failed", None, 0d, Some(TaskError("startup_error", error.toString.take(8192))))) *>
@@ -160,23 +175,21 @@ final class GraalManager private (
       } *> IO(scribe.error(s"Cannot finalize GraalJS task ${task.id}", error))
     }
 
-  private def summary(task: GraalTask): String =
-    val cpu = task.cpuTimeMs.fold("n/a")(value => f"${value}%.3fms")
-    val error = task.error.fold("")(value => s"[graaljs] ${value.code}: ${value.message}\n")
-    f"\n$error[graaljs] state=${task.state} cpu=$cpu elapsed=${task.elapsedTimeMs}%.3fms\n"
-
   private def complete(task: GraalTask, result: RunResult): IO[Unit] =
     for
       current <- elapsed(task)
       now <- IO.realTimeInstant
-      finished = current.copy(state = result.state, finishedAt = Some(now.toString), cpuTimeMs = result.cpuTimeMs,
-        runTimeMs = if result.state == "interrupted" && !submitted.contains(task.id) then None else Some(result.runTimeMs), error = result.error)
-      // Publish terminal state only after the final log record; followers then drain to EOF.
-      output <- store.appendLog(task.id, summary(finished)).attempt
-      persisted = output.fold(error => finished.copy(state = "failed",
-        error = Some(TaskError("log_error", error.toString.take(8192)))), _ => finished)
-      _ <- store.save(persisted)
-      _ <- completions.get(task.id).traverse_(_.complete(Right(persisted)).void)
+      finished = current.copy(
+        state = result.state,
+        finishedAt = Some(now.toString),
+        cpuTimeMs = result.cpuTimeMs,
+        runTimeMs = if result.state == "interrupted" && !submitted.contains(task.id) then None else Some(result.runTimeMs),
+        error = result.error,
+        hasResult = result.result.isDefined
+      )
+      _ <- store.saveTerminal(finished, result.result)
+      _ <- GraalLog.task(finished)
+      _ <- completions.get(task.id).traverse_(_.complete(Right(finished)).void)
       _ <- IO { completions -= task.id; sources -= task.id; contexts -= task.id }
     yield ()
 

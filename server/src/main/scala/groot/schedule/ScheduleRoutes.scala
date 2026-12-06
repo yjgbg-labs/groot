@@ -28,7 +28,7 @@ object ScheduleRoutes:
     }
 
     command[Unit]("delete") {
-      description("Delete a job; existing execution may finish and historical logs are retained")
+      description("Delete a job; existing execution may finish and current runtime state is cleared")
       val name = param[String]("name", "Job name") { minLength(1) }
       handle { scheduler.delete(name.value) }
     }
@@ -37,13 +37,6 @@ object ScheduleRoutes:
       description("Clear runtime state so an enabled job becomes due without overlapping an active run")
       val name = param[String]("name", "Job name") { minLength(1) }
       handle { scheduler.reset(name.value) }
-    }
-
-    command[PlainText]("log") {
-      description("Read the last lines of a scheduled job's combined stdout/stderr log")
-      val name = param[String]("name", "Job name") { minLength(1) }
-      val lines = param[Int]("lines", "Number of log lines") { default(100); minimum(1); maximum(10000) }
-      handle { scheduler.log(name.value, lines.value).map(PlainText(_)) }
     }
 
     commands("config") {

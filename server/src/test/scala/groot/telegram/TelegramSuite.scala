@@ -307,7 +307,7 @@ class TelegramSuite extends CatsEffectSuite:
                           const wh = (await tg.webhook.info()).body;
                           const raw = (await tg.api({ method: "sendChatAction", payload: { chat_id: "998877", action: "typing" } })).body;
 
-                          console.log(JSON.stringify({
+                          return {
                             sentChatId: sent.chatId,
                             sentText: sent.text,
                             editedText: edited.text,
@@ -322,15 +322,14 @@ class TelegramSuite extends CatsEffectSuite:
                             meLastUpdate: me.lastUpdateId,
                             whUrl: wh.url,
                             raw
-                          }));
+                          };
                         """),
                         "15s",
                         "25s"
                       )
-                      done <- awaitUntil(manager.status(sub.id))(_.terminal)
-                      log <- manager.logs(sub.id).map(_.toString)
-                      _ = assertEquals(done.state, "succeeded", log)
-                      s = j(log.linesIterator.find(_.startsWith("{")).getOrElse(fail(log))).hcursor
+                      done <- manager.result(sub.id)
+                      _ = assertEquals(done.state, "succeeded", done.error.toString)
+                      s = done.result.get.hcursor
                       _ = assertEquals(s.get[String]("sentChatId"), Right("998877"))
                       _ = assertEquals(s.get[String]("sentText"), Right("Hello from Groot!"))
                       _ = assertEquals(s.get[String]("editedText"), Right("Edited text"))

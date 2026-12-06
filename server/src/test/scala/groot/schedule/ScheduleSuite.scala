@@ -79,8 +79,8 @@ class ScheduleSuite extends ScriptFixtures:
         _ = assertEquals(persisted.head.lastExitCode, Some(7))
         partial <- http.httpApp(request("/schedule/config/write", Some("{}")))
         _ = assertEquals(partial.status, Status.BadRequest)
-        badLines <- http.httpApp(request("/schedule/log?name=sample&lines=0"))
-        _ = assertEquals(badLines.status, Status.BadRequest)
+        removedLog <- http.httpApp(request("/schedule/log?name=sample&lines=10"))
+        _ = assertEquals(removedLog.status, Status.NotFound)
         missing <- http.httpApp(request("/schedule/reset?name=missing"))
         _ = assertEquals(missing.status, Status.NotFound)
         reset <- http.httpApp(request("/schedule/reset?name=sample"))
@@ -91,7 +91,7 @@ class ScheduleSuite extends ScriptFixtures:
         duplicate <- http.httpApp(request("/schedule/delete?name=sample"))
         _ = assertEquals(duplicate.status, Status.Ok)
         openapi <- http.httpApp(Request[IO](uri = Uri.unsafeFromString("/openapi.json"))).flatMap(_.as[Json])
-      yield assertEquals(openapi.hcursor.downField("paths").focus.get.asObject.get.size, 7)
+      yield assertEquals(openapi.hcursor.downField("paths").focus.get.asObject.get.size, 6)
     } }
   }
 
@@ -364,7 +364,7 @@ class ScheduleSuite extends ScriptFixtures:
     } }
   }
 
-  test("real GraalJS tasks capture stdout/stderr, fail on script errors and retry timeouts") {
+  test("real GraalJS tasks persist state and task records without writing schedule log files") {
     temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
         for
@@ -374,13 +374,13 @@ class ScheduleSuite extends ScriptFixtures:
           rows <- eventually(scheduler.list)(_.forall(_.lastExitCode.nonEmpty))
           _ = assertEquals(rows.map(_.lastTaskState).distinct, List(Some("failed")))
           _ = assertEquals(rows.last.lastError.map(_.code), Some("timeout"))
-          log <- scheduler.log("a/b 空", 100)
-          _ = assert(log.contains("中文🙂") && log.contains("stderr") && log.contains("broken"), log)
           task <- manager.status(rows.head.lastTaskId.get)
           _ = assertEquals(task.state, "failed")
+          _ = assert(task.error.exists(_.message.contains("broken")), task.error.toString)
+          _ = assert(!Files.exists(home.resolve("schedule/logs")))
+          _ = assert(!Files.exists(home.resolve("graaljs/logs")))
           _ <- scheduler.delete("a/b 空")
-          history <- new Store(home).log("a/b 空", 100)
-        yield assert(history.contains(task.id))
+        yield ()
       }
     } }
   }
@@ -411,19 +411,4 @@ class ScheduleSuite extends ScriptFixtures:
         }
       }
     } }
-  }
-
-  test("log tails handle UTF-8, block boundaries, trailing newlines and missing files") {
-    temporary.use { home =>
-      val store = new Store(home)
-      for
-        _ <- store.appendLog("sample", "old\n" * 10000 + "第一行\nsecond\nthird\n")
-        tail <- store.log("sample", 3)
-        _ = assertEquals(tail, "第一行\nsecond\nthird")
-        _ <- store.appendLog("sample", "unterminated")
-        tail <- store.log("sample", 2)
-        _ = assertEquals(tail, "third\nunterminated")
-        absent <- store.log("missing", 10)
-      yield assertEquals(absent, "")
-    }
   }

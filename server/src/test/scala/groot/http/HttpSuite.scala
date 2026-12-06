@@ -54,9 +54,8 @@ class HttpSuite extends CatsEffectSuite:
     out.toByteArray
   private def run(manager: GraalManager, source: String): IO[Unit] = for
     submitted <- manager.submit(JavaScript.source(source), "5s", "10s")
-    task <- awaitUntil(manager.status(submitted.id))(_.terminal)
-    log <- manager.logs(task.id).map(_.toString)
-  yield assertEquals(task.state, "succeeded", s"${task.error}\n$log")
+    task <- manager.result(submitted.id)
+  yield assertEquals(task.state, "succeeded", task.error.toString)
 
   private val echo = HttpApp[IO] { request => request.body.compile.to(Array).map { body =>
     val values = request.headers.headers.groupMap(_.name.toString.toLowerCase(java.util.Locale.ROOT))(_.value)

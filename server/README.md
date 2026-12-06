@@ -282,9 +282,9 @@ val app = httpApp {
   produces `/health` and `health`. Commands are leaves and cannot contain groups
   or other commands.
 - Commands exposed to Code Mode and GraalJS use lowerCamelCase names. For example,
-  `commands("graaljs") { command[SSE[PlainText]]("logsFollow") { ... } }` produces
-  `/graaljs/logsFollow`, operationId `graaljs.logsFollow`, CLI `graaljs logsFollow`,
-  and SDK method `tools.graaljs.logsFollow({id})`.
+  `commands("graaljs") { command[GraalTaskResult]("result") { ... } }` produces
+  `/graaljs/result`, operationId `graaljs.result`, CLI `graaljs result`,
+  and SDK method `tools.graaljs.result({id})`.
 - `command[A]` declares the HTTP 200 result type. Its handler returns `IO[A]`.
   `PlainText` produces `text/plain`, `Shell` an `application/x-sh` script,
   `Unit` an empty body, `SSE[A]` an event stream, and `JsonModel` types
@@ -643,7 +643,7 @@ in a `routes` block containing the relevant endpoints. Nested grouping belongs
 to RPC `commands`.
 
 Scheduled job names now use `?name=...` instead of a path segment. Consequently,
-CLI calls use `groot schedule log --name example`, and Code Mode/client inputs
+CLI calls use `groot schedule reset --name example`, and Code Mode/client inputs
 use `{ name: "example" }`. The health endpoint is now `GET /health`.
 
 Run server checks from the repository root with `mise run server-test` and
