@@ -170,11 +170,17 @@ class ScriptSourcesSuite extends CatsEffectSuite:
           _ = assert(calls.forall(_.snapshot eq old))
           _ <- IO.blocking {
             Using.resource(java.sql.DriverManager.getConnection(s"jdbc:sqlite:${home.resolve("graaljs/tasks.sqlite3")}")) { db =>
-              Using.resource(db.prepareStatement("SELECT source FROM tasks WHERE id = ?")) { query =>
+              Using.resource(db.prepareStatement("SELECT s.content FROM tasks t JOIN sources s ON s.sha256 = t.source_sha256 WHERE t.id = ?")) { query =>
                 query.setString(1, queued.id)
                 Using.resource(query.executeQuery()) { rows =>
                   assert(rows.next())
                   assertEquals(rows.getString(1), old.getCharacters.toString)
+                }
+              }
+              Using.resource(db.createStatement()) { st =>
+                Using.resource(st.executeQuery("SELECT count(*) FROM sources")) { rows =>
+                  assert(rows.next())
+                  assertEquals(rows.getInt(1), 1)
                 }
               }
             }

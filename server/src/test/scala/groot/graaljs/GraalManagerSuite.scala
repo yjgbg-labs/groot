@@ -215,16 +215,20 @@ class GraalManagerSuite extends CatsEffectSuite:
     }
   }
 
-  test("SQLite migrates v1 databases, retains completed tasks and results, and recovery interrupts abandoned tasks") {
+  test("SQLite fully migrates v1 databases into normalized v2 tables with deduplicated sources and cleans legacy log dirs") {
     temporary.use { home =>
-      val data = home.resolve("data")
+      val data = home.resolve("graaljs")
+      val schedLogs = home.resolve("schedule/logs")
       for
-        // Seed a legacy v1 SQLite database (without result_json column and with legacy logPath field in task_json)
         _ <- IO.blocking {
-          java.nio.file.Files.createDirectories(data)
+          java.nio.file.Files.createDirectories(data.resolve("logs"))
+          java.nio.file.Files.createDirectories(schedLogs)
+          java.nio.file.Files.writeString(data.resolve("logs/gjs_legacy1.log"), "old log\n", UTF_8)
+          java.nio.file.Files.writeString(schedLogs.resolve("sample.log"), "old schedule log\n", UTF_8)
           Class.forName("org.sqlite.JDBC")
           Using.resource(DriverManager.getConnection(s"jdbc:sqlite:${data.resolve("tasks.sqlite3")}")) { db =>
             Using.resource(db.createStatement()) { st =>
+              st.execute("PRAGMA journal_mode=WAL")
               st.execute("""CREATE TABLE tasks (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
@@ -233,10 +237,27 @@ class GraalManagerSuite extends CatsEffectSuite:
                 source TEXT NOT NULL
               )""")
               st.execute("PRAGMA user_version=1")
+              // Row 1: early Oct-style completed row without resource field, repeated source
               st.executeUpdate(
                 """INSERT INTO tasks(id, state, task_json, source) VALUES (
-                  'gjs_legacy1', 'running',
-                  '{"id":"gjs_legacy1","state":"running","cpuLimitMs":1000,"timeoutMs":5000,"memoryLimitBytes":4194304,"createdAt":"2026-11-01T00:00:00Z","startedAt":"2026-11-01T00:00:00Z","finishedAt":null,"cpuTimeMs":null,"elapsedTimeMs":0.0,"runTimeMs":null,"logPath":"/old/gjs_legacy1.log","error":null,"script":"/old/script.js"}',
+                  'gjs_legacy_ok_1', 'succeeded',
+                  '{"id":"gjs_legacy_ok_1","state":"succeeded","cpuLimitMs":2000,"timeoutMs":15000,"memoryLimitBytes":4194304,"createdAt":"2026-10-30T16:28:11Z","startedAt":"2026-10-30T16:28:11Z","finishedAt":"2026-10-30T16:28:12Z","cpuTimeMs":12.5,"elapsedTimeMs":100.0,"runTimeMs":95.0,"logPath":"/old/1.log","error":null}',
+                  'const repeated = 1;'
+                )"""
+              )
+              // Row 2: failed row with resource object, error object, and IDENTICAL source (must deduplicate in sources!)
+              st.executeUpdate(
+                """INSERT INTO tasks(id, state, task_json, source) VALUES (
+                  'gjs_legacy_fail_2', 'failed',
+                  '{"id":"gjs_legacy_fail_2","state":"failed","cpuLimitMs":1000,"timeoutMs":10000,"memoryLimitBytes":4194304,"createdAt":"2026-11-10T00:00:00Z","startedAt":"2026-11-10T00:00:01Z","finishedAt":"2026-11-10T00:00:02Z","cpuTimeMs":3.2,"elapsedTimeMs":50.0,"runTimeMs":45.0,"logPath":"/old/2.log","error":{"code":"timeout","message":"Wall-clock timeout"},"resource":{"cpu":50.0,"memory":20.0}}',
+                  'const repeated = 1;'
+                )"""
+              )
+              // Row 3: abandoned running row with legacy script/cwd fields
+              st.executeUpdate(
+                """INSERT INTO tasks(id, state, task_json, source) VALUES (
+                  'gjs_legacy_run_3', 'running',
+                  '{"id":"gjs_legacy_run_3","state":"running","cpuLimitMs":1000,"timeoutMs":5000,"memoryLimitBytes":4194304,"createdAt":"2026-11-15T00:00:00Z","startedAt":"2026-11-15T00:00:00Z","finishedAt":null,"cpuTimeMs":null,"elapsedTimeMs":0.0,"runTimeMs":null,"logPath":"/old/3.log","error":null,"script":"/old/script.js","cwd":"/old"}',
                   'return 1;'
                 )"""
               )
@@ -248,7 +269,15 @@ class GraalManagerSuite extends CatsEffectSuite:
           for
             second <- GraalManager.managed(data, Resource.pure(runner), defaultCfg).use(_ => IO.unit).attempt
             _ = assert(second.isLeft)
-            recovered <- manager.status("gjs_legacy1")
+            ok1 <- manager.status("gjs_legacy_ok_1")
+            _ = assertEquals(ok1.state, "succeeded")
+            _ = assertEquals(ok1.cpuTimeMs, Some(12.5))
+            _ = assertEquals(ok1.resource, Map.empty[String, Double])
+            fail2 <- manager.status("gjs_legacy_fail_2")
+            _ = assertEquals(fail2.state, "failed")
+            _ = assertEquals(fail2.error, Some(TaskError("timeout", "Wall-clock timeout")))
+            _ = assertEquals(fail2.resource, Map("cpu" -> 50.0, "memory" -> 20.0))
+            recovered <- manager.status("gjs_legacy_run_3")
             _ = assertEquals(recovered.state, "interrupted")
             _ = assertEquals(recovered.cpuTimeMs, None)
             task <- submit(manager)
@@ -264,8 +293,34 @@ class GraalManagerSuite extends CatsEffectSuite:
             _ = assertEquals(resOpt, Some(Json.fromInt(99)))
             savedSource <- store.source(id)
             _ = assertEquals(savedSource, source)
+            legacySrc1 <- store.source("gjs_legacy_ok_1")
+            legacySrc2 <- store.source("gjs_legacy_fail_2")
+            _ = assertEquals(legacySrc1, "const repeated = 1;")
+            _ = assertEquals(legacySrc2, "const repeated = 1;")
           yield ()
         }
+        // Verify normalized schema on disk: user_version == 2, NO task_json column, and 4 tasks share only 3 unique sources!
+        _ <- IO.blocking {
+          Using.resource(DriverManager.getConnection(s"jdbc:sqlite:${data.resolve("tasks.sqlite3")}")) { db =>
+            Using.resource(db.createStatement()) { st =>
+              val ver = Using.resource(st.executeQuery("PRAGMA user_version")) { r => r.next(); r.getInt(1) }
+              assertEquals(ver, 2)
+              val cols = Using.resource(st.executeQuery("PRAGMA table_info(tasks)")) { r =>
+                val b = Set.newBuilder[String]
+                while r.next() do b += r.getString("name")
+                b.result()
+              }
+              assert(!cols.contains("task_json"), s"Unexpected task_json in v2 schema: $cols")
+              assert(cols.contains("source_sha256") && cols.contains("result_json") && cols.contains("has_result"))
+              val taskCnt = Using.resource(st.executeQuery("SELECT count(*) FROM tasks")) { r => r.next(); r.getInt(1) }
+              val srcCnt = Using.resource(st.executeQuery("SELECT count(*) FROM sources")) { r => r.next(); r.getInt(1) }
+              assertEquals(taskCnt, 4)
+              assertEquals(srcCnt, 3)
+            }
+          }
+        }
+        _ = assert(!java.nio.file.Files.exists(data.resolve("logs")))
+        _ = assert(!java.nio.file.Files.exists(schedLogs))
         header <- IO.blocking(java.nio.file.Files.readAllBytes(data.resolve("tasks.sqlite3")).take(16))
       yield assertEquals(new String(header, UTF_8), "SQLite format 3\u0000")
     }

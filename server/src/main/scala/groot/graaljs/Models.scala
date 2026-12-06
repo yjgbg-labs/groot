@@ -38,8 +38,8 @@ case class GraalTask(
     elapsedTimeMs: Double,
     runTimeMs: Option[Double],
     error: Option[TaskError],
-    resource: Map[String, Double] = Map.empty,
-    hasResult: Boolean = false
+    resource: Map[String, Double],
+    hasResult: Boolean
 ) derives JsonModel:
   def terminal: Boolean = !GraalTask.activeStates.contains(state)
 

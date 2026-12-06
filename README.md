@@ -466,7 +466,7 @@ CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码�
 `elapsedTimeMs` 是提交入队以来的总耗时，`runTimeMs` 是实际运行阶段耗时，正常运行中用单调时钟计时。
 未执行或异常重启后无法恢复的 CPU 数据为 `null`。
 
-任务状态、限制、时间、错误、源码快照和 JSON 返回值保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`，SQLite 使用 WAL。
+任务状态、限制、时间、错误、按 SHA-256 去重的源码快照（`sources` 表）和 JSON 返回值保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`（规范化 v2 表结构，旧版 v1 数据库启动时全量自动迁移替换并后台清理遗留 `logs/` 目录），SQLite 使用 WAL。
 退出时终止活动任务；启动时将遗留的未完成任务标记为 `interrupted`，不自动重跑。
 历史任务记录保留在本地；同一数据目录只允许一个服务实例持有。
 

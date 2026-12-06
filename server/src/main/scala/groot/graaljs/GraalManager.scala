@@ -71,7 +71,7 @@ final class GraalManager private (
           now <- IO.realTimeInstant
           clock <- IO.monotonic
           task = GraalTask(id, "queued", limits._1, limits._2,
-            latestCfg.taskBytes, now.toString, None, None, None, 0d, None, None, resource)
+            latestCfg.taskBytes, now.toString, None, None, None, 0d, None, None, resource, hasResult = false)
           _ <- store.insert(task, text)
           completed <- Deferred[IO, Either[Throwable, GraalTask]]
           _ <- IO { submitted += id -> clock; completions += id -> completed; sources += id -> source; contexts += id -> context }
