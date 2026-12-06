@@ -55,7 +55,7 @@ object SqliteRoutes:
     command[ExecuteResult]("execute") {
       description("Execute SQL statements on one connection and return each result; transactions can be explicit")
       val env = param[String]("env", "Registered environment name") { minLength(1) }
-      val sql = param[String]("sql", "SQL statement or script; rows are positional, blobs use base64, large integers use decimal strings") { minLength(1) }
+      val sql = param[String]("sql", "SQL statement or script; rows are positional, blobs use base64, large integers use decimal strings") { minLength(1); logSkip() }
       handle { service.execute(env.value, sql.value) }
     }
   }

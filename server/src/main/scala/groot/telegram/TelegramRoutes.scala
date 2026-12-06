@@ -151,7 +151,7 @@ object TelegramRoutes:
 
     command[Json]("api") {
       description("Invoke any raw Telegram Bot API method with a JSON object payload and return its result field")
-      val input = body[RawApiRequest]("Bot API method name (e.g. sendChatAction, setMyCommands) and JSON payload")
+      val input = body[RawApiRequest]("Bot API method name (e.g. sendChatAction, setMyCommands) and JSON payload") { logSkip() }
       handle { service.api(input.value) }
     }
   }

@@ -37,7 +37,7 @@ object NotifyRoutes:
         description("Evaluate a GraalJS predicate periodically (after optional initial delay, default 0ms); when code returns a non-empty string, send that string to the caller session. Set once=true (default) for one-shot or once=false for repeated notifications.")
         val sessionId = param[String]("sessionId", "Target session ID (implicitly supplied by session-bound clients)") { minLength(1) }
         val cwd = param[Option[String]]("cwd", "Optional working directory inherited by predicate executions")
-        val input = body[NotifyWhenRequest]("Predicate code returning a non-empty string when triggered, every interval (default 15s), initial delay (default 0ms), once flag (default true), and optional timeout")
+        val input = body[NotifyWhenRequest]("Predicate code returning a non-empty string when triggered, every interval (default 15s), initial delay (default 0ms), once flag (default true), and optional timeout") { logSkip() }
         handle { manager.when(sessionId.value, cwd.value, input.value) }
       }
       command[NotifyTrigger]("at") {

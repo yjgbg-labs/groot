@@ -58,7 +58,7 @@ object MijiaRoutes:
 
     command[MijiaApiResponse]("api") {
       description("Send a raw RC4-encrypted request to Xiaomi IoT ('iot'), Mi Health ('health') or Mi Health App ('healthapp') with automatic 401 token refresh")
-      val input = body[MijiaApiRequest]("Target domain ('iot', 'health' or 'healthapp'), path, HTTP method, optional data JSON, signPath and region")
+      val input = body[MijiaApiRequest]("Target domain ('iot', 'health' or 'healthapp'), path, HTTP method, optional data JSON, signPath and region") { logSkip() }
       handle { service.api(input.value) }
     }
 

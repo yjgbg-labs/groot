@@ -50,7 +50,7 @@ object AdbRoutes:
 
     command[ExecResult]("exec") {
       description("Execute a remote command over an ADB 'shell:' stream directly on the device (zero local shell spawning)")
-      val input = body[ExecRequest]("Required target, remote command string and optional per-call timeout")
+      val input = body[ExecRequest]("Required target, remote command string and optional per-call timeout") { logSkip() }
       handle { service.exec(input.value) }
     }
 

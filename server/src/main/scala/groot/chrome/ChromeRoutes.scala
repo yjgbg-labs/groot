@@ -156,7 +156,7 @@ object ChromeRoutes:
       }
       command[Json]("evaluate") {
         description("Evaluate JavaScript in the page main world, await promises and return JSON; undefined becomes null")
-        val expression = body.text("JavaScript expression; this is the browser environment, without tools.*")
+        val expression = body.text("JavaScript expression; this is the browser environment, without tools.*") { logSkip() }
         handle { onPage(_.evaluate(expression.value, timeoutMs.value)) }
       }
       command[PageInfo]("reload") {

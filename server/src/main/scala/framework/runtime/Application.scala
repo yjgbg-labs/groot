@@ -34,7 +34,6 @@ final class Application private[framework] (
 
   private def httpHandler(
       visible: Vector[BoundEndpoint],
-      source: String,
       maxBodyBytes: Long,
       accessLog: Boolean,
       cors: Option[CorsSettings] = None,
@@ -49,13 +48,8 @@ final class Application private[framework] (
       val samePath = matches.headOption.toVector.flatMap { (best, _) =>
         matches.filter(_._1.spec.path.value == best.spec.path.value)
       }
-      val method = if cors.nonEmpty && request.method.name == "OPTIONS" && headerValues(request, "Origin").nonEmpty then
-        headerValues(request, "Access-Control-Request-Method").headOption.getOrElse(request.method.name)
-      else request.method.name
-      // Resolve logging policy even for validation errors, 405s and CORS preflights.
-      val logged = samePath.find(_._1.spec.method == method)
-        .orElse(samePath.find(!_._1.spec.logSkip)).orElse(samePath.headOption).map(_._1.spec)
-      AccessLog(accessLog, request, logged, source) { log =>
+      val logged = samePath.find(_._1.spec.method == request.method.name).map(_._1.spec)
+      AccessLog(accessLog, request, logged) { log =>
         def failed(error: Throwable): IO[Response[IO]] =
           log.failed(error) *> IO(scribe.error("Request failed", error))
             .as(errorResponse(500, "internal_error", "Internal server error"))
@@ -68,30 +62,28 @@ final class Application private[framework] (
         }
       }
     }.handleErrorWith { error =>
-      // Failures before route selection still have an access record and a 500 response.
-      AccessLog(accessLog, request, None, source) { log =>
-        log.failed(error) *> IO(scribe.error("Request failed", error))
-          .as(errorResponse(500, "internal_error", "Internal server error"))
-      }.map(response => if request.method.name == "HEAD" then response.withBodyStream(fs2.Stream.empty) else response)
+      IO(scribe.error("Request failed", error))
+        .as(errorResponse(500, "internal_error", "Internal server error"))
+        .map(response => if request.method.name == "HEAD" then response.withBodyStream(fs2.Stream.empty) else response)
     }
   }
 
   val httpApp: HttpApp[IO] = httpAppWith(serverSettings)
 
   def httpAppWith(settings: ServerSettings): HttpApp[IO] =
-    httpHandler(publicEndpoints, "http", settings.maxBodyBytes, settings.accessLog, settings.cors, includeDocs = true)
+    httpHandler(publicEndpoints, settings.maxBodyBytes, settings.accessLog, settings.cors, includeDocs = true)
 
   val endpoints: Vector[Endpoint] = ordered.map { endpoint =>
     val spec = endpoint.spec
     new Endpoint(spec.operationId, spec.method, spec.path.value, spec.inputs.map { input =>
       Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType)
-    }, spec.exposedOn, httpHandler(Vector(endpoint), "in_process", serverSettings.maxBodyBytes, serverSettings.accessLog))
+    }, spec.exposedOn, httpHandler(Vector(endpoint), serverSettings.maxBodyBytes, serverSettings.accessLog))
   }
 
   def endpointsWith(settings: IO[ServerSettings]): Vector[Endpoint] = ordered.map { endpoint =>
     val spec = endpoint.spec
     val bound = Kleisli[IO, Request[IO], Response[IO]] { req =>
-      settings.flatMap(s => httpHandler(Vector(endpoint), "in_process", s.maxBodyBytes, s.accessLog).run(req))
+      settings.flatMap(s => httpHandler(Vector(endpoint), s.maxBodyBytes, s.accessLog).run(req))
     }
     new Endpoint(spec.operationId, spec.method, spec.path.value, spec.inputs.map { input =>
       Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType)

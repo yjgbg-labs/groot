@@ -16,6 +16,8 @@ import org.typelevel.ci.CIString
 import scala.compiletime.testing.typeCheckErrors
 
 class AccessLogSuite extends CatsEffectSuite:
+  private val removedFields = List("source", "requestId", "event", "outcome", "method", "path")
+
   private def request(path: String, method: Method = Method.GET): Request[IO] =
     Request[IO](method, Uri.unsafeFromString(path))
 
@@ -41,7 +43,10 @@ class AccessLogSuite extends CatsEffectSuite:
 
   private def capture[A](run: IO[A]): IO[(A, Vector[Json])] = captureWith(_ => run)
   private def field(record: Json, name: String): String = record.hcursor.get[String](name).toOption.get
-  private def params(record: Json): Json = record.hcursor.downField("params").focus.get
+  private def paramsOpt(record: Json): Option[Json] = record.hcursor.downField("params").focus
+  private def assertCompact(record: Json): Unit =
+    val obj = record.asObject.get
+    removedFields.foreach(name => assert(!obj.contains(name), s"Unexpected field $name in ${record.noSpaces}"))
 
   test("accessLog is explicit, idempotent, frozen and restricted to the server scope") {
     var change: () => Unit = () => ()
@@ -59,10 +64,12 @@ class AccessLogSuite extends CatsEffectSuite:
     """).nonEmpty)
     capture(quiet.httpApp(request("/read")) *> logged.httpApp(request("/read"))).map { (_, logs) =>
       assertEquals(logs.size, 1)
+      assertCompact(logs.head)
       assertEquals(field(logs.head, "command"), "read")
-      assertEquals(field(logs.head, "source"), "http")
       assertEquals(logs.head.hcursor.get[Int]("status"), Right(200))
       assert(logs.head.hcursor.get[Long]("durationMs").toOption.get >= 0)
+      assertEquals(paramsOpt(logs.head), None)
+      assertEquals(logs.head.hcursor.downField("paramsTruncated").focus, None)
     }
   }
 
@@ -95,7 +102,7 @@ class AccessLogSuite extends CatsEffectSuite:
     yield value).map { (value, logs) =>
       assert(value.contains("shared-scope-secret"))
       assertEquals(logs.map(field(_, "command")), Vector("visible"))
-      assertEquals(params(logs.head), Json.obj())
+      assertEquals(paramsOpt(logs.head), None)
     }
   }
 
@@ -157,18 +164,20 @@ class AccessLogSuite extends CatsEffectSuite:
       assert(body.contains("password-secret"))
       assertEquals(status, Status.BadRequest)
       assertEquals(logs.size, 2)
-      assertEquals(params(logs.head), Json.obj(
+      assertCompact(logs.head)
+      assertEquals(field(logs.head, "command"), "users.get")
+      assertEquals(paramsOpt(logs.head), Some(Json.obj(
         "query.id" -> Json.fromString("7"),
         "query.tag" -> Json.arr(Json.fromString("a"), Json.fromString("b")),
         "query.limit" -> Json.fromInt(10)
-      ))
+      )))
+      assertEquals(logs.head.hcursor.downField("paramsTruncated").focus, None)
       val text = logs.map(_.noSpaces).mkString
       List("token-secret", "password-secret", "unknown-secret", "short").foreach(value => assert(!text.contains(value), text))
-      assertEquals(field(logs.head, "path"), "/users/get")
     }
   }
 
-  test("JSON and text bodies can be skipped without hiding the request, including decoding failures") {
+  test("JSON and text bodies can be skipped without hiding the request, omitting empty params") {
     val app = httpApp {
       server { accessLog() }
       command[Int]("number") {
@@ -187,7 +196,10 @@ class AccessLogSuite extends CatsEffectSuite:
         .putHeaders(Header.Raw(CIString("Content-Type"), "text/plain")))
     yield ()).map { (_, logs) =>
       assertEquals(logs.size, 3)
-      logs.foreach(log => assertEquals(params(log), Json.obj()))
+      logs.foreach { log =>
+        assertCompact(log)
+        assertEquals(paramsOpt(log), None)
+      }
     }
   }
 
@@ -219,13 +231,13 @@ class AccessLogSuite extends CatsEffectSuite:
     yield body).map { (body, logs) =>
       assert(body.contains("path-secretheader-secretcookie-secret"))
       assertEquals(logs.size, 1)
-      assertEquals(field(logs.head, "path"), "/users/{secret}")
-      assertEquals(params(logs.head), Json.obj("query.id" -> Json.fromString("7")))
+      assertCompact(logs.head)
+      assertEquals(paramsOpt(logs.head), Some(Json.obj("query.id" -> Json.fromString("7"))))
       assert(!logs.head.noSpaces.contains("-secret"))
     }
   }
 
-  test("errors, docs, HEAD and CORS preflights each log once and preserve responses") {
+  test("matched commands log validation and handler errors, while 404, 405, CORS preflights and openapi.json are omitted") {
     val app = httpApp {
       server { accessLog(); maxBodyBytes(16); cors {} }
       command[Int]("number") {
@@ -253,16 +265,17 @@ class AccessLogSuite extends CatsEffectSuite:
       _ <- app.httpApp(preflight("/quiet/read"))
     yield (List(a, b, c, d, e, f, g, h, i).map(_.status.code), empty, f)) }.map { case ((statuses, empty, failure), logs) =>
       assertEquals(statuses, List(400, 413, 415, 404, 405, 500, 200, 200, 200))
-      assertEquals(logs.flatMap(_.hcursor.get[Int]("status").toOption).toList, statuses)
-      assertEquals(logs.map(field(_, "requestId")).distinct.size, logs.size)
+      assertEquals(logs.map(field(_, "command")), Vector("number", "number", "number", "fail"))
+      assertEquals(logs.flatMap(_.hcursor.get[Int]("status").toOption), Vector(400, 413, 415, 500))
+      assertEquals(field(logs(3), "error"), "java.lang.IllegalArgumentException")
+      logs.foreach(assertCompact)
       assertEquals(empty, "")
       assert(failure.headers.headers.exists(_.name == CIString("Access-Control-Allow-Origin")))
       assert(!logs.map(_.noSpaces).mkString.contains("unknown-secret"))
-      assertEquals(field(logs(5), "outcome"), "error")
     }
   }
 
-  test("in-process GraalJS uses the same policy and emits one record per command") {
+  test("in-process GraalJS uses the same policy without emitting a source field") {
     val app = httpApp {
       server { accessLog() }
       command[String]("read") {
@@ -275,13 +288,13 @@ class AccessLogSuite extends CatsEffectSuite:
     val sdk = GraalCommandSdk(app)
     capture(sdk.call("read", Json.obj("token" -> Json.fromString("sdk-secret"))) *> sdk.call("quiet")).map { (_, logs) =>
       assertEquals(logs.size, 1)
-      assertEquals(field(logs.head, "source"), "in_process")
+      assertCompact(logs.head)
       assertEquals(field(logs.head, "command"), "read")
-      assertEquals(params(logs.head), Json.obj())
+      assertEquals(paramsOpt(logs.head), None)
     }
   }
 
-  test("root skip reaches all commands but does not hide the independent OpenAPI endpoint") {
+  test("root skip suppresses all commands and openapi.json never emits access logs") {
     val app = httpApp {
       server { accessLog() }
       command[String]("root") { handle { IO.pure("root") } }
@@ -293,13 +306,11 @@ class AccessLogSuite extends CatsEffectSuite:
       _ <- app.httpApp(request("/nested/read"))
       _ <- app.httpApp(request("/openapi.json"))
     yield ()).map { (_, logs) =>
-      assertEquals(logs.size, 1)
-      assertEquals(field(logs.head, "path"), "/openapi.json")
-      assertEquals(logs.head.hcursor.downField("command").focus, Some(Json.Null))
+      assertEquals(logs, Vector.empty)
     }
   }
 
-  test("logging follows actual route priority, method policy and OpenAPI dispatch") {
+  test("logging follows exact matched method and route priority") {
     import framework.httpDsl.*
     val app = httpApp {
       server { accessLog(); cors {} }
@@ -336,13 +347,14 @@ class AccessLogSuite extends CatsEffectSuite:
       _ <- app.httpApp(request("/openapi.json").putHeaders(docs.headers.headers.filter(_.name == CIString("ETag"))
         .map(header => Header.Raw(CIString("If-None-Match"), header.value))*))
     yield ()).map { (_, logs) =>
-      assertEquals(logs.flatMap(_.hcursor.get[Int]("status").toOption), Vector(200, 405, 200, 200, 304))
-      assertEquals(logs.take(3).map(field(_, "command")).distinct, Vector("post_same"))
-      logs.drop(3).foreach(log => assertEquals(log.hcursor.downField("command").focus, Some(Json.Null)))
+      assertEquals(logs.size, 1)
+      assertCompact(logs.head)
+      assertEquals(field(logs.head, "command"), "post_same")
+      assertEquals(logs.head.hcursor.get[Int]("status"), Right(200))
     }
   }
 
-  test("stream open/close is lazy and preserves bytes, failures and cancellation") {
+  test("streaming responses stay lazy and emit one record upon completion, error or cancellation") {
     for
       reads <- Ref.of[IO, Int](0)
       waiting <- Deferred[IO, Unit]
@@ -360,26 +372,27 @@ class AccessLogSuite extends CatsEffectSuite:
       }
       captured <- captureWith { logs => for
         response <- app.httpApp(request("/stream"))
-        opened <- logs
+        beforePullLogs <- logs
         before <- reads.get
         text <- response.as[String]
         _ <- app.httpApp(request("/broken")).flatMap(_.body.compile.drain).attempt
         pending <- app.httpApp(request("/wait")).flatMap(_.body.compile.drain).start
         _ <- waiting.get
         _ <- pending.cancel
-      yield (opened, before, text) }
+      yield (beforePullLogs, before, text) }
     yield
-      val ((opened, before, text), logs) = captured
-      assertEquals(opened.map(field(_, "event")), Vector("stream_open"))
+      val ((beforePullLogs, before, text), logs) = captured
+      assertEquals(beforePullLogs, Vector.empty)
       assertEquals(before, 0)
       assert(text.contains("42"))
-      assertEquals(logs.map(field(_, "event")), Vector.fill(3)(Vector("stream_open", "stream_close")).flatten)
-      assertEquals(logs.filter(field(_, "event") == "stream_close").map(field(_, "outcome")), Vector("completed", "error", "canceled"))
-      assertEquals(logs.take(2).map(field(_, "requestId")).distinct.size, 1)
+      assertEquals(logs.size, 3)
+      logs.foreach(assertCompact)
+      assertEquals(logs.map(field(_, "command")), Vector("stream", "broken", "wait"))
+      assertEquals(logs.map(_.hcursor.get[Option[String]]("error").toOption.flatten), Vector(None, Some("java.lang.IllegalStateException"), None))
       assert(!logs.map(_.noSpaces).mkString.contains("stream-secret"))
   }
 
-  test("cancellation before a response emits one terminal record") {
+  test("cancellation before a response emits one terminal record with null status") {
     for
       entered <- Deferred[IO, Unit]
       app = httpApp {
@@ -394,7 +407,8 @@ class AccessLogSuite extends CatsEffectSuite:
     yield
       val (_, logs) = captured
       assertEquals(logs.size, 1)
-      assertEquals(field(logs.head, "outcome"), "canceled")
+      assertCompact(logs.head)
+      assertEquals(field(logs.head, "command"), "wait")
       assertEquals(logs.head.hcursor.downField("status").focus, Some(Json.Null))
   }
 
@@ -414,11 +428,12 @@ class AccessLogSuite extends CatsEffectSuite:
     }).map { (bodies, logs) =>
       assertEquals(bodies.size, 20)
       assertEquals(logs.size, 20)
-      assertEquals(logs.map(field(_, "requestId")).distinct.size, 20)
-      assertEquals(logs.map(log => params(log).hcursor.get[String]("query.id").toOption.get).toSet, (1 to 20).map(_.toString).toSet)
+      assertEquals(logs.map(log => paramsOpt(log).get.hcursor.get[String]("query.id").toOption.get).toSet, (1 to 20).map(_.toString).toSet)
       logs.foreach { log =>
+        assertCompact(log)
         assert(log.noSpaces.getBytes(UTF_8).length <= 8192)
-        assertEquals(params(log).hcursor.downField("body").get[Boolean]("truncated"), Right(true))
+        assertEquals(paramsOpt(log).get.hcursor.downField("body").get[Boolean]("truncated"), Right(true))
+        assertEquals(log.hcursor.downField("paramsTruncated").focus, None)
       }
     }
   }
@@ -435,6 +450,7 @@ class AccessLogSuite extends CatsEffectSuite:
     capture(app.httpApp(request(s"/many?$query"))).map { (response, logs) =>
       assertEquals(response.status, Status.Ok)
       assertEquals(logs.size, 1)
+      assertCompact(logs.head)
       assert(logs.head.noSpaces.getBytes(UTF_8).length <= 8192)
       assertEquals(logs.head.hcursor.get[Boolean]("paramsTruncated"), Right(true))
     }
@@ -453,8 +469,9 @@ class AccessLogSuite extends CatsEffectSuite:
     }).map { (body, logs) =>
       assert(body.contains("network-secret"))
       assertEquals(logs.size, 1)
+      assertCompact(logs.head)
       assertEquals(field(logs.head, "command"), "read")
-      assertEquals(params(logs.head), Json.obj())
+      assertEquals(paramsOpt(logs.head), None)
       assert(!logs.head.noSpaces.contains("network-secret"))
     }
   }
@@ -480,9 +497,9 @@ class AccessLogSuite extends CatsEffectSuite:
     yield
       val (_, logs) = captured
       assertEquals(logs.size, 2)
-      assertEquals(logs.map(field(_, "source")), Vector("http", "in_process"))
+      logs.foreach(assertCompact)
       assertEquals(
-        logs.map(log => params(log).hcursor.get[String]("query.label").toOption.get),
+        logs.map(log => paramsOpt(log).get.hcursor.get[String]("query.label").toOption.get),
         Vector("http-on", "sdk-on")
       )
   }
