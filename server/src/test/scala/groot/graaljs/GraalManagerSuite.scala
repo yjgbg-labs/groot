@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import framework.rpcDsl.*
 import fs2.concurrent.{Signal, SignallingRef}
 import io.circe.Json
-import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.sql.DriverManager
 import munit.CatsEffectSuite
@@ -40,23 +39,6 @@ class GraalManagerSuite extends CatsEffectSuite:
   private def defaultCfg: Signal[IO, GraalJsConfig] = Signal.constant(GraalJsConfig())
   private def submit(manager: GraalManager, timeout: String = "30s", resource: Map[String, Double] = Map.empty) =
     manager.submit(Source.newBuilder("js", source, "test.js").buildLiteral(), "10s", timeout, Map.empty, resource)
-
-  private def captureGraalStdout[A](run: IO[A]): IO[(A, Vector[Json])] =
-    Resource.make(IO {
-      val previous = System.out
-      val bytes = new ByteArrayOutputStream
-      val stream = new PrintStream(bytes, true, UTF_8)
-      System.setOut(stream)
-      (previous, bytes, stream)
-    }) { (previous, _, stream) => IO { System.setOut(previous); stream.close() } }.use { (_, bytes, _) =>
-      run.map { value =>
-        val records = bytes.toString(UTF_8).linesIterator
-          .flatMap(line => io.circe.parser.parse(line).toOption)
-          .filter(_.hcursor.get[String]("type") == Right("graaljs"))
-          .toVector
-        (value, records)
-      }
-    }
 
   test("completion waiters are independent and observe terminal state only after context cleanup and persistence") {
     temporary.use { home =>
@@ -173,45 +155,37 @@ class GraalManagerSuite extends CatsEffectSuite:
     }
   }
 
-  test("graaljs.result distinguishes undefined, null and structured JSON values, awaits when requested, and logs JSON to stdout") {
+  test("graaljs.result distinguishes undefined, null and structured JSON values and awaits when requested") {
     temporary.use { home =>
       for
         runner <- stub()
-        captured <- captureGraalStdout {
-          GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
-            for
-              tUndef <- submit(manager)
-              tNull <- submit(manager)
-              tObj <- submit(manager)
-              inFlight <- manager.result(tObj.id, wait = false)
-              _ = assertEquals(inFlight.state, "running")
-              _ = assert(!inFlight.hasResult)
-              _ = assertEquals(inFlight.result, None)
-              waiter <- manager.result(tObj.id, wait = true).start
-              _ <- runner.finish(tUndef.id, None)
-              _ <- runner.finish(tNull.id, Some(Json.Null))
-              expectedJson = Json.obj("ok" -> Json.True, "items" -> Json.arr(Json.fromInt(1), Json.fromString("中文🙂")))
-              _ <- runner.finish(tObj.id, Some(expectedJson))
-              awaitedObj <- waiter.joinWithNever.timeout(5.seconds)
-              rUndef <- manager.result(tUndef.id, wait = false)
-              rNull <- manager.result(tNull.id, wait = false)
-            yield (tUndef.id, tNull.id, tObj.id, rUndef, rNull, awaitedObj, expectedJson)
-          }
+        results <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), defaultCfg).use { manager =>
+          for
+            tUndef <- submit(manager)
+            tNull <- submit(manager)
+            tObj <- submit(manager)
+            inFlight <- manager.result(tObj.id, wait = false)
+            _ = assertEquals(inFlight.state, "running")
+            _ = assert(!inFlight.hasResult)
+            _ = assertEquals(inFlight.result, None)
+            waiter <- manager.result(tObj.id, wait = true).start
+            _ <- runner.finish(tUndef.id, None)
+            _ <- runner.finish(tNull.id, Some(Json.Null))
+            expectedJson = Json.obj("ok" -> Json.True, "items" -> Json.arr(Json.fromInt(1), Json.fromString("中文🙂")))
+            _ <- runner.finish(tObj.id, Some(expectedJson))
+            awaitedObj <- waiter.joinWithNever.timeout(5.seconds)
+            rUndef <- manager.result(tUndef.id, wait = false)
+            rNull <- manager.result(tNull.id, wait = false)
+          yield (rUndef, rNull, awaitedObj, expectedJson)
         }
       yield
-        val ((idUndef, idNull, idObj, rUndef, rNull, awaitedObj, expectedJson), logs) = captured
+        val (rUndef, rNull, awaitedObj, expectedJson) = results
         assertEquals(rUndef.hasResult, false)
         assertEquals(rUndef.result, None)
         assertEquals(rNull.hasResult, true)
         assertEquals(rNull.result, Some(Json.Null))
         assertEquals(awaitedObj.hasResult, true)
         assertEquals(awaitedObj.result, Some(expectedJson))
-        val taskEvents = logs.filter(_.hcursor.get[String]("event") == Right("task"))
-        assertEquals(taskEvents.flatMap(_.hcursor.get[String]("taskId").toOption).toSet, Set(idUndef, idNull, idObj))
-        assertEquals(
-          taskEvents.find(_.hcursor.get[String]("taskId") == Right(idObj)).flatMap(_.hcursor.get[Boolean]("hasResult").toOption),
-          Some(true)
-        )
     }
   }
 

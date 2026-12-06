@@ -1,12 +1,11 @@
 package groot.graaljs
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import framework.rpcDsl.*
 import fs2.concurrent.{Signal, SignallingRef}
 import io.circe.Json
-import java.io.{ByteArrayOutputStream, InputStream, PrintStream}
-import java.nio.charset.StandardCharsets.UTF_8
+import java.io.{ByteArrayOutputStream, InputStream}
 import java.util.concurrent.{Callable, CountDownLatch, Executors, TimeUnit}
 import munit.CatsEffectSuite
 import org.graalvm.polyglot.{Context, Engine, SandboxPolicy, Source}
@@ -14,23 +13,6 @@ import scala.concurrent.duration.*
 import GraalTestSupport.*
 
 class GraalRuntimeSuite extends CatsEffectSuite:
-  private def captureGraalStdout[A](run: IO[Vector[Json]] => IO[A]): IO[(A, Vector[Json])] =
-    Resource.make(IO {
-      val previous = System.out
-      val bytes = new ByteArrayOutputStream
-      val stream = new PrintStream(bytes, true, UTF_8)
-      System.setOut(stream)
-      (previous, bytes, stream)
-    }) { (previous, _, stream) => IO { System.setOut(previous); stream.close() } }.use { (_, bytes, _) =>
-      val readRecords = IO {
-        bytes.toString(UTF_8).linesIterator
-          .flatMap(line => io.circe.parser.parse(line).toOption)
-          .toVector
-      }
-      run(readRecords.map(_.filter(_.hcursor.get[String]("type") == Right("graaljs"))))
-        .flatMap(res => readRecords.map(res -> _))
-    }
-
   test("orthogonal isolate limit (engineBytes + maxConcurrent * taskBytes) supports sixteen independent 4 MiB contexts sharing one engine") {
     IO.blocking {
       val cfg = GraalJsConfig()
@@ -70,12 +52,11 @@ class GraalRuntimeSuite extends CatsEffectSuite:
     }
   }
 
-  test("real isolate disables built-in console/print, emits awaited tools.log.* JSON records with taskId, and enforces CPU, wall, heap and result limits") {
+  test("real isolate disables built-in console/print, captures return values, and enforces CPU, wall, heap and result limits") {
     temporary.use { home =>
-      captureGraalStdout { readLogs =>
+      Deferred[IO, Unit].flatMap { ready =>
         val app = httpApp {
-          server { accessLog() }
-          LogRoutes.register(IO.pure(framework.runtime.LogLevel.info))
+          command[Unit]("ready") { handle { ready.complete(()).void } }
         }
         GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), Signal.constant(GraalJsConfig())).use { manager =>
           def run(code: String, cpu: String = "5s", timeout: String = "10s") =
@@ -85,11 +66,6 @@ class GraalRuntimeSuite extends CatsEffectSuite:
             success <- run("""
               if (typeof console !== "undefined") throw new Error("console must be disabled");
               if (typeof print !== "undefined") throw new Error("print must be disabled");
-              await tools.log.debug("filtered debug");
-              await tools.log.info("你好🙂");
-              await tools.log.warn({ step: 2, ok: true });
-              await tools.log.error("boom-detail");
-              await tools.log.info("x".repeat(12000));
               return { answer: 42, ok: true };
             """)
             _ = assertEquals(success.state, "succeeded", success.error.toString)
@@ -123,8 +99,8 @@ class GraalRuntimeSuite extends CatsEffectSuite:
             _ = assertEquals(scriptError.error.map(_.code), Some("script_error"))
             host <- run("Java.type('java.lang.System').exit(0)")
             _ = assertEquals(host.state, "failed")
-            long <- manager.submit(JavaScript.source("await tools.log.info('ready'); while(true) {}"), "30s", "30s")
-            _ <- awaitUntil(readLogs)(_.exists(j => j.hcursor.get[String]("taskId") == Right(long.id) && j.hcursor.get[String]("message") == Right("ready")))
+            long <- manager.submit(JavaScript.source("await tools.ready(); while(true) {}"), "30s", "30s")
+            _ <- ready.get.timeout(5.seconds)
             _ <- manager.cancel(long.id)
             cancelled <- awaitUntil(manager.status(long.id))(_.terminal)
             _ = assertEquals(cancelled.state, "cancelled")
@@ -135,19 +111,8 @@ class GraalRuntimeSuite extends CatsEffectSuite:
             _ = assertEquals(finalTask.result, Some(Json.fromString("still usable")))
             active <- manager.list
             _ = assertEquals(active, Nil)
-          yield success.id
+          yield ()
         }
-      }.map { (successId, allRecords) =>
-        val accessLogs = allRecords.filter(_.hcursor.get[String]("type") == Right("access"))
-        assertEquals(accessLogs, Vector.empty, s"log.* commands must skip AccessLog: $accessLogs")
-        val logs = allRecords.filter(_.hcursor.get[String]("type") == Right("graaljs"))
-        val outForSuccess = logs.filter(j => j.hcursor.get[String]("taskId") == Right(successId) && j.hcursor.get[String]("event") == Right("log"))
-        assertEquals(outForSuccess.flatMap(_.hcursor.get[String]("level").toOption), Vector("info", "warn", "error", "info"))
-        assertEquals(outForSuccess(0).hcursor.get[String]("message"), Right("你好🙂"))
-        assertEquals(outForSuccess(1).hcursor.downField("message").focus, Some(Json.obj("step" -> Json.fromInt(2), "ok" -> Json.True)))
-        assertEquals(outForSuccess(2).hcursor.get[String]("message"), Right("boom-detail"))
-        assertEquals(outForSuccess(3).hcursor.get[Boolean]("truncated"), Right(true))
-        assert(logs.forall(_.noSpaces.getBytes(UTF_8).length <= 8192))
       }
     }.timeout(45.seconds)
   }

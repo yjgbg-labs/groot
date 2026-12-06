@@ -188,7 +188,6 @@ final class GraalManager private (
         hasResult = result.result.isDefined
       )
       _ <- store.saveTerminal(finished, result.result)
-      _ <- GraalLog.task(finished)
       _ <- completions.get(task.id).traverse_(_.complete(Right(finished)).void)
       _ <- IO { completions -= task.id; sources -= task.id; contexts -= task.id }
     yield ()

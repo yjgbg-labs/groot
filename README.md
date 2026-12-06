@@ -445,7 +445,7 @@ groot graaljs cancel --id gjs_xxx
   - `resources`：通用命名逻辑资源总容量映射（默认空映射，支持任意非负有限数值令牌如 `adb`、`cpu` 等）；任务（含 `graaljs submit`、`schedule`、`notify.when`）可声明 `resource`，排队扫描允许无冲突任务跳过队头，但会将被跳过任务声明的资源预留计入已占用量，防止饿死队头。
   - 堆外 Isolate 总内存硬上限为 `engine.MaxIsolateMemory = engineBytes + maxConcurrent * taskBytes`（默认 `128 MiB`），热更新变更时引用计数平滑轮换 Isolate，不中断在途脚本。
 - 使用 `SandboxPolicy.ISOLATED`；Context 隔离脚本状态。宿主文件、网络、Java 类、线程和进程访问受限。
-  禁用内置 `console` / `print`（`js.console=false`、`js.print=false`），支持 JavaScript、顶层 `await`、顶层 `return` 以及 `tools.log.{debug,info,warn,error}` 结构化日志命令，执行结束后释放 Context。
+  禁用内置 `console` / `print`（`js.console=false`、`js.print=false`），支持 JavaScript、顶层 `await`、顶层 `return` 以及独立的 `tools.log.{trace,debug,info,warn,error}` 日志命令组，执行结束后释放 Context。
 - 队列最多等待 1024 个任务，满时返回 429；脚本与 JSON 返回值大小上限均为 1 MiB（返回值超限记为 `result_limit`）。
 
 任务状态为 `queued → running → succeeded/failed`，运行时取消先进入 `cancelling`，Context
@@ -454,11 +454,10 @@ groot graaljs cancel --id gjs_xxx
 `result` 默认等待任务完成后返回结构化 JSON 返回值（`wait=false` 时立即返回当前状态）。
 CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码。
 
-脚本通过 `await tools.log.info(...)`（或 `debug`/`warn`/`error`，支持任意字符串或 JSON 值，运行时自动注入当前任务的 `taskId`，遵循 `log.level` 过滤并跳过 `AccessLog`）输出日志，与任务终态摘要一起以与 `AccessLog` 一致的单行 JSON（上限 8 KiB）写入服务端标准输出，由 `systemd`/`journald` 采集：
+脚本需要打日志时，直接 `await` 独立模块 `server/src/main/scala/groot/log` 声明的 `commands("log")`（`tools.log.{trace,debug,info,warn,error}`，仅 `exposeOn(graaljs)`）：支持传入任意字符串或 JSON 值，运行时自动注入当前任务的 `taskId`、遵循 `log.level` 过滤并跳过 `AccessLog`，以与 `AccessLog` 一致的单行 JSON（上限 8 KiB）写入服务端标准输出，由 `systemd`/`journald` 采集：
 
 ```json
-{"type":"graaljs","event":"log","time":"2026-12-06T01:00:00Z","taskId":"gjs_xxx","level":"info","message":"你好"}
-{"type":"graaljs","event":"task","time":"2026-12-06T01:00:00Z","taskId":"gjs_xxx","state":"succeeded","cpuTimeMs":18.42,"runTimeMs":70.1,"elapsedTimeMs":73.81,"hasResult":true}
+{"type":"log","time":"2026-12-06T01:00:00Z","level":"info","taskId":"gjs_xxx","message":"你好"}
 ```
 
 `cpuTimeMs` 是专用执行线程从启动到 Context 清理完成的 CPU 时间，包含该线程上的初始化和宿主回调，

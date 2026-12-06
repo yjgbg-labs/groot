@@ -6,7 +6,8 @@ import framework.rpcDsl.*
 import framework.runtime.{DynamicServer, Logging}
 import framework.validation.Contracts
 import groot.config.{ApplicationConfig, ConfigLoader}
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, LogRoutes}
+import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager}
+import groot.log.{LogRoutes, LogService}
 import groot.schedule.{Scheduler, ScheduleRoutes, Store}
 import groot.sqlite.{SqliteRoutes, SqliteService}
 import groot.http.{HttpRoutes, HttpService}
@@ -90,7 +91,7 @@ object Main extends IOApp.Simple:
 
         ScheduleRoutes.register(scheduler)
         GraalJsRoutes.register(graaljs)
-        LogRoutes.register(readCfg.map(_.log.level))
+        LogRoutes.register(new LogService(readCfg.map(_.log)))
         SqliteRoutes.register(sqlite)
         HttpRoutes.register(http)
         FsRoutes.register(new FsService(readCfg.map(_.fs)))
