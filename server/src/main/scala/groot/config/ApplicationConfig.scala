@@ -13,6 +13,7 @@ import groot.fxtwitter.FxTwitterConfig
 import groot.github.GitHubConfig
 import groot.graaljs.GraalJsConfig
 import groot.http.HttpConfig
+import groot.kube.KubeConfig
 import groot.kv.KvConfig
 import groot.mihomo.MihomoConfig
 import groot.mijia.MijiaConfig
@@ -46,7 +47,8 @@ final case class ApplicationConfig(
     cloudflare: CloudflareConfig = CloudflareConfig(),
     okx: OkxConfig = OkxConfig(),
     mijia: MijiaConfig = MijiaConfig(),
-    autobot: AutobotConfig = AutobotConfig()
+    autobot: AutobotConfig = AutobotConfig(),
+    kube: KubeConfig = KubeConfig()
 ) derives JsonModel, Validator
 
 object ApplicationConfig:
