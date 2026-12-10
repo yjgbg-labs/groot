@@ -293,36 +293,42 @@ final class KubeService private (
 
   private def loadKubeconfig(cfg: KubeConfig): IO[ParsedKubeconfig] =
     val explicitPaths = cfg.kubeconfig.split(java.io.File.pathSeparatorChar).map(_.trim).filter(_.nonEmpty).toVector
-    if explicitPaths.nonEmpty then
-      IO.blocking {
-        val parsed = explicitPaths.map { raw =>
-          val p = expandHome(raw)
-          if !Files.isRegularFile(p) then
-            throw KubeFailure("invalid_kube", s"Configured kubeconfig file not found: $p")
-          val content = Files.readString(p, UTF_8)
-          KubeConfigParser.parse(content, Option(p.getParent), Some(p))
+    IO.blocking {
+      val existingExplicit = explicitPaths.map(expandHome).filter(Files.isRegularFile(_))
+      if existingExplicit.nonEmpty then
+        val parsed = existingExplicit.map { p =>
+          KubeConfigParser.parse(Files.readString(p, UTF_8), Option(p.getParent), Some(p))
         }
-        KubeConfigParser.merge(parsed)
-      }
-    else
-      val defaultFile = Path.of(sys.props("user.home"), ".kube", "config")
-      IO.blocking(Files.isRegularFile(defaultFile)).flatMap {
-        case true =>
-          IO.blocking {
-            val content = Files.readString(defaultFile, UTF_8)
-            KubeConfigParser.parse(content, Option(defaultFile.getParent), Some(defaultFile))
-          }
-        case false =>
-          runProcess(Vector(cfg.microk8sBinary, "config"), timeout = 15.seconds).flatMap { res =>
-            if res.exitCode != 0 || res.stdout.trim.isEmpty then
-              IO.raiseError(KubeFailure(
-                "invalid_kube",
-                s"No ~/.kube/config found and '${cfg.microk8sBinary} config' failed: ${res.stderr.trim}"
-              ))
-            else
-              IO(KubeConfigParser.parse(res.stdout, baseDir = None, sourcePath = None))
-          }
-      }
+        Right(KubeConfigParser.merge(parsed))
+      else
+        val fallbackCandidates = Vector(
+          Path.of(sys.props("user.home"), ".kube", "config"),
+          sys.env.get("KUBE_MICROK8S_CONFIG").map(_.trim).filter(_.nonEmpty).map(expandHome).getOrElse(
+            Path.of("/var/snap/microk8s/current/credentials/client.config")
+          )
+        ).distinct
+        fallbackCandidates.find(p => Files.isRegularFile(p) && Files.isReadable(p)) match
+          case Some(p) =>
+            Right(KubeConfigParser.parse(Files.readString(p, UTF_8), Option(p.getParent), Some(p)))
+          case None =>
+            Left(explicitPaths)
+    }.flatMap {
+      case Right(parsed) => IO.pure(parsed)
+      case Left(missingExplicit) =>
+        val microk8sBin = resolveMicrok8sBinary(cfg)
+        runProcess(Vector(microk8sBin, "config"), timeout = 15.seconds).attempt.flatMap {
+          case Right(res) if res.exitCode == 0 && res.stdout.trim.nonEmpty =>
+            IO(KubeConfigParser.parse(res.stdout, baseDir = None, sourcePath = None))
+          case other =>
+            val detail = other match
+              case Right(r) => r.stderr.trim
+              case Left(e)  => e.getMessage
+            val hint =
+              if missingExplicit.nonEmpty then s"Configured kubeconfig not found (${missingExplicit.mkString(", ")})"
+              else "No ~/.kube/config found"
+            IO.raiseError(KubeFailure("invalid_kube", s"$hint and '$microk8sBin config' failed: $detail"))
+        }
+    }
 
   private def createKubeconfigForLongLived(resolved: ResolvedKubeContext): IO[Option[Path]] =
     resolved.sourcePath match
@@ -336,14 +342,22 @@ final class KubeService private (
     tmp
   }
 
+  private def resolveMicrok8sBinary(cfg: KubeConfig): String =
+    findExecutable(cfg.microk8sBinary)
+      .orElse(if cfg.microk8sBinary == "microk8s" then findExecutable("/snap/bin/microk8s") else None)
+      .map(_.toString)
+      .getOrElse(cfg.microk8sBinary)
+
   private def resolveKubectlCommand(cfg: KubeConfig): IO[Vector[String]] =
     val explicit = cfg.kubectlBinary.trim
     if explicit.nonEmpty then IO.pure(explicit.split("\\s+").toVector)
     else
       IO.blocking {
         if findExecutable("kubectl").isDefined then Vector("kubectl")
-        else if findExecutable(cfg.microk8sBinary).isDefined then Vector(cfg.microk8sBinary, "kubectl")
-        else throw KubeFailure("invalid_kube", s"Neither 'kubectl' nor '${cfg.microk8sBinary}' found on PATH; set kube.kubectlBinary")
+        else
+          val mk8s = resolveMicrok8sBinary(cfg)
+          if findExecutable(mk8s).isDefined then Vector(mk8s, "kubectl")
+          else throw KubeFailure("invalid_kube", s"Neither 'kubectl' nor '${cfg.microk8sBinary}' found on PATH; set kube.kubectlBinary")
       }
 
   private def ensureWritable(cfg: KubeConfig, op: String): IO[Unit] =
