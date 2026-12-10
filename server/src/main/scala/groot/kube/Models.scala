@@ -8,10 +8,10 @@ import java.util.Locale
 final case class KubeConfig(
     kubeconfig: String = sys.env.getOrElse("KUBECONFIG", "").trim,
     defaultContext: String = sys.env.getOrElse("KUBE_DEFAULT_CONTEXT", "").trim,
-    @nonBlank kappBinary: String =
-      sys.env.get("KUBE_KAPP_BINARY").map(_.trim).filter(_.nonEmpty).getOrElse("kapp"),
-    @nonBlank kappNamespace: String =
-      sys.env.get("KUBE_KAPP_NAMESPACE").map(_.trim).filter(_.nonEmpty).getOrElse("default"),
+    @nonBlank appNamespace: String =
+      sys.env.get("KUBE_APP_NAMESPACE").map(_.trim).filter(_.nonEmpty).getOrElse("default"),
+    @nonBlank fieldManager: String =
+      sys.env.get("KUBE_FIELD_MANAGER").map(_.trim).filter(_.nonEmpty).getOrElse("groot-kube"),
     kubectlBinary: String = sys.env.getOrElse("KUBE_KUBECTL_BINARY", "").trim,
     @nonBlank microk8sBinary: String =
       sys.env.get("KUBE_MICROK8S_BINARY").map(_.trim).filter(_.nonEmpty).getOrElse("microk8s"),
@@ -22,7 +22,7 @@ final case class KubeConfig(
     controlPolicy: String =
       sys.env.get("KUBE_CONTROL_POLICY").map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("allow"),
     @duration timeout: String = "30s",
-    @duration kappTimeout: String = "5m",
+    @duration syncTimeout: String = "5m",
     @duration portForwardStartupTimeout: String = "15s",
     @range(1024L, 67108864L) maxResponseBytes: Int = 4 * 1024 * 1024,
     @range(1L, 256L) maxPortForwards: Int = 32
@@ -39,44 +39,84 @@ final case class KubeContextSummary(
     current: Boolean = false
 ) derives Codec.AsObject, JsonModel
 
+final case class AppResourceRef(
+    apiVersion: String,
+    kind: String,
+    namespace: Option[String] = None,
+    name: String
+) derives Codec.AsObject, JsonModel
+
 final case class KubeManifestRequest(
     app: String,
     resources: Json,
     context: Option[String] = None,
     namespace: Option[String] = None,
     diffMask: Boolean = true,
+    prune: Boolean = true,
     waitReady: Boolean = true,
     waitTimeout: Option[String] = None
 ) derives JsonModel
 
-final case class KubeKappResult(
+final case class KubeAppChangeSummary(
+    create: Int = 0,
+    update: Int = 0,
+    delete: Int = 0,
+    unchanged: Int = 0
+) derives Codec.AsObject, JsonModel
+
+final case class KubeResourceChange(
+    apiVersion: String,
+    kind: String,
+    namespace: Option[String] = None,
+    name: String,
+    action: String,
+    changedPaths: Vector[String] = Vector.empty
+) derives Codec.AsObject, JsonModel
+
+final case class KubeAppSyncResult(
     app: String,
     namespace: String,
     context: Option[String] = None,
     dryRun: Boolean = false,
-    exitCode: Int = 0,
     changed: Boolean = false,
     resourceCount: Int = 0,
-    stdout: String = "",
-    stderr: String = ""
+    summary: KubeAppChangeSummary = KubeAppChangeSummary(),
+    changes: Vector[KubeResourceChange] = Vector.empty,
+    ready: Boolean = true
 ) derives Codec.AsObject, JsonModel
 
-final case class KubeStatusResult(
-    app: Option[String] = None,
-    namespace: String,
-    context: Option[String] = None,
-    items: Vector[Json] = Vector.empty,
-    rawOutput: String = ""
-) derives Codec.AsObject, JsonModel
-
-final case class KubeDeleteResult(
+final case class KubeAppSummary(
     app: String,
     namespace: String,
     context: Option[String] = None,
-    exitCode: Int = 0,
-    deleted: Boolean = false,
-    stdout: String = "",
-    stderr: String = ""
+    resourceCount: Int = 0,
+    updatedAt: Option[String] = None
+) derives Codec.AsObject, JsonModel
+
+final case class KubeResourceStatus(
+    apiVersion: String,
+    kind: String,
+    namespace: Option[String] = None,
+    name: String,
+    exists: Boolean = true,
+    ready: Boolean = true,
+    message: Option[String] = None
+) derives Codec.AsObject, JsonModel
+
+final case class KubeAppStatusResult(
+    app: String,
+    namespace: String,
+    context: Option[String] = None,
+    updatedAt: Option[String] = None,
+    ready: Boolean = true,
+    resources: Vector[KubeResourceStatus] = Vector.empty
+) derives Codec.AsObject, JsonModel
+
+final case class KubeAppDeleteResult(
+    app: String,
+    namespace: String,
+    context: Option[String] = None,
+    deleted: Vector[AppResourceRef] = Vector.empty
 ) derives Codec.AsObject, JsonModel
 
 final case class KubeRestRequest(

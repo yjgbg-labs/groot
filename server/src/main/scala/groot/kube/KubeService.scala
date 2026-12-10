@@ -4,13 +4,12 @@ import cats.effect.{Deferred, FiberIO, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.validation.Contracts
 import io.circe.Json
-import io.circe.parser.parse as parseJson
 import java.io.{BufferedReader, InputStream, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
-import java.util.{Locale, UUID}
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -25,6 +24,7 @@ final private case class ManagedPortForward(
 final class KubeService private (
     config: IO[KubeConfig],
     client: KubeClient,
+    appEngine: KubeAppEngine,
     forwards: Ref[IO, Map[String, ManagedPortForward]]
 ):
   import KubeService.*
@@ -35,84 +35,58 @@ final class KubeService private (
       parsed <- loadKubeconfig(cfg)
     yield parsed.contextSummaries
 
-  def diff(req: KubeManifestRequest): IO[KubeKappResult] =
-    runKappSync(req, dryRun = true)
-
-  def sync(req: KubeManifestRequest): IO[KubeKappResult] =
-    for
-      cfg <- config
-      _ <- ensureWritable(cfg, "kube.sync")
-      res <- runKappSync(req, dryRun = false)
-    yield res
-
-  def appList(context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
-    runKappStatus(app = None, context = context, namespace = namespace)
-
-  def status(app: String, context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
-    validateAppName(app).flatMap(cleanApp => runKappStatus(app = Some(cleanApp), context = context, namespace = namespace))
-
-  private def runKappStatus(app: Option[String], context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
+  def appList(context: Option[String], namespace: Option[String]): IO[Vector[KubeAppSummary]] =
     for
       cfg <- config
       parsed <- loadKubeconfig(cfg)
       resolved <- IO(parsed.resolve(context, cfg.defaultContext))
-      kappNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.kappNamespace)
-      args = app match
-        case Some(name) =>
-          Vector("inspect", "-a", name, "--status", "--json", "-n", kappNs)
-        case None =>
-          Vector("ls", "--json", "-n", kappNs)
-      procRes <- withKubeconfigFile(resolved) { kcPath =>
-        val fullArgs = Vector(cfg.kappBinary) ++ args ++ Vector("--kubeconfig", kcPath.toString, "--kubeconfig-context", resolved.name)
-        runProcess(fullArgs, stdin = None, timeout = Contracts.parseDuration(cfg.kappTimeout))
-      }
-      _ <-
-        if procRes.exitCode != 0 then
-          IO.raiseError(mapKappError(if app.isDefined then "status" else "ls", procRes))
-        else IO.unit
-      items = extractKappJsonRows(procRes.stdout)
-    yield KubeStatusResult(
-      app = app,
-      namespace = kappNs,
-      context = Some(resolved.name),
-      items = items,
-      rawOutput = procRes.stdout
-    )
+      appNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.appNamespace)
+      apps <- appEngine.listApps(resolved, appNs, cfg)
+    yield apps
 
-  def delete(app: String, context: Option[String], namespace: Option[String], waitReady: Boolean): IO[KubeDeleteResult] =
+  def diff(req: KubeManifestRequest): IO[KubeAppSyncResult] =
     for
       cfg <- config
-      _ <- ensureWritable(cfg, "kube.delete")
+      cleanApp <- validateAppName(req.app)
+      docs <- IO(normalizeManifests(req.resources))
+      parsed <- loadKubeconfig(cfg)
+      resolved <- IO(parsed.resolve(req.context, cfg.defaultContext))
+      appNs = req.namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.appNamespace)
+      res <- appEngine.diff(resolved, cleanApp, docs, appNs, req.diffMask, req.prune, cfg)
+    yield res
+
+  def sync(req: KubeManifestRequest): IO[KubeAppSyncResult] =
+    for
+      cfg <- config
+      _ <- ensureWritable(cfg, "kube.app.sync")
+      cleanApp <- validateAppName(req.app)
+      docs <- IO(normalizeManifests(req.resources))
+      parsed <- loadKubeconfig(cfg)
+      resolved <- IO(parsed.resolve(req.context, cfg.defaultContext))
+      appNs = req.namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.appNamespace)
+      res <- appEngine.sync(resolved, cleanApp, docs, appNs, req.diffMask, req.prune, req.waitReady, req.waitTimeout, cfg)
+    yield res
+
+  def status(app: String, context: Option[String], namespace: Option[String]): IO[KubeAppStatusResult] =
+    for
+      cfg <- config
       cleanApp <- validateAppName(app)
       parsed <- loadKubeconfig(cfg)
       resolved <- IO(parsed.resolve(context, cfg.defaultContext))
-      kappNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.kappNamespace)
-      procRes <- withKubeconfigFile(resolved) { kcPath =>
-        val args = Vector(
-          cfg.kappBinary,
-          "delete",
-          "-a", cleanApp,
-          "-n", kappNs,
-          "--yes",
-          s"--wait=$waitReady",
-          "--kubeconfig", kcPath.toString,
-          "--kubeconfig-context", resolved.name
-        )
-        runProcess(args, stdin = None, timeout = Contracts.parseDuration(cfg.kappTimeout))
-      }
-      _ <-
-        if procRes.exitCode != 0 then
-          IO.raiseError(mapKappError("delete", procRes))
-        else IO.unit
-    yield KubeDeleteResult(
-      app = cleanApp,
-      namespace = kappNs,
-      context = Some(resolved.name),
-      exitCode = procRes.exitCode,
-      deleted = true,
-      stdout = procRes.stdout,
-      stderr = procRes.stderr
-    )
+      appNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.appNamespace)
+      res <- appEngine.status(resolved, cleanApp, appNs, cfg)
+    yield res
+
+  def delete(app: String, context: Option[String], namespace: Option[String]): IO[KubeAppDeleteResult] =
+    for
+      cfg <- config
+      _ <- ensureWritable(cfg, "kube.app.delete")
+      cleanApp <- validateAppName(app)
+      parsed <- loadKubeconfig(cfg)
+      resolved <- IO(parsed.resolve(context, cfg.defaultContext))
+      appNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.appNamespace)
+      res <- appEngine.deleteApp(resolved, cleanApp, appNs, cfg)
+    yield res
 
   def rest(req: KubeRestRequest): IO[KubeRestResponse] =
     for
@@ -317,55 +291,6 @@ final class KubeService private (
       _ <- forwards.update(_.updated(id, ManagedPortForward(info, process, tempKc, Some(monitor))))
     yield info
 
-  private def runKappSync(req: KubeManifestRequest, dryRun: Boolean): IO[KubeKappResult] =
-    for
-      cfg <- config
-      cleanApp <- validateAppName(req.app)
-      docs <- IO(normalizeManifests(req.resources))
-      parsed <- loadKubeconfig(cfg)
-      resolved <- IO(parsed.resolve(req.context, cfg.defaultContext))
-      kappNs = req.namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.kappNamespace)
-      yamlInput = docs.map(_.noSpaces).mkString("\n---\n") + "\n"
-      procRes <- withKubeconfigFile(resolved) { kcPath =>
-        val base = Vector(
-          cfg.kappBinary,
-          "deploy",
-          "-a", cleanApp,
-          "-n", kappNs,
-          "-f", "-",
-          "--diff-changes",
-          s"--diff-mask=${req.diffMask}",
-          "--kubeconfig", kcPath.toString,
-          "--kubeconfig-context", resolved.name
-        )
-        val modeFlags =
-          if dryRun then Vector("--diff-run", "--diff-exit-status")
-          else
-            val waitFlag = Vector("--yes", s"--wait=${req.waitReady}")
-            val wt = req.waitTimeout.map(_.trim).filter(_.nonEmpty).map(t => Vector(s"--wait-timeout=$t")).getOrElse(Vector.empty)
-            waitFlag ++ wt
-        runProcess(base ++ modeFlags, stdin = Some(yamlInput), timeout = Contracts.parseDuration(cfg.kappTimeout))
-      }
-      result <-
-        if dryRun then
-          // kapp deploy --diff-run --diff-exit-status exits: 2 = no changes, 3 = changes, 0 = ok, 1 = error
-          procRes.exitCode match
-            case 2 =>
-              IO.pure(KubeKappResult(cleanApp, kappNs, Some(resolved.name), dryRun = true, exitCode = 0, changed = false, resourceCount = docs.size, stdout = procRes.stdout, stderr = procRes.stderr))
-            case 3 =>
-              IO.pure(KubeKappResult(cleanApp, kappNs, Some(resolved.name), dryRun = true, exitCode = 0, changed = true, resourceCount = docs.size, stdout = procRes.stdout, stderr = procRes.stderr))
-            case 0 =>
-              val changed = !procRes.stdout.contains("No changes") && !procRes.stdout.contains("0 create, 0 delete, 0 update")
-              IO.pure(KubeKappResult(cleanApp, kappNs, Some(resolved.name), dryRun = true, exitCode = 0, changed = changed, resourceCount = docs.size, stdout = procRes.stdout, stderr = procRes.stderr))
-            case _ =>
-              IO.raiseError(mapKappError("diff", procRes))
-        else if procRes.exitCode != 0 then
-          IO.raiseError(mapKappError("sync", procRes))
-        else
-          val changed = !procRes.stdout.contains("No changes") && !procRes.stdout.contains("0 create, 0 delete, 0 update")
-          IO.pure(KubeKappResult(cleanApp, kappNs, Some(resolved.name), dryRun = false, exitCode = 0, changed = changed, resourceCount = docs.size, stdout = procRes.stdout, stderr = procRes.stderr))
-    yield result
-
   private def loadKubeconfig(cfg: KubeConfig): IO[ParsedKubeconfig] =
     val explicitPaths = cfg.kubeconfig.split(java.io.File.pathSeparatorChar).map(_.trim).filter(_.nonEmpty).toVector
     if explicitPaths.nonEmpty then
@@ -388,7 +313,7 @@ final class KubeService private (
             KubeConfigParser.parse(content, Option(defaultFile.getParent), Some(defaultFile))
           }
         case false =>
-          runProcess(Vector(cfg.microk8sBinary, "config"), stdin = None, timeout = 15.seconds).flatMap { res =>
+          runProcess(Vector(cfg.microk8sBinary, "config"), timeout = 15.seconds).flatMap { res =>
             if res.exitCode != 0 || res.stdout.trim.isEmpty then
               IO.raiseError(KubeFailure(
                 "invalid_kube",
@@ -398,12 +323,6 @@ final class KubeService private (
               IO(KubeConfigParser.parse(res.stdout, baseDir = None, sourcePath = None))
           }
       }
-
-  private def withKubeconfigFile[A](resolved: ResolvedKubeContext)(use: Path => IO[A]): IO[A] =
-    resolved.sourcePath match
-      case Some(existing) => use(existing)
-      case None =>
-        Resource.make(writeTempKubeconfig(resolved.rawYaml))(p => IO.blocking(Files.deleteIfExists(p)).attempt.void).use(use)
 
   private def createKubeconfigForLongLived(resolved: ResolvedKubeContext): IO[Option[Path]] =
     resolved.sourcePath match
@@ -441,8 +360,9 @@ object KubeService:
   def resource(config: IO[KubeConfig]): Resource[IO, KubeService] =
     for
       client <- KubeClient.resource
+      appEngine = new KubeAppEngine(client)
       forwards <- Resource.eval(Ref.of[IO, Map[String, ManagedPortForward]](Map.empty))
-      svc <- Resource.make(IO(new KubeService(config, client, forwards)))(_.shutdownAll)
+      svc <- Resource.make(IO(new KubeService(config, client, appEngine, forwards)))(_.shutdownAll)
     yield svc
 
   private[kube] def normalizeManifests(resources: Json): Vector[Json] =
@@ -474,28 +394,11 @@ object KubeService:
   private def validateAppName(app: String): IO[String] = IO {
     val clean = Option(app).map(_.trim).getOrElse("")
     if clean.isEmpty || !NamePattern.matches(clean) then
-      throw KubeFailure("invalid_kube", s"Invalid kapp app name '$clean' (expected DNS label matching [a-z0-9-])")
+      throw KubeFailure("invalid_kube", s"Invalid app name '$clean' (expected DNS label matching [a-z0-9-])")
     clean
   }
 
-  private def extractKappJsonRows(stdout: String): Vector[Json] =
-    parseJson(stdout).toOption.flatMap { json =>
-      json.hcursor.downField("Tables").downArray.downField("Rows").as[Vector[Json]].toOption
-    }.getOrElse(Vector.empty)
-
-  private def mapKappError(op: String, res: ProcessOutput): KubeFailure =
-    val detail = Option(res.stderr.trim).filter(_.nonEmpty).orElse(Option(res.stdout.trim).filter(_.nonEmpty))
-      .getOrElse(s"exit code ${res.exitCode}")
-    val lower = detail.toLowerCase(Locale.ROOT)
-    val code =
-      if lower.contains("not found") || lower.contains("does not exist") then "kube_not_found"
-      else if lower.contains("unauthorized") then "kube_unauthenticated"
-      else if lower.contains("forbidden") then "kube_forbidden"
-      else if lower.contains("conflict") then "kube_conflict"
-      else "kube_upstream"
-    KubeFailure(code, s"kapp $op failed (exit ${res.exitCode}): $detail")
-
-  private def runProcess(cmd: Vector[String], stdin: Option[String], timeout: FiniteDuration): IO[ProcessOutput] =
+  private def runProcess(cmd: Vector[String], timeout: FiniteDuration): IO[ProcessOutput] =
     IO.blocking {
       val pb = new ProcessBuilder(cmd.asJava)
       pb.redirectErrorStream(false)
@@ -505,13 +408,6 @@ object KubeService:
           case e: Throwable =>
             throw KubeFailure("invalid_kube", s"Failed to execute '${cmd.headOption.getOrElse("")}': ${e.getMessage}")
       try
-        stdin.foreach { input =>
-          val os = proc.getOutputStream
-          try
-            os.write(input.getBytes(UTF_8))
-            os.flush()
-          finally os.close()
-        }
         val stdoutFuture = new java.util.concurrent.CompletableFuture[String]()
         val stderrFuture = new java.util.concurrent.CompletableFuture[String]()
         val tOut = new Thread((() => {

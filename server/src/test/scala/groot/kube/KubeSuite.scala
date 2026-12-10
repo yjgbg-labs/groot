@@ -6,7 +6,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.config.{ApplicationConfig, ConfigLoader}
 import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
-import io.circe.Json
+import io.circe.{Json, JsonObject}
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
 import java.nio.charset.StandardCharsets.UTF_8
@@ -18,7 +18,6 @@ import munit.CatsEffectSuite
 import org.http4s.{Header, Headers, HttpApp, Method, Response, Status, Uri}
 import org.http4s.ember.server.EmberServerBuilder
 import org.typelevel.ci.CIString
-import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class KubeSuite extends CatsEffectSuite:
@@ -77,17 +76,95 @@ class KubeSuite extends CatsEffectSuite:
 
   private def j(raw: String): Json = parse(raw).fold(throw _, identity)
 
-  private def jsonResp(status: Status, body: String): Response[IO] =
+  private def jsonResp(status: Status, body: Json): Response[IO] =
     Response[IO](status = status, headers = Headers(Header.Raw(CIString("Content-Type"), "application/json")))
-      .withEntity(j(body).noSpaces)
+      .withEntity(body.noSpaces)
+
+  private def jsonRespStr(status: Status, body: String): Response[IO] =
+    jsonResp(status, j(body))
+
+  /** Stateful in-memory Kubernetes API server mock supporting discovery, GET, SSA PATCH (with dryRun) and DELETE. */
+  private def mockK8sApi(storeRef: Ref[IO, Map[String, Json]], applyOrderRef: Ref[IO, Vector[String]]): HttpApp[IO] =
+    HttpApp[IO] { req =>
+      val path = req.uri.path.renderString
+      val dryRun = req.uri.params.get("dryRun").contains("All")
+      (req.method, path) match
+        case (Method.GET, "/version") =>
+          IO.pure(jsonRespStr(Status.Ok, """{"version":"v1.32.13"}"""))
+        case (Method.GET, "/api/v1") =>
+          IO.pure(jsonRespStr(
+            Status.Ok,
+            """{"resources":[
+              |{"name":"namespaces","kind":"Namespace","namespaced":false},
+              |{"name":"configmaps","kind":"ConfigMap","namespaced":true},
+              |{"name":"secrets","kind":"Secret","namespaced":true},
+              |{"name":"services","kind":"Service","namespaced":true},
+              |{"name":"pods","kind":"Pod","namespaced":true}
+              |]}""".stripMargin
+          ))
+        case (Method.GET, "/apis") =>
+          IO.pure(jsonRespStr(Status.Ok, """{"groups":[{"name":"apps","versions":[{"groupVersion":"apps/v1"}]}]}"""))
+        case (Method.GET, "/apis/apps/v1") =>
+          IO.pure(jsonRespStr(
+            Status.Ok,
+            """{"resources":[{"name":"deployments","kind":"Deployment","namespaced":true}]}"""
+          ))
+        case (Method.GET, p) if p.endsWith("/configmaps") =>
+          val labelSel = req.uri.params.get("labelSelector")
+          storeRef.get.map { store =>
+            val prefix = p + "/"
+            val items = store.collect {
+              case (k, v) if k.startsWith(prefix) =>
+                val matches = labelSel match
+                  case Some("groot.app/inventory=true") =>
+                    v.hcursor.downField("metadata").downField("labels").get[String]("groot.app/inventory").contains("true")
+                  case _ => true
+                if matches then Some(v) else None
+            }.flatten.toVector
+            jsonResp(Status.Ok, Json.obj("kind" -> Json.fromString("ConfigMapList"), "items" -> Json.fromValues(items)))
+          }
+        case (Method.GET, p) =>
+          storeRef.get.map { store =>
+            store.get(p) match
+              case Some(doc) => jsonResp(Status.Ok, doc)
+              case None      => jsonRespStr(Status.NotFound, """{"kind":"Status","status":"Failure","code":404,"message":"not found"}""")
+          }
+        case (Method.PATCH, p) =>
+          req.bodyText.compile.string.flatMap { raw =>
+            val doc = j(raw)
+            // Attach ready status for Deployments to simulate live K8s controller
+            val withStatus =
+              if doc.hcursor.get[String]("kind").contains("Deployment") then
+                val replicas = doc.hcursor.downField("spec").get[Int]("replicas").getOrElse(1)
+                Json.fromJsonObject(
+                  doc.asObject.getOrElse(JsonObject.empty).add(
+                    "status",
+                    Json.obj("readyReplicas" -> Json.fromInt(replicas), "updatedReplicas" -> Json.fromInt(replicas))
+                  )
+                )
+              else doc
+            if dryRun then IO.pure(jsonResp(Status.Ok, withStatus))
+            else
+              applyOrderRef.update(_ :+ p) *>
+                storeRef.update(_.updated(p, withStatus)) *>
+                IO.pure(jsonResp(Status.Ok, withStatus))
+          }
+        case (Method.DELETE, p) =>
+          storeRef.modify { store =>
+            if store.contains(p) then (store - p, jsonRespStr(Status.Ok, """{"kind":"Status","status":"Success"}"""))
+            else (store, jsonRespStr(Status.NotFound, """{"kind":"Status","status":"Failure","code":404}"""))
+          }
+        case _ =>
+          IO.pure(jsonRespStr(Status.NotFound, """{"kind":"Status","status":"Failure","code":404}"""))
+    }
 
   test("KubeConfig Validator and HOCON loader enforce policy, timeouts and bounds") {
     val valid = KubeConfig(
-      kappBinary = "kapp",
-      kappNamespace = "default",
+      appNamespace = "default",
+      fieldManager = "groot-kube",
       controlPolicy = "readonly",
       timeout = "20s",
-      kappTimeout = "3m",
+      syncTimeout = "3m",
       portForwardStartupTimeout = "10s",
       maxResponseBytes = 2 * 1024 * 1024,
       maxPortForwards = 16
@@ -99,7 +176,8 @@ class KubeSuite extends CatsEffectSuite:
 
     val hocon =
       """kube {
-        |  kappNamespace = "gitops"
+        |  appNamespace = "gitops"
+        |  fieldManager = "custom-mgr"
         |  controlPolicy = "readonly"
         |  timeout = 45s
         |  maxResponseBytes = 8MiB
@@ -107,7 +185,8 @@ class KubeSuite extends CatsEffectSuite:
         |}
         |""".stripMargin
     val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
-    assertEquals(loaded.kube.kappNamespace, "gitops")
+    assertEquals(loaded.kube.appNamespace, "gitops")
+    assertEquals(loaded.kube.fieldManager, "custom-mgr")
     assertEquals(loaded.kube.controlPolicy, "readonly")
     assertEquals(loaded.kube.timeout, "45s")
     assertEquals(loaded.kube.maxResponseBytes, 8 * 1024 * 1024)
@@ -178,7 +257,7 @@ class KubeSuite extends CatsEffectSuite:
     intercept[KubeFailure](KubeService.normalizeManifests(j("""{"metadata":{"name":"missing-kind"}}""")))
   }
 
-  test("kube.rest executes authenticated GET/POST/PATCH against K8s API and enforces readonly controlPolicy") {
+  test("kube.rest executes authenticated GET/PATCH against K8s API and enforces readonly controlPolicy") {
     val seenRef = Ref.unsafe[IO, Vector[(String, String, Option[String], Option[String])]](Vector.empty)
     val mockApi = HttpApp[IO] { req =>
       val auth = req.headers.get(CIString("Authorization")).map(_.head.value)
@@ -187,11 +266,11 @@ class KubeSuite extends CatsEffectSuite:
         seenRef.update(_ :+ (req.method.name, req.uri.renderString, auth, ct)) *> {
           (req.method, req.uri.path.renderString) match
             case (Method.GET, "/api/v1/namespaces/kube-system/pods") =>
-              IO.pure(jsonResp(Status.Ok, """{"kind":"PodList","items":[{"metadata":{"name":"cilium"}}]}"""))
+              IO.pure(jsonRespStr(Status.Ok, """{"kind":"PodList","items":[{"metadata":{"name":"cilium"}}]}"""))
             case (Method.PATCH, "/api/v1/namespaces/default/configmaps/demo") =>
-              IO.pure(jsonResp(Status.Ok, s"""{"patched":true,"received":$body}"""))
+              IO.pure(jsonRespStr(Status.Ok, s"""{"patched":true,"received":$body}"""))
             case _ =>
-              IO.pure(jsonResp(Status.NotFound, """{"kind":"Status","status":"Failure","code":404}"""))
+              IO.pure(jsonRespStr(Status.NotFound, """{"kind":"Status","status":"Failure","code":404}"""))
         }
       }
     }
@@ -228,67 +307,90 @@ class KubeSuite extends CatsEffectSuite:
     }
   }
 
-  test("kube.diff, kube.sync, kube.status and kube.delete invoke kapp with stdin manifests and enforce controlPolicy") {
-    temporary.use { dir =>
-      val fakeKappScript =
-        s"""#!/bin/sh
-           |set -eu
-           |sub="$$1"
-           |echo "$$*" > "${dir}/last-args.txt"
-           |if [ "$$sub" = "deploy" ]; then
-           |  cat > "${dir}/last-stdin.yaml"
-           |  case "$$*" in
-           |    *--diff-run*)
-           |      echo "Changes: 1 create, 0 delete, 0 update"
-           |      exit 3
-           |      ;;
-           |    *)
-           |      echo "Succeeded"
-           |      exit 0
-           |      ;;
-           |  esac
-           |elif [ "$$sub" = "inspect" ]; then
-           |  echo '{"Tables":[{"Rows":[{"kind":"Deployment","name":"radicale","namespace":"cal"}]}]}'
-           |  exit 0
-           |elif [ "$$sub" = "ls" ]; then
-           |  echo '{"Tables":[{"Rows":[{"name":"radicale","namespaces":"cal"}]}]}'
-           |  exit 0
-           |elif [ "$$sub" = "delete" ]; then
-           |  echo "Deleted app"
-           |  exit 0
-           |fi
-           |exit 1
-           |""".stripMargin
+  test("kube.app.{diff, sync, list, status, delete} runs in-process via SSA with ordering, pruning and readonly guard") {
+    (for
+      dir <- temporary
+      storeRef <- Resource.eval(Ref.of[IO, Map[String, Json]](Map.empty))
+      orderRef <- Resource.eval(Ref.of[IO, Vector[String]](Vector.empty))
+      uri <- serve(mockK8sApi(storeRef, orderRef))
+      kc <- Resource.eval(writeKubeconfig(dir, uri.renderString))
+      cfgRef <- Resource.eval(Ref.of[IO, KubeConfig](KubeConfig(kubeconfig = kc.toString)))
+      svc <- KubeService.resource(cfgRef.get)
+    yield (svc, cfgRef, storeRef, orderRef)).use { case (svc, cfgRef, storeRef, orderRef) =>
+      // Deliberately provide Deployment BEFORE Namespace & ConfigMap to verify dependency layering
+      val v1Manifest = j(
+        """[
+          |{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"radicale","namespace":"cal"},"spec":{"replicas":1}},
+          |{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cfg","namespace":"cal"},"data":{"mode":"v1"}},
+          |{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"cal"}}
+          |]""".stripMargin
+      )
+      val v2Manifest = j(
+        """[
+          |{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"cal"}},
+          |{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cfg","namespace":"cal"},"data":{"mode":"v2"}}
+          |]""".stripMargin
+      )
 
       for
-        kappBin <- writeExecutable(dir, "fake-kapp", fakeKappScript)
-        kc <- writeKubeconfig(dir, "http://127.0.0.1:16443")
-        cfgRef <- Ref.of[IO, KubeConfig](KubeConfig(kubeconfig = kc.toString, kappBinary = kappBin.toString))
-        _ <- KubeService.resource(cfgRef.get).use { svc =>
-          val manifest = j("""[{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"cal"}},{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cfg","namespace":"cal"}}]""")
-          for
-            diffRes <- svc.diff(KubeManifestRequest(app = "radicale", resources = manifest))
-            _ = assertEquals(diffRes.dryRun, true)
-            _ = assertEquals(diffRes.changed, true)
-            _ = assertEquals(diffRes.resourceCount, 2)
-            stdinText <- IO.blocking(Files.readString(dir.resolve("last-stdin.yaml"), UTF_8))
-            _ = assert(stdinText.contains("\n---\n"))
-            syncRes <- svc.sync(KubeManifestRequest(app = "radicale", resources = manifest))
-            _ = assertEquals(syncRes.dryRun, false)
-            _ = assertEquals(syncRes.exitCode, 0)
-            stAll <- svc.appList(context = None, namespace = None)
-            _ = assertEquals(stAll.items.size, 1)
-            stOne <- svc.status(app = "radicale", context = None, namespace = None)
-            _ = assertEquals(stOne.items.size, 1)
-            delRes <- svc.delete(app = "radicale", context = None, namespace = None, waitReady = true)
-            _ = assertEquals(delRes.deleted, true)
-            _ <- cfgRef.update(_.copy(controlPolicy = "readonly"))
-            syncBlocked <- svc.sync(KubeManifestRequest(app = "radicale", resources = manifest)).attempt
-            _ = assert(syncBlocked.left.exists { case KubeFailure("kube_forbidden", _) => true; case _ => false })
-            delBlocked <- svc.delete(app = "radicale", context = None, namespace = None, waitReady = true).attempt
-            _ = assert(delBlocked.left.exists { case KubeFailure("kube_forbidden", _) => true; case _ => false })
-          yield ()
-        }
+        // 1. Diff before sync should report 3 creates without mutating store
+        d1 <- svc.diff(KubeManifestRequest(app = "radicale", resources = v1Manifest))
+        _ = assertEquals(d1.dryRun, true)
+        _ = assertEquals(d1.changed, true)
+        _ = assertEquals(d1.summary, KubeAppChangeSummary(create = 3))
+        storeAfterDiff <- storeRef.get
+        _ = assertEquals(storeAfterDiff.size, 0)
+
+        // 2. Sync applies in dependency order: Namespace -> ConfigMap -> Deployment -> inventory ConfigMap
+        s1 <- svc.sync(KubeManifestRequest(app = "radicale", resources = v1Manifest))
+        _ = assertEquals(s1.dryRun, false)
+        _ = assertEquals(s1.ready, true)
+        _ = assertEquals(s1.summary, KubeAppChangeSummary(create = 3))
+        order <- orderRef.get
+        _ = assertEquals(
+          order.take(3),
+          Vector(
+            "/api/v1/namespaces/cal",
+            "/api/v1/namespaces/cal/configmaps/cfg",
+            "/apis/apps/v1/namespaces/cal/deployments/radicale"
+          )
+        )
+
+        // 3. List & status read live inventory and readiness
+        apps <- svc.appList(context = None, namespace = None)
+        _ = assertEquals(apps.map(_.app), Vector("radicale"))
+        _ = assertEquals(apps.head.resourceCount, 3)
+        st <- svc.status(app = "radicale", context = None, namespace = None)
+        _ = assertEquals(st.ready, true)
+        _ = assertEquals(st.resources.size, 3)
+
+        // 4. Diff v2 shows 1 unchanged (Namespace), 1 update (ConfigMap data.mode), 1 delete (Deployment)
+        d2 <- svc.diff(KubeManifestRequest(app = "radicale", resources = v2Manifest))
+        _ = assertEquals(d2.summary, KubeAppChangeSummary(update = 1, delete = 1, unchanged = 1))
+        cmChange = d2.changes.find(_.kind == "ConfigMap").get
+        _ = assert(cmChange.changedPaths.contains("data.mode"), s"unexpected paths: ${cmChange.changedPaths}")
+
+        // 5. Sync v2 updates ConfigMap and prunes Deployment
+        s2 <- svc.sync(KubeManifestRequest(app = "radicale", resources = v2Manifest))
+        _ = assertEquals(s2.summary, KubeAppChangeSummary(update = 1, delete = 1, unchanged = 1))
+        storeAfterV2 <- storeRef.get
+        _ = assert(!storeAfterV2.contains("/apis/apps/v1/namespaces/cal/deployments/radicale"))
+
+        // 6. Readonly mode still allows diff, but blocks sync and delete
+        _ <- cfgRef.update(_.copy(controlPolicy = "readonly"))
+        dReadonly <- svc.diff(KubeManifestRequest(app = "radicale", resources = v2Manifest))
+        _ = assertEquals(dReadonly.changed, false)
+        syncBlocked <- svc.sync(KubeManifestRequest(app = "radicale", resources = v2Manifest)).attempt
+        _ = assert(syncBlocked.left.exists { case KubeFailure("kube_forbidden", _) => true; case _ => false })
+        delBlocked <- svc.delete(app = "radicale", context = None, namespace = None).attempt
+        _ = assert(delBlocked.left.exists { case KubeFailure("kube_forbidden", _) => true; case _ => false })
+
+        // 7. Re-enable allow and delete app cleanly
+        _ <- cfgRef.update(_.copy(controlPolicy = "allow"))
+        delRes <- svc.delete(app = "radicale", context = None, namespace = None)
+        _ = assertEquals(delRes.deleted.size, 2)
+        appsAfterDel <- svc.appList(context = None, namespace = None)
+        _ = assertEquals(appsAfterDel, Vector.empty)
       yield ()
     }
   }
@@ -330,23 +432,13 @@ class KubeSuite extends CatsEffectSuite:
   }
 
   test("KubeRoutes registers valid OpenAPI spec and exposes kube commands to GraalJS") {
-    val mockApi = HttpApp[IO] { _ =>
-      IO.pure(jsonResp(Status.Ok, """{"version":"v1.32.13"}"""))
-    }
     (for
       dir <- temporary
-      uri <- serve(mockApi)
+      storeRef <- Resource.eval(Ref.of[IO, Map[String, Json]](Map.empty))
+      orderRef <- Resource.eval(Ref.of[IO, Vector[String]](Vector.empty))
+      uri <- serve(mockK8sApi(storeRef, orderRef))
       kc <- Resource.eval(writeKubeconfig(dir, uri.renderString))
-      fakeKapp <- Resource.eval(writeExecutable(
-        dir,
-        "fake-kapp",
-        """#!/bin/sh
-          |cat >/dev/null || true
-          |echo "Changes: 0 create, 0 delete, 0 update"
-          |exit 2
-          |""".stripMargin
-      ))
-      cfg = KubeConfig(kubeconfig = kc.toString, kappBinary = fakeKapp.toString)
+      cfg = KubeConfig(kubeconfig = kc.toString)
       svc <- KubeService.resource(IO.pure(cfg))
       sdkDeferred <- Resource.eval(Deferred[IO, GraalCommandSdk])
       graal <- GraalManager.resource(dir.resolve("graal"), sdkDeferred.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
@@ -377,11 +469,17 @@ class KubeSuite extends CatsEffectSuite:
 
       val script =
         """const rest = (await tools.kube.rest({ path: "/version" })).body;
-          |const diff = (await tools.kube.app.diff({
-          |  app: "demo",
-          |  resources: { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "cm" } }
-          |})).body;
-          |return { status: rest.status, version: rest.body.version, changed: diff.changed, count: diff.resourceCount };
+          |const cm = { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "cm", namespace: "default" }, data: { a: "1" } };
+          |const diff = (await tools.kube.app.diff({ app: "demo", resources: cm })).body;
+          |const sync = (await tools.kube.app.sync({ app: "demo", resources: cm })).body;
+          |const apps = (await tools.kube.app.list()).body;
+          |return {
+          |  status: rest.status,
+          |  version: rest.body.version,
+          |  diffCreate: diff.summary.create,
+          |  syncCreate: sync.summary.create,
+          |  appsCount: apps.length
+          |};
           |""".stripMargin
 
       for
@@ -392,8 +490,9 @@ class KubeSuite extends CatsEffectSuite:
         c = done.result.get.hcursor
         _ = assertEquals(c.get[Int]("status"), Right(200))
         _ = assertEquals(c.get[String]("version"), Right("v1.32.13"))
-        _ = assertEquals(c.get[Boolean]("changed"), Right(false))
-        _ = assertEquals(c.get[Int]("count"), Right(1))
+        _ = assertEquals(c.get[Int]("diffCreate"), Right(1))
+        _ = assertEquals(c.get[Int]("syncCreate"), Right(1))
+        _ = assertEquals(c.get[Int]("appsCount"), Right(1))
       yield ()
     }
   }

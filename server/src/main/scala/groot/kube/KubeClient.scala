@@ -51,7 +51,7 @@ final class KubeClient private (
         m
       }
       _ <-
-        if cfg.controlPolicy.trim.equalsIgnoreCase("readonly") && !ReadOnlyMethods.contains(method) then
+        if cfg.controlPolicy.trim.equalsIgnoreCase("readonly") && !ReadOnlyMethods.contains(method) && !req.query.get("dryRun").contains("All") then
           IO.raiseError(KubeFailure("kube_forbidden", s"Kubernetes REST $method blocked by kube.controlPolicy=readonly"))
         else IO.unit
       cleanPath <- IO {
