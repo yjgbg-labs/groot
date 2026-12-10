@@ -45,14 +45,19 @@ final class KubeService private (
       res <- runKappSync(req, dryRun = false)
     yield res
 
-  def status(app: Option[String], context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
+  def appList(context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
+    runKappStatus(app = None, context = context, namespace = namespace)
+
+  def status(app: String, context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
+    validateAppName(app).flatMap(cleanApp => runKappStatus(app = Some(cleanApp), context = context, namespace = namespace))
+
+  private def runKappStatus(app: Option[String], context: Option[String], namespace: Option[String]): IO[KubeStatusResult] =
     for
       cfg <- config
       parsed <- loadKubeconfig(cfg)
       resolved <- IO(parsed.resolve(context, cfg.defaultContext))
       kappNs = namespace.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.kappNamespace)
-      cleanApp = app.map(_.trim).filter(_.nonEmpty)
-      args = cleanApp match
+      args = app match
         case Some(name) =>
           Vector("inspect", "-a", name, "--status", "--json", "-n", kappNs)
         case None =>
@@ -63,11 +68,11 @@ final class KubeService private (
       }
       _ <-
         if procRes.exitCode != 0 then
-          IO.raiseError(mapKappError("status", procRes))
+          IO.raiseError(mapKappError(if app.isDefined then "status" else "ls", procRes))
         else IO.unit
       items = extractKappJsonRows(procRes.stdout)
     yield KubeStatusResult(
-      app = cleanApp,
+      app = app,
       namespace = kappNs,
       context = Some(resolved.name),
       items = items,

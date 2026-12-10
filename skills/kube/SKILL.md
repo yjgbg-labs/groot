@@ -9,12 +9,14 @@ description: 通过groot管理Kubernetes集群（kapp diff/sync/status/delete、
 
 ## 核心约定
 
-- 统一通过 Groot 服务端的 `kube` 命名空间及其子命名空间 `kube.portForward` 执行，调用前先按需检索最新工具签名。
+- 统一通过 Groot 服务端的 `kube` 命名空间及其子命名空间执行，调用前先按需检索最新工具签名：
+  - 原生集群操作：`kube.contexts`、`kube.rest`、`kube.portForward.{start, list, stop}`
+  - `kapp` 应用管理：`kube.app.{list, diff, sync, status, delete}`
 - **Kubeconfig 自动发现顺序**：优先读取 `kube.kubeconfig`（或环境变量 `KUBECONFIG`），其次读取 `~/.kube/config`，若均不存在则回退执行 `microk8s config`（通过 `0600` 临时文件向 `kapp`/`kubectl` 传递，用完即删）。
-- **声明式同步（`kube.diff` / `kube.sync`）**：
+- **声明式同步（`kube.app.diff` / `kube.app.sync`）**：
   - `resources` 支持传入单个 K8s 资源对象、资源对象数组或 `List` 对象；服务端会校验每条资源的 `apiVersion` 与 `kind`，通过 stdin 管道以多文档 JSON/YAML 喂给 `kapp`，Secret 明文不落盘。
-  - 默认开启 `diffMask: true` 遮蔽 Secret 差异；生产变更前建议先调用 `kube.diff` 预览。
-  - 写操作（`kube.sync`、`kube.delete` 与非只读 `kube.rest` 方法）受 `kube.controlPolicy`（`allow` / `readonly`）约束。
+  - 默认开启 `diffMask: true` 遮蔽 Secret 差异；生产变更前建议先调用 `kube.app.diff` 预览。
+  - 写操作（`kube.app.sync`、`kube.app.delete` 与非只读 `kube.rest` 方法）受 `kube.controlPolicy`（`allow` / `readonly`）约束。
 - **直连 REST（`kube.rest`）**：
   - 服务端直接基于 kubeconfig 中的 CA、客户端证书/私钥（兼容 PKCS#8 与 PKCS#1 RSA）或 Bearer Token 建立原生 HTTP/mTLS 连接，无需拉起 `kubectl` 子进程。
 - **托管端口转发（`kube.portForward.{start, list, stop}`）**：

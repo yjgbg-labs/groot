@@ -36,39 +36,50 @@ object KubeRoutes:
       handle { service.contexts }
     }
 
-    command[KubeKappResult]("diff") {
-      description("Preview Kubernetes manifest changes against the cluster via kapp deploy --diff-run without mutating state")
-      val input = body[KubeManifestRequest]("Target kapp app name, Kubernetes resource JSON object/array, optional context/namespace and diffMask flag") { logSkip() }
-      handle { service.diff(input.value) }
-    }
-
-    command[KubeKappResult]("sync") {
-      description("Apply and prune Kubernetes manifests as a tracked kapp app via stdin (subject to kube.controlPolicy)")
-      val input = body[KubeManifestRequest]("Target kapp app name, Kubernetes resource JSON object/array, optional context/namespace, diffMask and wait options") { logSkip() }
-      handle { service.sync(input.value) }
-    }
-
-    command[KubeStatusResult]("status") {
-      description("List tracked kapp apps (when app is omitted) or inspect a specific kapp app's resources and status")
-      val app = param[Option[String]]("app", "Optional kapp app name to inspect; omit to list all kapp apps")
-      val context = param[Option[String]]("context", "Optional kubeconfig context override")
-      val namespace = param[Option[String]]("namespace", "Optional kapp metadata namespace (defaults to kube.kappNamespace)")
-      handle { service.status(app.value, context.value, namespace.value) }
-    }
-
-    command[KubeDeleteResult]("delete") {
-      description("Delete a tracked kapp app and all its owned Kubernetes resources (subject to kube.controlPolicy)")
-      val app = param[String]("app", "kapp app name to delete") { minLength(1) }
-      val context = param[Option[String]]("context", "Optional kubeconfig context override")
-      val namespace = param[Option[String]]("namespace", "Optional kapp metadata namespace (defaults to kube.kappNamespace)")
-      val waitReady = param[Boolean]("waitReady", "Wait for all owned resources to finish deleting") { default(true) }
-      handle { service.delete(app.value, context.value, namespace.value, waitReady.value) }
-    }
-
     command[KubeRestResponse]("rest") {
       description("Send a direct authenticated HTTP REST request to the Kubernetes API server (supports mTLS, Bearer token and Basic auth)")
       val input = body[KubeRestRequest]("API path (starting with '/'), HTTP method, optional context, query, headers, JSON/raw body and contentType") { logSkip() }
       handle { service.rest(input.value) }
+    }
+
+    commands("app") {
+      description("Manage tracked kapp applications (list, diff, sync, status and delete)")
+
+      command[KubeStatusResult]("list") {
+        description("List all tracked kapp applications in the target kapp metadata namespace")
+        val context = param[Option[String]]("context", "Optional kubeconfig context override")
+        val namespace = param[Option[String]]("namespace", "Optional kapp metadata namespace (defaults to kube.kappNamespace)")
+        handle { service.appList(context.value, namespace.value) }
+      }
+
+      command[KubeKappResult]("diff") {
+        description("Preview Kubernetes manifest changes against the cluster via kapp deploy --diff-run without mutating state")
+        val input = body[KubeManifestRequest]("Target kapp app name, Kubernetes resource JSON object/array, optional context/namespace and diffMask flag") { logSkip() }
+        handle { service.diff(input.value) }
+      }
+
+      command[KubeKappResult]("sync") {
+        description("Apply and prune Kubernetes manifests as a tracked kapp app via stdin (subject to kube.controlPolicy)")
+        val input = body[KubeManifestRequest]("Target kapp app name, Kubernetes resource JSON object/array, optional context/namespace, diffMask and wait options") { logSkip() }
+        handle { service.sync(input.value) }
+      }
+
+      command[KubeStatusResult]("status") {
+        description("Inspect a tracked kapp application's owned resources and reconciliation status")
+        val app = param[String]("app", "kapp app name to inspect") { minLength(1) }
+        val context = param[Option[String]]("context", "Optional kubeconfig context override")
+        val namespace = param[Option[String]]("namespace", "Optional kapp metadata namespace (defaults to kube.kappNamespace)")
+        handle { service.status(app.value, context.value, namespace.value) }
+      }
+
+      command[KubeDeleteResult]("delete") {
+        description("Delete a tracked kapp app and all its owned Kubernetes resources (subject to kube.controlPolicy)")
+        val app = param[String]("app", "kapp app name to delete") { minLength(1) }
+        val context = param[Option[String]]("context", "Optional kubeconfig context override")
+        val namespace = param[Option[String]]("namespace", "Optional kapp metadata namespace (defaults to kube.kappNamespace)")
+        val waitReady = param[Boolean]("waitReady", "Wait for all owned resources to finish deleting") { default(true) }
+        handle { service.delete(app.value, context.value, namespace.value, waitReady.value) }
+      }
     }
 
     commands("portForward") {

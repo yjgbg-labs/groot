@@ -276,9 +276,9 @@ class KubeSuite extends CatsEffectSuite:
             syncRes <- svc.sync(KubeManifestRequest(app = "radicale", resources = manifest))
             _ = assertEquals(syncRes.dryRun, false)
             _ = assertEquals(syncRes.exitCode, 0)
-            stAll <- svc.status(app = None, context = None, namespace = None)
+            stAll <- svc.appList(context = None, namespace = None)
             _ = assertEquals(stAll.items.size, 1)
-            stOne <- svc.status(app = Some("radicale"), context = None, namespace = None)
+            stOne <- svc.status(app = "radicale", context = None, namespace = None)
             _ = assertEquals(stOne.items.size, 1)
             delRes <- svc.delete(app = "radicale", context = None, namespace = None, waitReady = true)
             _ = assertEquals(delRes.deleted, true)
@@ -364,18 +364,20 @@ class KubeSuite extends CatsEffectSuite:
       }
       val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
       assert(parsed.getOpenAPI != null, s"OpenAPI parse failed: ${parsed.getMessages}")
-      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/diff"))
-      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/sync"))
-      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/status"))
-      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/delete"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/contexts"))
       assert(parsed.getOpenAPI.getPaths.containsKey("/kube/rest"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/app/list"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/app/diff"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/app/sync"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/app/status"))
+      assert(parsed.getOpenAPI.getPaths.containsKey("/kube/app/delete"))
       assert(parsed.getOpenAPI.getPaths.containsKey("/kube/portForward/start"))
       assert(parsed.getOpenAPI.getPaths.containsKey("/kube/portForward/list"))
       assert(parsed.getOpenAPI.getPaths.containsKey("/kube/portForward/stop"))
 
       val script =
         """const rest = (await tools.kube.rest({ path: "/version" })).body;
-          |const diff = (await tools.kube.diff({
+          |const diff = (await tools.kube.app.diff({
           |  app: "demo",
           |  resources: { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "cm" } }
           |})).body;
