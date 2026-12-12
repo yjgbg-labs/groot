@@ -99,7 +99,8 @@ target="$SERVER_INSTALL_ROOT/server/groot.jar"
 if [ -e "$unit" ]; then
   grep -q 'Managed by groot-http deployment' "$unit" || { echo "Unmanaged unit: $unit" >&2; exit 1; }
 fi
-mkdir -p "$SERVER_INSTALL_ROOT/server" "$SYSTEMD_UNIT_DIR"
+mkdir -p "$SERVER_INSTALL_ROOT/server" "$SYSTEMD_UNIT_DIR" "$GROOT_HOME"
+env_file="$GROOT_HOME/server.env"
 stage=$(mktemp -d "$SERVER_INSTALL_ROOT/.install.XXXXXX")
 trap 'rm -rf "$stage"; rm -f "$unit.tmp.$$"' EXIT HUP INT TERM
 install -m 644 server/dist/groot.jar "$stage/groot.jar"
@@ -107,6 +108,24 @@ mise=$(command -v mise)
 "$mise" exec "java@$JDK_VERSION" -- java --version
 quote() { printf '"'; printf '%s' "$1" | sed 's/\\/\\\\/g;s/"/\\"/g;s/%/%%/g'; printf '"'; }
 exec_quote() { quote "$1" | sed 's/\$/$$/g'; }
+if [ ! -f "$env_file" ]; then
+  cat > "$stage/server.env" <<EOF
+PATH=$(dirname "$(command -v bun)"):$CLI_BIN_DIR:$(dirname "$mise"):/usr/local/bin:/usr/bin:/bin
+MISE_EXEC_AUTO_INSTALL=false
+GROOT_HOME=$GROOT_HOME
+POWERSHELL_SSH_TARGET=$POWERSHELL_SSH_TARGET
+POWERSHELL_SSH_IDLE=$POWERSHELL_SSH_IDLE
+ZSH_ON_MAC_SSH_TARGET=$ZSH_ON_MAC_SSH_TARGET
+ZSH_ON_MAC_SSH_IDLE=$ZSH_ON_MAC_SSH_IDLE
+BASH_ON_R6S_SSH_TARGET=$BASH_ON_R6S_SSH_TARGET
+BASH_ON_R6S_SSH_IDLE=$BASH_ON_R6S_SSH_IDLE
+CHROME_HOME=$CHROME_HOME
+CHROME_BINARY=$CHROME_BINARY
+CHROME_DISPLAY=$CHROME_DISPLAY
+CHROME_WAYLAND_DISPLAY=$CHROME_WAYLAND_DISPLAY
+EOF
+  install -m 600 "$stage/server.env" "$env_file"
+fi
 cat > "$stage/$SERVER_SERVICE" <<EOF
 # Managed by groot-http deployment
 [Unit]
@@ -117,20 +136,10 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=$(printf '%s' "$SERVER_INSTALL_ROOT/server" | sed 's/%/%%/g')
-Environment=$(quote "PATH=$(dirname "$(command -v bun)"):$CLI_BIN_DIR:$(dirname "$mise"):/usr/local/bin:/usr/bin:/bin")
-Environment="MISE_EXEC_AUTO_INSTALL=false"
-Environment=$(quote "GROOT_HOME=$GROOT_HOME")
-Environment=$(quote "POWERSHELL_SSH_TARGET=$POWERSHELL_SSH_TARGET")
-Environment=$(quote "POWERSHELL_SSH_IDLE=$POWERSHELL_SSH_IDLE")
-Environment=$(quote "ZSH_ON_MAC_SSH_TARGET=$ZSH_ON_MAC_SSH_TARGET")
-Environment=$(quote "ZSH_ON_MAC_SSH_IDLE=$ZSH_ON_MAC_SSH_IDLE")
-Environment=$(quote "BASH_ON_R6S_SSH_TARGET=$BASH_ON_R6S_SSH_TARGET")
-Environment=$(quote "BASH_ON_R6S_SSH_IDLE=$BASH_ON_R6S_SSH_IDLE")
-Environment=$(quote "CHROME_HOME=$CHROME_HOME")
-Environment=$(quote "CHROME_BINARY=$CHROME_BINARY")
-Environment=$(quote "CHROME_DISPLAY=$CHROME_DISPLAY")
-Environment=$(quote "CHROME_WAYLAND_DISPLAY=$CHROME_WAYLAND_DISPLAY")
-ExecStart=$(exec_quote "$mise") exec $(exec_quote "java@$JDK_VERSION") -- java --enable-native-access=ALL-UNNAMED -XX:ActiveProcessorCount=4 -jar $(exec_quote "$target")
+EnvironmentFile=$(printf '%s' "$env_file" | sed 's/%/%%/g')
+ExecStart=$(exec_quote "$mise") exec $(exec_quote "java@$JDK_VERSION") -- java --enable-native-access=ALL-UNNAMED -XX:ActiveProcessorCount=1 -Xmx512m -jar $(exec_quote "$target")
+CPUQuota=100%
+MemoryMax=1G
 UMask=0077
 Restart=on-failure
 RestartSec=3
