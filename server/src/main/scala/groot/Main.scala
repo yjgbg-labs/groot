@@ -26,6 +26,7 @@ import groot.autobot.{AutobotRoutes, AutobotService}
 import groot.cloudflare.{CloudflareRoutes, CloudflareService}
 import groot.okx.{OkxRoutes, OkxService}
 import groot.mijia.{MijiaRoutes, MijiaService}
+import groot.kube.{KubeRoutes, KubeService}
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
@@ -57,13 +58,14 @@ object Main extends IOApp.Simple:
     okx <- OkxService.resource(home, config = readCfg.map(_.okx))
     mijia <- MijiaService.resource(home, config = readCfg.map(_.mijia))
     autobot <- AutobotService.resource(config = readCfg.map(_.autobot))
+    kube <- KubeService.resource(config = readCfg.map(_.kube))
     chrome <- ChromeService.resource(config = readCfg.map(_.chrome))
     notify <- NotifyService.resource(config = readCfg.map(_.notifications))
     graaljs <- GraalManager.resource(home.resolve("graaljs"), commands = commands.get, config = cfgSignal.map(_.graaljs))
     notifyTriggers <- NotifyTriggerManager.resource(notify, graaljs, home = home, startLoop = false, config = readCfg.map(_.notifications))
     scheduler <- Scheduler.resource(graaljs, home = home, startLoop = false)
-  yield (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, chrome, notify, notifyTriggers, graaljs, commands)).use {
-    (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, chrome, notify, notifyTriggers, graaljs, commands) =>
+  yield (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, kube, chrome, notify, notifyTriggers, graaljs, commands)).use {
+    (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, kube, chrome, notify, notifyTriggers, graaljs, commands) =>
       val app = httpApp {
         server {
           host(initCfg.server.host.trim)
@@ -105,6 +107,7 @@ object Main extends IOApp.Simple:
         OkxRoutes.register(okx)
         MijiaRoutes.register(mijia)
         AutobotRoutes.register(autobot)
+        KubeRoutes.register(kube)
         WidgetRoutes.register(widget)
         KvRoutes.register(kv)
         ChromeRoutes.register(chrome)
