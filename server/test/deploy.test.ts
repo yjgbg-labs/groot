@@ -75,7 +75,12 @@ test("inline server deployment installs a local JAR, migrates the user unit and 
     const content = await readFile(unit, "utf8");
     expect((await stat(unit)).mode & 0o777).toBe(0o644);
     expect(content).toContain('mise" exec "java@temurin-25" -- java');
-    expect(content).toContain('Environment="MISE_EXEC_AUTO_INSTALL=false"');
+    expect(content).toContain(`EnvironmentFile=${join(api.env.GROOT_HOME, "server.env")}`);
+    expect(content).toContain("CPUQuota=100%");
+    expect(content).toContain("MemoryMax=1G");
+    const envFile = join(api.env.GROOT_HOME, "server.env");
+    expect((await stat(envFile)).mode & 0o777).toBe(0o600);
+    expect(await readFile(envFile, "utf8")).toContain("MISE_EXEC_AUTO_INSTALL=false");
     expect(content).not.toContain("use-jdk");
     expect(content).not.toContain("GROOT_PORT=");
     expect(content).toContain("data '$$ 100%%/server/groot.jar");
