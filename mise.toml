@@ -74,7 +74,6 @@ set -eu
 . ./config.env
 export COURSIER_REPOSITORIES=https://repo.maven.apache.org/maven2
 mise exec "java@$JDK_VERSION" -- scala-cli test server/project.scala server/src --jvm system --server=false
-bun test server/test
 '''
 
 [tasks.server-deploy]

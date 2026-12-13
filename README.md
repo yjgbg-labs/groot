@@ -5,10 +5,9 @@
 ```text
 server/                 Scala/JVM HTTP 服务端
   src/                  业务与 HTTP 框架、Scala 测试
-  test/                 服务部署检查
 cli/                    Scala Native 命令行程序
   src/main/scala/       动态 OpenAPI 命令、同步 HTTP
-  test/                 命令行与安装检查
+  test/                 命令行检查
 plugins/                AI 客户端宿主插件
   agy/                  Scala Native Antigravity Code Mode 插件与 Hooks
   opencode/             TypeScript/Bun OpenCode V2 插件
@@ -32,10 +31,10 @@ CLI 与 Antigravity 插件直接编入 Native 可执行文件；OpenCode 插件�
 
 | 命令 | 操作 |
 | --- | --- |
-| `mise run server-test` | Scala 服务端测试和服务部署检查 |
+| `mise run server-test` | Scala 服务端测试 |
 | `mise run chrome-test` | 真实 headless Chromium 生命周期和页面自动化集成测试 |
 | `mise run server-deploy` | 服务端测试、JAR 构建、user service 安装及健康检查 |
-| `mise run cli-deploy` | Native 编译、CLI/安装检查及安装 `groot` |
+| `mise run cli-deploy` | Native 编译、CLI 检查及安装 `groot` |
 | `mise run agy-test` | Antigravity 插件 Scala 单元测试 |
 | `mise run agy-deploy` | Native 编译、端到端测试及安装 Antigravity `groot` 插件与内置 skills |
 | `mise run opencode-test` | OpenCode 插件依赖安装、类型检查、bundle 构建及测试 |
