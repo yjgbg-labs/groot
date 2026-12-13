@@ -113,8 +113,11 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
 object HttpService:
   val maxBytes = 1024 * 1024
 
-  def resource(config: IO[HttpConfig] = IO.pure(HttpConfig())): Resource[IO, HttpService] =
-    JdkHttp.http4sClientResource().map(new HttpService(_, 30.seconds, config))
+  def resource(
+      config: IO[HttpConfig] = IO.pure(HttpConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, HttpService] =
+    JdkHttp.sharedOrManaged(httpClient).map(jdk => new HttpService(JdkHttp.fromJdkClient(jdk), 30.seconds, config))
 
   private def header(headers: Headers, name: String): Option[String] = headers.headers.find(_.name == CIString(name)).map(_.value)
 

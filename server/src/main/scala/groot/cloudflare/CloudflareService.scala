@@ -729,9 +729,10 @@ object CloudflareService:
 
   def resource(
       kv: KvService,
-      config: IO[CloudflareConfig] = IO.pure(CloudflareConfig())
+      config: IO[CloudflareConfig] = IO.pure(CloudflareConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
   ): Resource[IO, CloudflareService] =
-    CloudflareClient.resource(config).evalMap { client =>
+    CloudflareClient.resource(config, httpClient).evalMap { client =>
       for
         init <- kv.getJsonOr[StoredCloudflareState](StateKey, StoredCloudflareState())
         ref <- Ref.of[IO, StoredCloudflareState](init)

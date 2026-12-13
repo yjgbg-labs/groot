@@ -174,8 +174,12 @@ object FxTwitterService:
   private val handleRe = "^@?([A-Za-z0-9_]{1,15})$".r
   private val profileUrlRe = "^https?://(?:www\\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\\.com/@?([A-Za-z0-9_]{1,15})(?:[/?#].*)?$".r
 
-  def resource(baseUri: Uri = defaultBaseUri, config: IO[FxTwitterConfig] = IO.pure(FxTwitterConfig())): Resource[IO, FxTwitterService] =
-    JdkHttp.http4sClientResource().map(new FxTwitterService(_, baseUri, 25.seconds, config))
+  def resource(
+      baseUri: Uri = defaultBaseUri,
+      config: IO[FxTwitterConfig] = IO.pure(FxTwitterConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, FxTwitterService] =
+    JdkHttp.sharedOrManaged(httpClient).map(jdk => new FxTwitterService(JdkHttp.fromJdkClient(jdk), baseUri, 25.seconds, config))
 
   def parseTweetId(raw: String): String =
     val t = raw.trim

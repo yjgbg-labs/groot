@@ -401,8 +401,8 @@ object MijiaClient:
   ):
     def utf8Body: String = new String(bytes, UTF_8)
 
-  def resource(config: IO[MijiaConfig]): Resource[IO, MijiaClient] =
-    JdkHttp.clientResource().map(new MijiaClient(config, _))
+  def resource(config: IO[MijiaConfig], httpClient: Option[HttpClient] = None): Resource[IO, MijiaClient] =
+    JdkHttp.sharedOrManaged(httpClient).map(new MijiaClient(config, _))
 
   def normalizeRegion(raw: String): String =
     val clean = raw.trim.toLowerCase(Locale.ROOT)

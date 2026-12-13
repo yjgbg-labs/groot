@@ -63,16 +63,10 @@ object NotifyService:
 
   def resource(
       config: IO[NotifyConfig] = IO.pure(NotifyConfig()),
-      isProcessAlive: Long => Boolean = NotifyDeliverers.defaultIsProcessAlive
+      isProcessAlive: Long => Boolean = NotifyDeliverers.defaultIsProcessAlive,
+      httpClient: Option[HttpClient] = None
   ): Resource[IO, NotifyService] =
     for
-      httpClient <- Resource.fromAutoCloseable(
-        IO(
-          HttpClient.newBuilder()
-            .connectTimeout(JDuration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build()
-        )
-      )
-      service <- withDeliverer(NotifyDeliverers.default(httpClient, config, isProcessAlive))
+      client <- groot.core.http.JdkHttp.sharedOrManaged(httpClient, JDuration.ofSeconds(5))
+      service <- withDeliverer(NotifyDeliverers.default(client, config, isProcessAlive))
     yield service

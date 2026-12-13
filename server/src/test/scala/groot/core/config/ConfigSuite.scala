@@ -73,10 +73,11 @@ class ConfigSuite extends CatsEffectSuite:
           sections = Main.configSections
         )
         commands <- Resource.eval(cats.effect.Deferred[IO, groot.core.graaljs.GraalCommandSdk])
+        http <- JdkHttp.clientResource()
         kv <- KvService.resource(dir, config = configs.get(KvModule.config))
         shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
         graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
-        ctx = groot.ServerContext(dir, configs, kv, shell, graaljs)
+        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs)
         registrars <- Main.modules.traverse(_.mount(ctx))
       yield (configs, commands, registrars)).use { (configs, commands, registrars) =>
         val app = httpApp {

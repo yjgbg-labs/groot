@@ -395,17 +395,19 @@ object MihomoService:
   def resource(
     shell: ShellService,
     mihomoCfg: IO[MihomoConfig] = IO.pure(MihomoConfig()),
-    shellCfg: IO[groot.core.shell.ShellConfig] = IO.pure(groot.core.shell.ShellConfig())
+    shellCfg: IO[groot.core.shell.ShellConfig] = IO.pure(groot.core.shell.ShellConfig()),
+    httpClient: Option[java.net.http.HttpClient] = None
   ): Resource[IO, MihomoService] =
     for
-      httpClient <- JdkHttp.http4sClientResource(requestTimeout = Some(java.time.Duration.ofSeconds(30)))
+      jdk <- JdkHttp.sharedOrManaged(httpClient)
+      http = JdkHttp.fromJdkClient(jdk, requestTimeout = Some(java.time.Duration.ofSeconds(30)))
       mutex <- Resource.eval(Mutex[IO])
       cache <- Resource.eval(Ref.of[IO, Option[ApiEndpoint]](None))
     yield new MihomoService(
       runShell = (script, timeout) => mihomoCfg.flatMap(c => shell.execute(ShellRequest(c.shellEnv, script, timeout))),
       resolveShellEnv = mihomoCfg.flatMap(c => shell.list.flatMap(envs =>
         IO.fromOption(envs.find(_.name == c.shellEnv))(MihomoFailure("mihomo_not_found", s"Shell environment '${c.shellEnv}' is not registered")))),
-      api = new MihomoApi(httpClient),
+      api = new MihomoApi(http),
       config = mihomoCfg,
       writeMutex = mutex,
       apiCache = cache,

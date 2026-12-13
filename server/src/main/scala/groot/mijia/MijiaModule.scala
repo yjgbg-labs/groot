@@ -9,7 +9,7 @@ import groot.{GrootModule, ServerContext}
 
 object MijiaModule extends GrootModule[MijiaService, MijiaConfig]("mijia", MijiaConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, MijiaConfig]): Resource[IO, MijiaService] =
-    MijiaService.resource(ctx.kv, config = cfg.get)
+    MijiaService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: MijiaService): CommandsScope ?=> Unit = commands("mijia") {
     description("Control Xiaomi Mijia smart home devices via MIoT Spec, read multi-member body composition scales, and query Mi Fitness wearable health metrics")

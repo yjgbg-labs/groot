@@ -1066,9 +1066,13 @@ object MijiaService:
   val StateKey = "mijia:state"
   private val ShanghaiZone = ZoneId.of("Asia/Shanghai")
 
-  def resource(kv: KvService, config: IO[MijiaConfig] = IO.pure(MijiaConfig())): Resource[IO, MijiaService] =
+  def resource(
+      kv: KvService,
+      config: IO[MijiaConfig] = IO.pure(MijiaConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, MijiaService] =
     for
-      client <- MijiaClient.resource(config)
+      client <- MijiaClient.resource(config, httpClient)
       initialState <- Resource.eval(kv.getJsonOr[StoredMijiaState](StateKey, StoredMijiaState()))
       stateRef <- Resource.eval(Ref.of[IO, StoredMijiaState](initialState))
       specCacheRef <- Resource.eval(Ref.of[IO, Map[String, DeviceSpecResult]](Map.empty))

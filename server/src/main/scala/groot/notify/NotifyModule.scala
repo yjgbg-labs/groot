@@ -10,7 +10,7 @@ import groot.{GrootModule, ServerContext}
 object NotifyModule extends GrootModule[(NotifyService, NotifyTriggerManager), NotifyConfig]("notifications", NotifyConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, NotifyConfig]): Resource[IO, (NotifyService, NotifyTriggerManager)] =
     for
-      notify <- NotifyService.resource(config = cfg.get)
+      notify <- NotifyService.resource(config = cfg.get, httpClient = Some(ctx.http))
       triggers <- NotifyTriggerManager.resource(notify, ctx.graaljs, home = ctx.home, config = cfg.get, kv = Some(ctx.kv))
     yield (notify, triggers)
 

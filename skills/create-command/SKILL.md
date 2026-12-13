@@ -15,7 +15,7 @@ description: 新增groot子命令或调整子命令骨架时使用
   - 需要配置段的模块：`object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig())`，配置类派生 `JsonModel, Validator` 且所有字段必须携带默认值（禁止读取 `sys.env` 兜底）。`service(ctx, cfg)` 接收只读的 `Signal[IO, FooConfig]`（单次读取用 `cfg.get`，监听变更流用 `cfg.discrete`）。
   - 无需配置段的模块：`object FooModule extends GrootModule[FooService, Unit]`。
 - **持久化边界**：所有跨重启状态统一通过 `ctx.kv`（`KvService`，键名加 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）持久化，禁止新增散落的自定义 JSON 或独立 SQLite 状态库。
-- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `groot.core.http.JdkHttp`；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
+- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `ctx.http`（`ServerContext` 全局共享的虚拟线程 `HttpClient`）及 `groot.core.http.JdkHttp` 辅助方法；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
 
 ## 标准模块骨架
 
@@ -39,7 +39,7 @@ final case class FooFailure(code: String, message: String) extends RuntimeExcept
 
 object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FooConfig]): Resource[IO, FooService] =
-    FooService.resource(ctx.kv, cfg.get)
+    FooService.resource(ctx.kv, cfg.get, Some(ctx.http))
 
   override def routes(service: FooService): CommandsScope ?=> Unit = commands("foo") {
     description("Short English summary of the foo command group")

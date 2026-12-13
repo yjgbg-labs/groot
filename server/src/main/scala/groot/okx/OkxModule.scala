@@ -9,7 +9,7 @@ import groot.{GrootModule, ServerContext}
 
 object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, OkxConfig]): Resource[IO, OkxService] =
-    OkxService.resource(ctx.kv, config = cfg.get)
+    OkxService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: OkxService): CommandsScope ?=> Unit = commands("okx") {
     description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow or V5 API Key profiles")

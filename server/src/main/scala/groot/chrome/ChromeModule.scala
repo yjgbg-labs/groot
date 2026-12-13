@@ -10,7 +10,7 @@ import io.circe.Json
 
 object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", ChromeConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, ChromeConfig]): Resource[IO, ChromeService] =
-    ChromeService.resource(config = cfg.get, grootHome = ctx.home)
+    ChromeService.resource(config = cfg.get, grootHome = ctx.home, httpClient = Some(ctx.http))
 
   override def routes(service: ChromeService): CommandsScope ?=> Unit = commands("chrome") {
     description("Manage named Linux Chromium instances, tabs and pages through persistent CDP connections")

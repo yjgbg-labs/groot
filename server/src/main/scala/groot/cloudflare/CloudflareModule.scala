@@ -10,7 +10,7 @@ import io.circe.Json
 
 object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]("cloudflare", CloudflareConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, CloudflareConfig]): Resource[IO, CloudflareService] =
-    CloudflareService.resource(ctx.kv, config = cfg.get)
+    CloudflareService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: CloudflareService): CommandsScope ?=> Unit = commands("cloudflare") {
     description("Manage Cloudflare accounts, zones, DNS records, Workers, D1 databases and raw REST/GraphQL APIs")

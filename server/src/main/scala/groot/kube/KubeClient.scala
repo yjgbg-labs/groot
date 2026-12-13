@@ -11,12 +11,13 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutExceptio
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration as JDuration
 import java.util.{Base64, Locale}
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{ConcurrentHashMap, ExecutorService, Executors}
 import scala.concurrent.TimeoutException
 import scala.jdk.CollectionConverters.*
 
 final class KubeClient private (
-    clients: ConcurrentHashMap[String, HttpClient]
+    clients: ConcurrentHashMap[String, HttpClient],
+    executor: ExecutorService
 ):
   import KubeClient.*
 
@@ -28,6 +29,7 @@ final class KubeClient private (
         val builder = HttpClient.newBuilder()
           .connectTimeout(JDuration.ofSeconds(15))
           .followRedirects(HttpClient.Redirect.NEVER)
+          .executor(executor)
         if resolved.cluster.server.toLowerCase(Locale.ROOT).startsWith("https://") then
           builder.sslContext(KubeConfigParser.buildSslContext(resolved))
         builder.build()
@@ -41,6 +43,8 @@ final class KubeClient private (
       try c.shutdownNow()
       catch case _: Throwable => ()
     }
+    try executor.close()
+    catch case _: Throwable => ()
   }
 
   def rest(resolved: ResolvedKubeContext, req: KubeRestRequest, cfg: KubeConfig): IO[KubeRestResponse] =
@@ -137,7 +141,7 @@ object KubeClient:
   private val ReadOnlyMethods = Set("GET", "HEAD", "OPTIONS")
 
   def resource: Resource[IO, KubeClient] =
-    Resource.make(IO(new KubeClient(new ConcurrentHashMap[String, HttpClient]())))(_.shutdown)
+    Resource.make(IO(new KubeClient(new ConcurrentHashMap[String, HttpClient](), Executors.newVirtualThreadPerTaskExecutor())))(_.shutdown)
 
   private def buildUrl(server: String, path: String, query: Map[String, String]): String =
     val base = server.trim.stripSuffix("/")

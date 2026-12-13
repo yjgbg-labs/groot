@@ -7,6 +7,7 @@ import framework.runtime.DynamicServer
 import framework.validation.Contracts
 import groot.core.config.{ApplicationConfig, ConfigLoader, ConfigSection}
 import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
+import groot.core.http.JdkHttp
 import groot.core.kv.{KvConfig, KvService}
 import groot.core.shell.{ShellConfig, ShellService}
 import scala.concurrent.duration.*
@@ -26,6 +27,7 @@ object Main extends IOApp.Simple:
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
     commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
+    http <- JdkHttp.clientResource()
     kv <- KvService.resource(home, config = configs.get(KvConfig.Section))
     shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellConfig.Section), kv = Some(kv))
     graaljs <- GraalManager.resource(
@@ -33,7 +35,7 @@ object Main extends IOApp.Simple:
       commands = commands.get,
       config = configs.signal(GraalJsConfig.Section)
     )
-    ctx = ServerContext(home, configs, kv, shell, graaljs)
+    ctx = ServerContext(home, configs, http, kv, shell, graaljs)
     registrars <- modules.traverse(_.mount(ctx))
   yield (initServerCfg, serverSignal, commands, registrars)).use { (initServerCfg, serverSignal, commands, registrars) =>
     val app = httpApp {

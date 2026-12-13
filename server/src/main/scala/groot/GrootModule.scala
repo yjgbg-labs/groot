@@ -7,15 +7,20 @@ import framework.validation.Validator
 import fs2.concurrent.Signal
 import groot.core.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
 import groot.core.graaljs.GraalManager
+import groot.core.http.JdkHttp
 import groot.core.kv.KvService
 import groot.core.shell.ShellService
+import java.net.http.HttpClient
 import java.nio.file.Path
+import java.time.Duration as JDuration
+import org.http4s.client.Client
 import scala.util.NotGiven
 
 /** Shared core runtime infrastructure provided to all auto-discovered `GrootModule`s. */
 final case class ServerContext(
     home: Path,
     configs: ConfigRegistry,
+    http: HttpClient,
     kv: KvService,
     shell: ShellService,
     graaljs: GraalManager
@@ -23,6 +28,8 @@ final case class ServerContext(
   def signal[A](section: ConfigSection[A]): Signal[IO, A] = configs.signal(section)
   def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)
   def snapshot: Signal[IO, ConfigSnapshot] = configs.snapshot
+  def http4sClient(requestTimeout: Option[JDuration] = None): Client[IO] =
+    JdkHttp.fromJdkClient(http, requestTimeout)
 
 /** Self-contained command module discovered at compile time under package `groot`.
   * Pass `(key, default)` or an existing `ConfigSection[Config]` for configured modules,

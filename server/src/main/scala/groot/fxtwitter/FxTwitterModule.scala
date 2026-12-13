@@ -11,7 +11,7 @@ import io.circe.Json
 
 object FxTwitterModule extends GrootModule[FxTwitterService, FxTwitterConfig]("fxTwitter", FxTwitterConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FxTwitterConfig]): Resource[IO, FxTwitterService] =
-    FxTwitterService.resource(config = cfg.get)
+    FxTwitterService.resource(config = cfg.get, httpClient = Some(ctx.http))
 
   private def enumCodec[A: JsonModel]: ParamCodec[A] = ParamCodec.scalar { value =>
     JsonModel[A].decoder.decodeJson(Json.fromString(value)).left.map(_.message)

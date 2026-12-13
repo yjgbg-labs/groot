@@ -10,7 +10,7 @@ import io.circe.Json
 
 object TelegramModule extends GrootModule[TelegramService, TelegramConfig]("telegram", TelegramConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, TelegramConfig]): Resource[IO, TelegramService] =
-    TelegramService.resource(ctx.kv, config = cfg.get)
+    TelegramService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: TelegramService): CommandsScope ?=> Unit = commands("telegram") {
     description("Send, edit, pin and receive Telegram Bot messages, upload/download media, manage known chats and call Bot API methods")

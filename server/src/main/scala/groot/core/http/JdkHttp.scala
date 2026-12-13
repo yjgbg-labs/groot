@@ -7,6 +7,7 @@ import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration as JDuration
+import java.util.concurrent.Executors
 import org.http4s.{Header, Headers, Method, Response, Status}
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
@@ -31,19 +32,29 @@ object JdkHttp:
 
   def clientResource(connectTimeout: JDuration = JDuration.ofSeconds(15)): Resource[IO, HttpClient] =
     Resource.make(
-      IO(
-        HttpClient
+      IO {
+        val executor = Executors.newVirtualThreadPerTaskExecutor()
+        val client = HttpClient
           .newBuilder()
           .connectTimeout(connectTimeout)
           .followRedirects(HttpClient.Redirect.NEVER)
+          .executor(executor)
           .build()
-      )
-    )(client =>
+        (client, executor)
+      }
+    ) { (client, executor) =>
       IO.blocking {
         try client.shutdownNow()
         catch case _: Throwable => ()
+        try executor.close()
+        catch case _: Throwable => ()
       }
-    )
+    }.map(_._1)
+
+  def sharedOrManaged(shared: Option[HttpClient], connectTimeout: JDuration = JDuration.ofSeconds(15)): Resource[IO, HttpClient] =
+    shared match
+      case Some(client) => Resource.pure(client)
+      case None         => clientResource(connectTimeout)
 
   /** Thin `org.http4s.client.Client[IO]` adapter backed by JDK `HttpClient` (eliminates `http4s-ember-client` pools). */
   def http4sClientResource(

@@ -242,8 +242,11 @@ object CloudflareClient:
   private val conflictCodes = Set(81053, 81057, 81058, 10026, 8000009)
   private val unauthCodes = Set(6003, 9103, 9106, 9109, 1000, 1001)
 
-  def resource(config: IO[CloudflareConfig] = IO.pure(CloudflareConfig())): Resource[IO, CloudflareClient] =
-    JdkHttp.clientResource().map(new CloudflareClient(config, _))
+  def resource(
+      config: IO[CloudflareConfig] = IO.pure(CloudflareConfig()),
+      httpClient: Option[HttpClient] = None
+  ): Resource[IO, CloudflareClient] =
+    JdkHttp.sharedOrManaged(httpClient).map(new CloudflareClient(config, _))
 
   def sanitizeToken(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")
