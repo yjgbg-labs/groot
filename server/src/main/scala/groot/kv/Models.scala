@@ -4,7 +4,7 @@ import framework.model.JsonModel
 import framework.validation.{Validator, contract}
 
 final case class KvConfig(
-    @contract[String](s => s != null && !s.contains('\u0000') && (s.isEmpty || s.trim.nonEmpty), "must not be blank or contain NUL")
+    @contract[String](s => !s.contains('\u0000') && (s.isEmpty || s.trim.nonEmpty), "must not be blank or contain NUL")
     file: String = ""
 ) derives JsonModel, Validator
 

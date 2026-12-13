@@ -79,7 +79,7 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
             cfg <- config
             _ <- e.running.traverse_(_._2) *> IO { e.running = None }
             next = SavedInstance(name, kiosk, headless, extraArgs = extraArgs)
-            bin = Option(cfg.binary.trim).filter(_.nonEmpty).orElse(store.managedBinary).getOrElse(executable())
+            bin = Option.when(cfg.binary.trim.nonEmpty)(cfg.binary.trim).orElse(store.managedBinary).getOrElse(executable())
             allocated <- poll((for
               process <- Resource.make(ChromeStore.launch(bin, store, next, cfg))(ChromeStore.terminate)
               live <- connect(name, process)

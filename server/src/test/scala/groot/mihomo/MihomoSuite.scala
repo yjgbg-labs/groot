@@ -272,20 +272,19 @@ class MihomoSuite extends CatsEffectSuite:
       }
       mutex <- Mutex[IO]
       cache <- Ref.of[IO, Option[ApiEndpoint]](None)
-      settings = MihomoSettings(
+      mihomoCfg = MihomoConfig(
         shellEnv = "r6s",
         configDir = etc.toString,
         configPath = cfg.toString,
         binaryPath = bin.resolve("mihomo").toString,
         serviceUnit = "mihomo.service",
-        apiUrlOverride = None,
         maxBackups = maxBackups
       )
       service = new MihomoService(
         runShell = runLocalBash,
         resolveShellEnv = IO.pure(ShellEnvironment("r6s", ShellKind.bash, Some("router@100.64.0.7"))),
         api = new MihomoApi(Client.fromHttpApp(mockController)),
-        settings = settings,
+        config = IO.pure(mihomoCfg),
         writeMutex = mutex,
         apiCache = cache,
         customFollow = Some(lines => IO.pure(Stream.emits(List(PlainText(s"follow-$lines-1"), PlainText("follow-2"))).covary[IO]))

@@ -2,16 +2,15 @@ package groot.cloudflare
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
+import framework.http.{MultipartField, ProxyHttpClient}
 import framework.validation.Contracts
 import io.circe.Json
 import io.circe.parser.parse as parseJson
-import java.io.{ByteArrayOutputStream, InputStream}
-import java.net.{InetSocketAddress, ProxySelector, URI, URLEncoder}
+import java.net.{URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration as JDuration
 import java.util.{Locale, UUID}
-import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.TimeoutException
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -33,49 +32,11 @@ final case class EnvelopeResult(
 
 final class CloudflareClient private (
     config: IO[CloudflareConfig],
-    cachedClient: AtomicReference[(String, HttpClient)]
+    pool: ProxyHttpClient
 ):
   import CloudflareClient.*
 
-  private def clientFor(proxyUrl: String): IO[HttpClient] = IO {
-    val normalized = proxyUrl.trim
-    val fast = cachedClient.get()
-    if fast != null && fast._1 == normalized then fast._2
-    else
-      cachedClient.synchronized {
-        val current = cachedClient.get()
-        if current != null && current._1 == normalized then current._2
-        else
-          val builder = HttpClient.newBuilder()
-            .connectTimeout(JDuration.ofSeconds(15))
-            .followRedirects(HttpClient.Redirect.NEVER)
-          if normalized.nonEmpty then
-            val uri = URI.create(normalized)
-            val host = Option(uri.getHost).filter(_.nonEmpty).getOrElse(
-              throw CloudflareFailure("invalid_cloudflare", s"Proxy URL has no host: $normalized")
-            )
-            val port =
-              if uri.getPort > 0 then uri.getPort
-              else if "https".equalsIgnoreCase(uri.getScheme) then 443
-              else 80
-            builder.proxy(ProxySelector.of(new InetSocketAddress(host, port)))
-          val built = builder.build()
-          val prev = cachedClient.getAndSet((normalized, built))
-          if prev != null && (prev._2 ne built) then
-            try prev._2.shutdown()
-            catch case _: Throwable => ()
-          built
-      }
-  }
-
-  private[cloudflare] def shutdown: IO[Unit] = IO.blocking {
-    cachedClient.synchronized {
-      val prev = cachedClient.getAndSet(null)
-      if prev != null then
-        try prev._2.shutdownNow()
-        catch case _: Throwable => ()
-    }
-  }
+  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   def getJson(token: String, path: String, query: Map[String, String] = Map.empty): IO[Json] =
     request(token, "GET", path, query = query).map(_.result)
@@ -125,7 +86,10 @@ final class CloudflareClient private (
       validatePath(path) *> config.flatMap { cfg =>
         val cleanToken = sanitizeToken(token)
         val boundary = s"----grootCf${UUID.randomUUID().toString.replace("-", "")}"
-        val encoded = encodeMultipart(boundary, parts)
+        val encoded = ProxyHttpClient.encodeMultipart(
+          boundary,
+          parts.map(p => MultipartField(p.name, p.filename, Some(p.contentType), p.bytes))
+        )
         if encoded.length.toLong > cfg.maxUploadBytes.toLong + 65536L then
           IO.raiseError(
             CloudflareFailure(
@@ -265,7 +229,13 @@ final class CloudflareClient private (
         val hdrs = resp.headers().map().asScala.iterator.collect {
           case (k, vs) if !vs.isEmpty => k.toLowerCase(Locale.ROOT) -> vs.asScala.mkString(", ")
         }.toMap
-        IO.blocking(readUpTo(resp.body(), maxBytes)).map(bytes => (resp.statusCode(), hdrs, bytes))
+        IO.blocking(
+          ProxyHttpClient.readBounded(
+            resp.body(),
+            maxBytes,
+            CloudflareFailure("cloudflare_limit", s"Cloudflare response exceeded limit of ${Contracts.formatBytes(maxBytes.toLong)}")
+          )
+        ).map(bytes => (resp.statusCode(), hdrs, bytes))
       }
 
 object CloudflareClient:
@@ -277,9 +247,9 @@ object CloudflareClient:
   private val unauthCodes = Set(6003, 9103, 9106, 9109, 1000, 1001)
 
   def resource(config: IO[CloudflareConfig] = IO.pure(CloudflareConfig())): Resource[IO, CloudflareClient] =
-    Resource.make(
-      IO(new CloudflareClient(config, new AtomicReference[(String, HttpClient)](null)))
-    )(_.shutdown)
+    ProxyHttpClient
+      .resource(url => CloudflareFailure("invalid_cloudflare", s"Proxy URL has no host: $url"))
+      .map(new CloudflareClient(config, _))
 
   def sanitizeToken(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")
@@ -375,41 +345,3 @@ object CloudflareClient:
 
   private[cloudflare] def redact(message: String, token: String): String =
     if token.nonEmpty then message.replace(token, "<redacted>") else message
-
-  private def readUpTo(in: InputStream, maxBytes: Int): Array[Byte] =
-    try
-      val out = new ByteArrayOutputStream(math.min(maxBytes, 8192))
-      val buf = new Array[Byte](8192)
-      var total = 0L
-      var n = in.read(buf)
-      while n != -1 do
-        total += n.toLong
-        if total > maxBytes.toLong then
-          throw CloudflareFailure(
-            "cloudflare_limit",
-            s"Cloudflare response exceeded limit of ${Contracts.formatBytes(maxBytes.toLong)}"
-          )
-        out.write(buf, 0, n)
-        n = in.read(buf)
-      out.toByteArray
-    finally in.close()
-
-  private def encodeMultipart(boundary: String, parts: Vector[MultipartPart]): Array[Byte] =
-    val totalHint = parts.map(_.bytes.length).sum + parts.size * 256 + 128
-    val out = new ByteArrayOutputStream(math.max(512, totalHint))
-    val crlf = "\r\n".getBytes(UTF_8)
-    parts.foreach { part =>
-      out.write(s"--$boundary\r\n".getBytes(UTF_8))
-      val disposition = part.filename match
-        case Some(fn) => s"""Content-Disposition: form-data; name="${escapeQuotes(part.name)}"; filename="${escapeQuotes(fn)}"\r\n"""
-        case None     => s"""Content-Disposition: form-data; name="${escapeQuotes(part.name)}"\r\n"""
-      out.write(disposition.getBytes(UTF_8))
-      out.write(s"Content-Type: ${part.contentType}\r\n\r\n".getBytes(UTF_8))
-      out.write(part.bytes)
-      out.write(crlf)
-    }
-    out.write(s"--$boundary--\r\n".getBytes(UTF_8))
-    out.toByteArray
-
-  private def escapeQuotes(s: String): String =
-    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "")

@@ -1,16 +1,16 @@
 package groot.mijia
 
 import cats.effect.{IO, Resource}
+import framework.http.ProxyHttpClient
 import framework.validation.Contracts
 import io.circe.Json
 import io.circe.parser.parse as parseJson
-import java.io.{ByteArrayOutputStream, InputStream}
-import java.net.{InetSocketAddress, ProxySelector, URI, URLEncoder}
+import java.io.InputStream
+import java.net.{URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration as JDuration
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.TimeoutException
 import scala.jdk.CollectionConverters.*
 
@@ -35,49 +35,11 @@ final case class PassportAuthTokens(
 
 final class MijiaClient private (
     val config: IO[MijiaConfig],
-    cachedClient: AtomicReference[(String, HttpClient)]
+    pool: ProxyHttpClient
 ):
   import MijiaClient.*
 
-  private def clientFor(proxyUrl: String): IO[HttpClient] = IO {
-    val normalized = proxyUrl.trim
-    val fast = cachedClient.get()
-    if fast != null && fast._1 == normalized then fast._2
-    else
-      cachedClient.synchronized {
-        val current = cachedClient.get()
-        if current != null && current._1 == normalized then current._2
-        else
-          val builder = HttpClient.newBuilder()
-            .connectTimeout(JDuration.ofSeconds(15))
-            .followRedirects(HttpClient.Redirect.NEVER)
-          if normalized.nonEmpty then
-            val uri = URI.create(normalized)
-            val host = Option(uri.getHost).filter(_.nonEmpty).getOrElse(
-              throw MijiaFailure("invalid_mijia", s"Proxy URL has no host: $normalized")
-            )
-            val port =
-              if uri.getPort > 0 then uri.getPort
-              else if "https".equalsIgnoreCase(uri.getScheme) then 443
-              else 80
-            builder.proxy(ProxySelector.of(new InetSocketAddress(host, port)))
-          val built = builder.build()
-          val prev = cachedClient.getAndSet((normalized, built))
-          if prev != null && (prev._2 ne built) then
-            try prev._2.shutdown()
-            catch case _: Throwable => ()
-          built
-      }
-  }
-
-  private[mijia] def shutdown: IO[Unit] = IO.blocking {
-    cachedClient.synchronized {
-      val prev = cachedClient.getAndSet(null)
-      if prev != null then
-        try prev._2.shutdownNow()
-        catch case _: Throwable => ()
-    }
-  }
+  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   private def sendRaw(
       cfg: MijiaConfig,
@@ -444,7 +406,9 @@ object MijiaClient:
     def utf8Body: String = new String(bytes, UTF_8)
 
   def resource(config: IO[MijiaConfig]): Resource[IO, MijiaClient] =
-    Resource.make(IO(new MijiaClient(config, new AtomicReference[(String, HttpClient)](null))))(_.shutdown)
+    ProxyHttpClient
+      .resource(url => MijiaFailure("invalid_mijia", s"Proxy URL has no host: $url"))
+      .map(new MijiaClient(config, _))
 
   def normalizeRegion(raw: String): String =
     val clean = raw.trim.toLowerCase(Locale.ROOT)
@@ -478,21 +442,7 @@ object MijiaClient:
     builder.result()
 
   private def readBounded(in: InputStream, maxBytes: Int): Array[Byte] =
-    try
-      val out = new ByteArrayOutputStream()
-      val buf = new Array[Byte](8192)
-      var total = 0
-      var n = in.read(buf)
-      while n != -1 do
-        total += n
-        if total > maxBytes then
-          throw MijiaFailure("mijia_limit", s"Mijia response exceeds maxJsonBytes ($maxBytes bytes)")
-        out.write(buf, 0, n)
-        n = in.read(buf)
-      out.toByteArray
-    finally
-      try in.close()
-      catch case _: Throwable => ()
+    ProxyHttpClient.readBounded(in, maxBytes, MijiaFailure("mijia_limit", s"Mijia response exceeds maxJsonBytes ($maxBytes bytes)"))
 
   private def parseStrippedJson(raw: String): IO[Json] =
     IO.fromEither(parseJson(MijiaCrypto.stripJsonPrefix(raw)))

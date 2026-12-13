@@ -66,7 +66,7 @@ class HttpSuite extends CatsEffectSuite:
   } }
 
   test("the declared command preserves UTF-8, binary bodies, response metadata and request framing over HTTP") {
-    (serve(echo), HttpService.resource).tupled.use { (url, service) =>
+    (serve(echo), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       for
         response <- http(commands, HttpRequest(s"$url/echo?x=1", "post", Map("X-Test" -> "value"), Some("中文🙂")))
@@ -101,7 +101,7 @@ class HttpSuite extends CatsEffectSuite:
         case "/loop" => IO.pure(Response[IO](Status.Found).putHeaders(header("Location", "/loop")))
         case _ => echo(request)
       }
-      (serve(app), HttpService.resource).tupled.use { (url, service) =>
+      (serve(app), HttpService.resource()).tupled.use { (url, service) =>
         val commands = sdk(service)
         for
           post <- http(commands, HttpRequest(s"$url/post", "POST", Map("Content-Type" -> "application/json"), Some("data")))
@@ -133,7 +133,7 @@ class HttpSuite extends CatsEffectSuite:
       case "/binary" => Response[IO](Status.Ok).withBodyStream(Stream.chunk(Chunk.array(Array[Byte](0, 127, -128, -1))))
       case path => Response[IO](Status.Ok).withBodyStream(Stream.chunk(Chunk.array(compressed(path == "/gzip"))))
         .putHeaders(header("Content-Encoding", if path == "/gzip" then "gzip" else "deflate"))) }
-    (serve(app), HttpService.resource).tupled.use { (url, service) =>
+    (serve(app), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       for
         missing <- http(commands, HttpRequest(s"$url/missing"))
@@ -167,7 +167,7 @@ class HttpSuite extends CatsEffectSuite:
       IO.pure(Response[IO](Status.Ok).withBodyStream(Stream.chunk(Chunk.array(encoded)))
         .withHeaders(org.http4s.Headers(encodings.map(header("Content-Encoding", _)))))
     }
-    (serve(app), HttpService.resource).tupled.use { (url, service) =>
+    (serve(app), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       cases.indices.toList.traverse_ { index =>
         http(commands, HttpRequest(s"$url/$index")).map { response =>
@@ -216,7 +216,7 @@ class HttpSuite extends CatsEffectSuite:
         header("Set-Cookie", cookies(0)), header("set-cookie", cookies(1)), header("sEt-CoOkIe", cookies(2)),
         header("X-Value", "one"), header("x-value", "two"))
     } }
-    (serve(app), HttpService.resource).tupled.use { (url, service) =>
+    (serve(app), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       for
         response <- http(commands, HttpRequest(url))

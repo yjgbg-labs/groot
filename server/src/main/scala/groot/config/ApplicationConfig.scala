@@ -23,7 +23,7 @@ import groot.shell.ShellConfig
 import groot.sqlite.SqliteConfig
 import groot.telegram.TelegramConfig
 import groot.widget.WidgetConfig
-import java.nio.file.{Files, Path}
+import java.nio.file.Path
 
 final case class ConfigFailure(code: String, message: String) extends RuntimeException(message)
 
@@ -53,13 +53,4 @@ final case class ApplicationConfig(
 
 object ApplicationConfig:
   def resolveConfigFile(home: Path): Path =
-    sys.env.get("GROOT_CONFIG").map(_.trim).filter(_.nonEmpty) match
-      case Some(explicit) => Path.of(explicit).toAbsolutePath.normalize()
-      case None =>
-        val conf = home.resolve("application.conf").toAbsolutePath.normalize()
-        val candidates = List(
-          conf,
-          home.resolve("application.hocon").toAbsolutePath.normalize(),
-          home.resolve("application.json").toAbsolutePath.normalize()
-        )
-        candidates.find(Files.exists(_)).getOrElse(conf)
+    home.resolve("application.conf").toAbsolutePath.normalize()

@@ -119,7 +119,7 @@ object GitHubAuth:
     headers.get("x-oauth-scopes").toVector.flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty).distinct
 
   def resource(home: Path, client: GitHubClient,
-      defaultClientId: String = sys.env.get("GITHUB_CLIENT_ID").filter(_.nonEmpty).getOrElse(defaultOAuthClientId),
+      defaultClientId: String = defaultOAuthClientId,
       config: IO[GitHubConfig] = IO.pure(GitHubConfig())): Resource[IO, GitHubAuth] =
     Resource.eval {
       val authFile = home.resolve("github").resolve("auth.json")

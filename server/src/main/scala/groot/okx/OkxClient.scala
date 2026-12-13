@@ -3,12 +3,13 @@ package groot.okx
 import cats.effect.{IO, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
+import framework.http.ProxyHttpClient
 import framework.validation.Contracts
 import fs2.Stream
 import io.circe.Json
 import io.circe.parser.parse as parseJson
-import java.io.{ByteArrayOutputStream, InputStream}
-import java.net.{InetSocketAddress, ProxySelector, URI, URLEncoder}
+import java.io.InputStream
+import java.net.{URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException, WebSocket}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.{Duration as JDuration, Instant, ZoneOffset}
@@ -33,49 +34,11 @@ final case class OkxEnvelope(
 
 final class OkxClient private (
     config: IO[OkxConfig],
-    cachedClient: AtomicReference[(String, HttpClient)]
+    pool: ProxyHttpClient
 ):
   import OkxClient.*
 
-  private def clientFor(proxyUrl: String): IO[HttpClient] = IO {
-    val normalized = Option(proxyUrl).map(_.trim).getOrElse("")
-    val fast = cachedClient.get()
-    if fast != null && fast._1 == normalized then fast._2
-    else
-      cachedClient.synchronized {
-        val current = cachedClient.get()
-        if current != null && current._1 == normalized then current._2
-        else
-          val builder = HttpClient.newBuilder()
-            .connectTimeout(JDuration.ofSeconds(10))
-            .followRedirects(HttpClient.Redirect.NEVER)
-          if normalized.nonEmpty then
-            val uri = URI.create(normalized)
-            val host = Option(uri.getHost).filter(_.nonEmpty).getOrElse(
-              throw OkxFailure("invalid_okx", s"Proxy URL has no host: $normalized")
-            )
-            val port =
-              if uri.getPort > 0 then uri.getPort
-              else if "https".equalsIgnoreCase(uri.getScheme) then 443
-              else 80
-            builder.proxy(ProxySelector.of(new InetSocketAddress(host, port)))
-          val built = builder.build()
-          val prev = cachedClient.getAndSet((normalized, built))
-          if prev != null && (prev._2 ne built) then
-            try prev._2.shutdown()
-            catch case _: Throwable => ()
-          built
-      }
-  }
-
-  private[okx] def shutdown: IO[Unit] = IO.blocking {
-    cachedClient.synchronized {
-      val prev = cachedClient.getAndSet(null)
-      if prev != null then
-        try prev._2.shutdownNow()
-        catch case _: Throwable => ()
-    }
-  }
+  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   def currentConfig: IO[OkxConfig] = config
 
@@ -532,9 +495,9 @@ object OkxClient:
       case (_, false)          => cfg.wsPublicUrl
 
   def resource(config: IO[OkxConfig]): Resource[IO, OkxClient] =
-    Resource.make(
-      IO(new OkxClient(config, new AtomicReference[(String, HttpClient)](null)))
-    )(_.shutdown)
+    ProxyHttpClient
+      .resource(url => OkxFailure("invalid_okx", s"Proxy URL has no host: $url"), JDuration.ofSeconds(10))
+      .map(new OkxClient(config, _))
 
   private def encodeForm(pairs: Vector[(String, String)]): String =
     pairs.map { (k, v) =>
@@ -589,23 +552,13 @@ object OkxClient:
     (pathWithQuery, s"$origin$pathWithQuery")
 
   private def readBounded(in: InputStream, maxBytes: Int, context: String): IO[Array[Byte]] =
-    IO.blocking {
-      try
-        val out = new ByteArrayOutputStream(math.min(maxBytes, 16384))
-        val buf = new Array[Byte](8192)
-        var total = 0L
-        var n = in.read(buf)
-        while n != -1 do
-          total += n
-          if total > maxBytes.toLong then
-            throw OkxFailure("okx_limit", s"OKX response for $context exceeds maxJsonBytes (${Contracts.formatBytes(maxBytes.toLong)})")
-          out.write(buf, 0, n)
-          n = in.read(buf)
-        out.toByteArray
-      finally
-        try in.close()
-        catch case _: Throwable => ()
-    }
+    IO.blocking(
+      ProxyHttpClient.readBounded(
+        in,
+        maxBytes,
+        OkxFailure("okx_limit", s"OKX response for $context exceeds maxJsonBytes (${Contracts.formatBytes(maxBytes.toLong)})")
+      )
+    )
 
   private val unauthCodes: Set[String] = Set(
     "50101", "50102", "50103", "50104", "50105", "50111", "50112", "50113", "50119", "50125"

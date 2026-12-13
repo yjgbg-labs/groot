@@ -4,13 +4,13 @@ import framework.model.JsonModel
 import framework.validation.*
 
 final case class MihomoConfig(
-    @nonBlank shellEnv: String = sys.env.getOrElse("MIHOMO_SHELL_ENV", "r6s"),
-    @nonBlank configDir: String = sys.env.getOrElse("MIHOMO_CONFIG_DIR", "/etc/mihomo"),
-    @nonBlank configPath: String = sys.env.getOrElse("MIHOMO_CONFIG_PATH", "/etc/mihomo/config.yaml"),
-    @nonBlank binaryPath: String = sys.env.getOrElse("MIHOMO_BINARY", "/usr/local/bin/mihomo"),
-    @nonBlank serviceUnit: String = sys.env.getOrElse("MIHOMO_SERVICE", "mihomo.service"),
-    @contract[String](s => s.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) URL")
-    apiUrl: String = sys.env.getOrElse("MIHOMO_API_URL", "").trim,
+    @nonBlank shellEnv: String = "r6s",
+    @nonBlank configDir: String = "/etc/mihomo",
+    @nonBlank configPath: String = "/etc/mihomo/config.yaml",
+    @nonBlank binaryPath: String = "/usr/local/bin/mihomo",
+    @nonBlank serviceUnit: String = "mihomo.service",
+    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) URL")
+    apiUrl: String = "",
     @positive maxBackups: Int = 20
 ) derives JsonModel, Validator
 
@@ -110,17 +110,6 @@ final case class ProxyConnectionsSnapshot(
   uploadTotalBytes: Long,
   connections: Vector[ProxyConnection]
 ) derives JsonModel
-
-final case class MihomoSettings(
-  shellEnv: String = sys.env.getOrElse("MIHOMO_SHELL_ENV", "r6s"),
-  configDir: String = sys.env.getOrElse("MIHOMO_CONFIG_DIR", "/etc/mihomo"),
-  configPath: String = sys.env.getOrElse("MIHOMO_CONFIG_PATH", "/etc/mihomo/config.yaml"),
-  binaryPath: String = sys.env.getOrElse("MIHOMO_BINARY", "/usr/local/bin/mihomo"),
-  serviceUnit: String = sys.env.getOrElse("MIHOMO_SERVICE", "mihomo.service"),
-  apiUrlOverride: Option[String] = sys.env.get("MIHOMO_API_URL").map(_.trim).filter(_.nonEmpty),
-  sshExecutable: String = "/usr/bin/ssh",
-  maxBackups: Int = 20
-)
 
 private[mihomo] final case class ApiEndpoint(baseUrl: String, secret: String)
 

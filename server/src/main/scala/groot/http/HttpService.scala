@@ -113,9 +113,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
 object HttpService:
   val maxBytes = 1024 * 1024
 
-  def resource: Resource[IO, HttpService] = resourceWithConfig(IO.pure(HttpConfig()))
-
-  def resourceWithConfig(config: IO[HttpConfig]): Resource[IO, HttpService] =
+  def resource(config: IO[HttpConfig] = IO.pure(HttpConfig())): Resource[IO, HttpService] =
     Resource.eval(config).flatMap { init =>
       EmberClientBuilder.default[IO].withTimeout(Duration.Inf).withMaxResponseHeaderSize(math.max(init.maxHeaderBytes, 64 * 1024)).build
         .map(new HttpService(_, 30.seconds, config))

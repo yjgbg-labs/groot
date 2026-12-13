@@ -5,13 +5,13 @@ import framework.validation.*
 import io.circe.Json
 
 final case class ChromeConfig(
-    @contract[String](s => s != null && !s.contains('\u0000') && (s.isEmpty || s.trim.nonEmpty), "must not be blank or contain NUL")
+    @contract[String](s => !s.contains('\u0000') && (s.isEmpty || s.trim.nonEmpty), "must not be blank or contain NUL")
     home: String = "",
-    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    @contract[String](s => !s.contains('\u0000'), "must not contain NUL")
     binary: String = "",
-    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    @contract[String](s => !s.contains('\u0000'), "must not contain NUL")
     display: String = "",
-    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    @contract[String](s => !s.contains('\u0000'), "must not contain NUL")
     waylandDisplay: String = "",
     @httpUrl versionsUrl: String =
       "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",

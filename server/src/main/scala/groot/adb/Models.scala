@@ -5,16 +5,14 @@ import framework.validation.*
 
 object AdbValidation:
   def isValidEndpoint(raw: String): Boolean =
-    raw != null && parseHostPort(raw).isRight
+    parseHostPort(raw).isRight
 
   def isValidAliasOrEndpoint(raw: String): Boolean =
-    if raw == null then false
-    else
-      val t = raw.trim
-      t.nonEmpty && (t.matches("[A-Za-z0-9._-]+") || parseHostPort(t).isRight)
+    val t = raw.trim
+    t.nonEmpty && (t.matches("[A-Za-z0-9._-]+") || parseHostPort(t).isRight)
 
   def parseHostPort(raw: String, defaultPort: Int = 5555): Either[String, (String, Int)] =
-    val s = Option(raw).map(_.trim).getOrElse("")
+    val s = raw.trim
     if s.isEmpty then Left("target must not be empty")
     else if s.startsWith("[") then
       val closeIdx = s.indexOf(']')
@@ -61,8 +59,8 @@ final case class AdbTargetEndpoint(
 )
 final case class AdbConfig(
     targets: Map[String, String] = Map.empty,
-    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL bytes")
-    keyFile: String = sys.env.getOrElse("ADB_KEY_FILE", "").trim,
+    @contract[String](s => !s.contains('\u0000'), "must not contain NUL bytes")
+    keyFile: String = "",
     @duration connectTimeout: String = "5s",
     @duration authTimeout: String = "20s",
     @duration commandTimeout: String = "30s",

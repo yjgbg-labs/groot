@@ -5,13 +5,9 @@ import framework.validation.*
 import io.circe.{Codec, Json}
 
 final case class CloudflareConfig(
-    @httpUrl apiBase: String =
-      sys.env.get("CLOUDFLARE_API_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://api.cloudflare.com/client/v4"),
-    @contract[String](
-      s => s != null && (s.trim.isEmpty || Contracts.isHttpUrl(s)),
-      "must be empty or an absolute http(s) proxy URL"
-    )
-    proxyUrl: String = sys.env.getOrElse("CLOUDFLARE_PROXY_URL", "").trim,
+    @httpUrl apiBase: String = "https://api.cloudflare.com/client/v4",
+    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
+    proxyUrl: String = "",
     @duration timeout: String = "30s",
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024,
     @range(1024L, 67108864L) maxUploadBytes: Int = 32 * 1024 * 1024,

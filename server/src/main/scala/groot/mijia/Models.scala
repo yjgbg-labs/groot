@@ -6,31 +6,22 @@ import io.circe.{Codec, Json}
 import java.util.Locale
 
 final case class MijiaConfig(
-    @httpUrl accountBase: String =
-      sys.env.get("MIJIA_ACCOUNT_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://account.xiaomi.com"),
-    @httpUrl iotBase: String =
-      sys.env.get("MIJIA_IOT_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://api.io.mi.com/app"),
-    @httpUrl healthBase: String =
-      sys.env.get("MIJIA_HEALTH_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://hlth.io.mi.com"),
-    @httpUrl specBase: String =
-      sys.env.get("MIJIA_SPEC_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://miot-spec.org"),
+    @httpUrl accountBase: String = "https://account.xiaomi.com",
+    @httpUrl iotBase: String = "https://api.io.mi.com/app",
+    @httpUrl healthBase: String = "https://hlth.io.mi.com",
+    @httpUrl specBase: String = "https://miot-spec.org",
     @contract[String](
-      s => s != null && Set("cn", "de", "us", "sg", "ru", "i2").contains(s.trim.toLowerCase(Locale.ROOT)),
+      s => Set("cn", "de", "us", "sg", "ru", "i2").contains(s.trim.toLowerCase(Locale.ROOT)),
       "must be one of: cn, de, us, sg, ru, i2"
     )
-    defaultRegion: String =
-      sys.env.get("MIJIA_DEFAULT_REGION").map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("cn"),
+    defaultRegion: String = "cn",
     @contract[String](
-      s => s != null && Set("allow", "readonly").contains(s.trim.toLowerCase(Locale.ROOT)),
+      s => Set("allow", "readonly").contains(s.trim.toLowerCase(Locale.ROOT)),
       "must be 'allow' or 'readonly'"
     )
-    controlPolicy: String =
-      sys.env.get("MIJIA_CONTROL_POLICY").map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("allow"),
-    @contract[String](
-      s => s != null && (s.trim.isEmpty || Contracts.isHttpUrl(s)),
-      "must be empty or an absolute http(s) proxy URL"
-    )
-    proxyUrl: String = sys.env.getOrElse("MIJIA_PROXY_URL", "").trim,
+    controlPolicy: String = "allow",
+    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
+    proxyUrl: String = "",
     @duration timeout: String = "25s",
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024
 ) derives JsonModel, Validator
