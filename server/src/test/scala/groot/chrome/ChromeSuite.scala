@@ -50,8 +50,10 @@ class ChromeSuite extends CatsEffectSuite:
     assert(Validator[ChromeConfig].validate(ChromeConfig(home = "   ")).isLeft)
     assert(Validator[ChromeConfig].validate(ChromeConfig(display = "bad\u0000display")).isLeft)
     assert(Validator[ChromeConfig].validate(ChromeConfig(versionsUrl = "not-a-url")).isLeft)
-    assertEquals(ChromeStore.resolveHome(), Path.of(System.getProperty("user.home"), "groot-chrome").toAbsolutePath.normalize())
-    assertEquals(ChromeStore.resolveHome("~/custom-chrome"), Path.of(System.getProperty("user.home"), "custom-chrome").toAbsolutePath.normalize())
+    val customGrootHome = Path.of("/tmp/groot-home-test")
+    assertEquals(ChromeStore.resolveHome(grootHome = customGrootHome), Path.of("/tmp/groot-home-test/chrome"))
+    assertEquals(ChromeStore.resolveHome("custom-rel", customGrootHome), Path.of("/tmp/groot-home-test/custom-rel"))
+    assertEquals(ChromeStore.resolveHome("~/custom-chrome", customGrootHome), Path.of(System.getProperty("user.home"), "custom-chrome").toAbsolutePath.normalize())
 
     temporary.use { root =>
       val configuredHome = root.resolve("from-config")

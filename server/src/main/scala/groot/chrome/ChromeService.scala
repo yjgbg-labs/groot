@@ -175,9 +175,10 @@ object ChromeService:
   private class Live(val process: ProcessHandle, val cdp: Cdp):
     val pages = mutable.Map.empty[String, ChromePage]
   def resource(home: Path = null, executable: () => String = () => ChromeStore.binary,
-      config: IO[ChromeConfig] = IO.pure(ChromeConfig())): Resource[IO, ChromeService] = for
+      config: IO[ChromeConfig] = IO.pure(ChromeConfig()),
+      grootHome: Path = groot.schedule.Store.defaultHome): Resource[IO, ChromeService] = for
     initCfg <- Resource.eval(config)
-    resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home))
+    resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home, grootHome))
     store <- ChromeStore.resource(resolvedHome)
     client <- Resource.fromAutoCloseable(IO(
       HttpClient.newBuilder()

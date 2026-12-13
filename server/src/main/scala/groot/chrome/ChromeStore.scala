@@ -93,14 +93,15 @@ private[chrome] final class ChromeStore(val home: Path):
   yield process
 
 private[chrome] object ChromeStore:
-  def resolveHome(configured: String = ""): Path =
+  def resolveHome(configured: String = "", grootHome: Path = groot.schedule.Store.defaultHome): Path =
     val userHome = System.getProperty("user.home")
-    val raw = Option(configured).map(_.trim).filter(_.nonEmpty) match
-      case Some("~")                    => userHome
-      case Some(p) if p.startsWith("~/") => s"$userHome/${p.drop(2)}"
-      case Some(p)                      => p
-      case None                         => s"$userHome/groot-chrome"
-    Path.of(raw).toAbsolutePath.normalize()
+    Option(configured).map(_.trim).filter(_.nonEmpty) match
+      case Some("~")                    => Path.of(userHome).toAbsolutePath.normalize()
+      case Some(p) if p.startsWith("~/") => Path.of(userHome, p.drop(2)).toAbsolutePath.normalize()
+      case Some(p)                      =>
+        val path = Path.of(p)
+        (if path.isAbsolute then path else grootHome.resolve(path)).toAbsolutePath.normalize()
+      case None                         => grootHome.resolve("chrome").toAbsolutePath.normalize()
 
   def defaultHome: Path = resolveHome()
   def resource(home: Path): Resource[IO, ChromeStore] = Resource.make(IO.blocking {
