@@ -1,6 +1,7 @@
 package groot.kv
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -16,16 +17,15 @@ object KvModule extends GrootModule[KvService, KvConfig](KvConfig.Section):
   override def routes(service: KvService): CommandsScope ?=> Unit = commands("kv") {
     exposeOn(graaljs)
     description("Persist shared string key-value entries across GraalJS tasks, schedule cycles and server restarts")
-    errorResponses(
-      400 -> "Invalid kv key, value or configured path",
-      413 -> "Value exceeds 1 MiB of UTF-8",
-      500 -> "KV storage read/write error"
-    ) {
-      case e: InvalidKv            => (400, "invalid_kv", e.getMessage)
-      case e: InvalidPathException => (400, "invalid_kv", e.getMessage)
-      case e: KvLimit              => (413, "kv_limit", e.getMessage)
-      case e: KvStorageError       => (500, "kv_storage_error", e.getMessage)
-      case e: IOException          => (500, "kv_io_error", Option(e.getMessage).getOrElse("KV I/O failed"))
+    val invalid = response.json[ErrorBody](400) { description("Invalid kv key, value or configured path") }
+    val large = response.json[ErrorBody](413) { description("Value exceeds 1 MiB of UTF-8") }
+    val failed = response.json[ErrorBody](500) { description("KV storage read/write error") }
+    recover {
+      case error: InvalidKv => invalid(ErrorBody("invalid_kv", error.getMessage))
+      case error: InvalidPathException => invalid(ErrorBody("invalid_kv", error.getMessage))
+      case error: KvLimit => large(ErrorBody("kv_limit", error.getMessage))
+      case error: KvStorageError => failed(ErrorBody("kv_storage_error", error.getMessage))
+      case error: IOException => failed(ErrorBody("kv_io_error", Option(error.getMessage).getOrElse("KV I/O failed")))
     }
     command[Unit]("set") {
       description("Create or replace a string value; commit before returning; empty strings are preserved")

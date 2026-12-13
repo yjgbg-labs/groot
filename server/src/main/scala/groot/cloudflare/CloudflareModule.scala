@@ -1,6 +1,7 @@
 package groot.cloudflare
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -15,17 +16,29 @@ object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]
     description("Manage Cloudflare accounts, zones, DNS records, Workers, D1 databases and raw REST/GraphQL APIs")
     exposeOn(cli, codemode, graaljs)
 
-    errorResponses(
-      400 -> "Invalid Cloudflare parameter or missing account/zone context",
-      401 -> "Not logged in to Cloudflare or API token invalid/expired",
-      403 -> "Cloudflare API token lacks required permission",
-      404 -> "Cloudflare zone, DNS record, Worker or D1 database not found",
-      409 -> "Cloudflare resource conflict (e.g. duplicate DNS record)",
-      413 -> "Worker bundle or Cloudflare response exceeds configured byte limit",
-      429 -> "Cloudflare API rate limit exceeded",
-      502 -> "Cloudflare API or GraphQL upstream error",
-      504 -> "Cloudflare API request timed out"
-    ) { case e: CloudflareFailure => (statusByCode(e.code), e.code, e.getMessage) }
+    val invalid = response.json[ErrorBody](400) { description("Invalid Cloudflare parameter or missing account/zone context") }
+    val unauth = response.json[ErrorBody](401) { description("Not logged in to Cloudflare or API token invalid/expired") }
+    val forbidden = response.json[ErrorBody](403) { description("Cloudflare API token lacks required permission") }
+    val missing = response.json[ErrorBody](404) { description("Cloudflare zone, DNS record, Worker or D1 database not found") }
+    val conflict = response.json[ErrorBody](409) { description("Cloudflare resource conflict (e.g. duplicate DNS record)") }
+    val large = response.json[ErrorBody](413) { description("Worker bundle or Cloudflare response exceeds configured byte limit") }
+    val rateLimited = response.json[ErrorBody](429) { description("Cloudflare API rate limit exceeded") }
+    val upstream = response.json[ErrorBody](502) { description("Cloudflare API or GraphQL upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Cloudflare API request timed out") }
+
+    recover { case e: CloudflareFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_cloudflare"         => invalid(b)
+        case "cloudflare_unauthenticated" => unauth(b)
+        case "cloudflare_forbidden"       => forbidden(b)
+        case "cloudflare_not_found"       => missing(b)
+        case "cloudflare_conflict"        => conflict(b)
+        case "cloudflare_limit"           => large(b)
+        case "cloudflare_rate_limited"    => rateLimited(b)
+        case "cloudflare_timeout"         => timedOut(b)
+        case _                            => upstream(b)
+    }
 
     command[WhoamiResult]("login") {
       exposeOn(cli)

@@ -1,6 +1,7 @@
 package groot.fs
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -22,28 +23,27 @@ object FsModule extends GrootModule[FsService, FsConfig]("fs", FsConfig()):
   override def routes(service: FsService): CommandsScope ?=> Unit = commands("fs") {
     description("Read and manage files on the server using absolute paths")
     exposeOn(graaljs)
-    errorResponses(
-      400 -> "Invalid path, encoding or file content",
-      403 -> "Filesystem permission denied",
-      404 -> "File or directory not found",
-      409 -> "Existing target, incompatible file type, nonempty directory or unsupported move",
-      413 -> "File content or directory listing exceeds its limit",
-      500 -> "Filesystem IO failed"
-    ) {
-      case e: InvalidFs                      => (400, "invalid_fs", e.getMessage)
-      case e: InvalidPathException           => (400, "invalid_path", e.getMessage)
-      case _: CharacterCodingException       => (400, "invalid_utf8", "File content is not valid UTF-8")
-      case e: AccessDeniedException          => (403, "permission_denied", e.getMessage)
-      case e: SecurityException              => (403, "permission_denied", e.getMessage)
-      case e: NoSuchFileException            => (404, "not_found", e.getMessage)
-      case e: FileAlreadyExistsException     => (409, "already_exists", e.getMessage)
-      case e: DirectoryNotEmptyException     => (409, "directory_not_empty", e.getMessage)
-      case e: NotDirectoryException          => (409, "not_directory", e.getMessage)
-      case e: FileSystemLoopException        => (409, "symlink_loop", e.getMessage)
-      case e: AtomicMoveNotSupportedException => (409, "atomic_move_unsupported", e.getMessage)
-      case e: FsConflict                     => (409, e.code, e.getMessage)
-      case e: FsLimit                        => (413, "fs_limit", e.getMessage)
-      case e: java.io.IOException            => (500, "io_error", e.getMessage)
+    val invalid = response.json[ErrorBody](400) { description("Invalid path, encoding or file content") }
+    val denied = response.json[ErrorBody](403) { description("Filesystem permission denied") }
+    val missing = response.json[ErrorBody](404) { description("File or directory not found") }
+    val conflict = response.json[ErrorBody](409) { description("Existing target, incompatible file type, nonempty directory or unsupported move") }
+    val large = response.json[ErrorBody](413) { description("File content or directory listing exceeds its limit") }
+    val failed = response.json[ErrorBody](500) { description("Filesystem IO failed") }
+    recover {
+      case error: InvalidFs => invalid(ErrorBody("invalid_fs", error.getMessage))
+      case error: InvalidPathException => invalid(ErrorBody("invalid_path", error.getMessage))
+      case error: CharacterCodingException => invalid(ErrorBody("invalid_utf8", "File content is not valid UTF-8"))
+      case error: AccessDeniedException => denied(ErrorBody("permission_denied", error.getMessage))
+      case error: SecurityException => denied(ErrorBody("permission_denied", error.getMessage))
+      case error: NoSuchFileException => missing(ErrorBody("not_found", error.getMessage))
+      case error: FileAlreadyExistsException => conflict(ErrorBody("already_exists", error.getMessage))
+      case error: DirectoryNotEmptyException => conflict(ErrorBody("directory_not_empty", error.getMessage))
+      case error: NotDirectoryException => conflict(ErrorBody("not_directory", error.getMessage))
+      case error: FileSystemLoopException => conflict(ErrorBody("symlink_loop", error.getMessage))
+      case error: AtomicMoveNotSupportedException => conflict(ErrorBody("atomic_move_unsupported", error.getMessage))
+      case error: FsConflict => conflict(ErrorBody(error.code, error.getMessage))
+      case error: FsLimit => large(ErrorBody("fs_limit", error.getMessage))
+      case error: java.io.IOException => failed(ErrorBody("io_error", error.getMessage))
     }
 
     command[FileContent]("read") {

@@ -1,6 +1,7 @@
 package groot.fxtwitter
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
@@ -22,16 +23,27 @@ object FxTwitterModule extends GrootModule[FxTwitterService, FxTwitterConfig]("f
     description("Read public X/Twitter posts, threads, conversations, user profiles, timelines and trends anonymously via FxTwitter API v2")
     exposeOn(cli, codemode, graaljs)
 
-    errorResponses(
-      400 -> "Invalid X handle, status ID or query parameter",
-      403 -> "Protected, suspended or private X content",
-      404 -> "Tweet or X user not found",
-      413 -> "Upstream FxTwitter payload exceeds size limit",
-      429 -> "FxTwitter rate limit exceeded (1000 req/min)",
-      502 -> "FxTwitter upstream request failed",
-      503 -> "Upstream X/FxTwitter feature currently unavailable",
-      504 -> "FxTwitter request timed out"
-    ) { case e: FxTwitterFailure => (statusByCode(e.code), e.code, e.getMessage) }
+    val invalid = response.json[ErrorBody](400) { description("Invalid X handle, status ID or query parameter") }
+    val forbidden = response.json[ErrorBody](403) { description("Protected, suspended or private X content") }
+    val missing = response.json[ErrorBody](404) { description("Tweet or X user not found") }
+    val large = response.json[ErrorBody](413) { description("Upstream FxTwitter payload exceeds size limit") }
+    val rateLimited = response.json[ErrorBody](429) { description("FxTwitter rate limit exceeded (1000 req/min)") }
+    val upstream = response.json[ErrorBody](502) { description("FxTwitter upstream request failed") }
+    val unavailable = response.json[ErrorBody](503) { description("Upstream X/FxTwitter feature currently unavailable") }
+    val timedOut = response.json[ErrorBody](504) { description("FxTwitter request timed out") }
+
+    recover { case e: FxTwitterFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_fx_twitter" => invalid(b)
+        case "fx_twitter_forbidden" => forbidden(b)
+        case "fx_twitter_not_found" => missing(b)
+        case "fx_twitter_limit" => large(b)
+        case "fx_twitter_rate_limited" => rateLimited(b)
+        case "fx_twitter_unavailable" => unavailable(b)
+        case "fx_twitter_timeout" => timedOut(b)
+        case _ => upstream(b)
+    }
 
     command[FxTweet]("status") {
       description("Read a single tweet by status ID or X/Twitter URL, including quote, media, poll, article and optional translation")

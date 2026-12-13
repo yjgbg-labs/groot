@@ -1,6 +1,7 @@
 package groot.graaljs
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -13,18 +14,18 @@ object GraalJsModule extends GrootModule[GraalManager, GraalJsConfig](GraalJsCon
 
   override def routes(manager: GraalManager): CommandsScope ?=> Unit = commands("graaljs") {
     description("Run isolated JavaScript tasks with CPU, timeout and memory limits")
-    errorResponses(
-      400 -> "Invalid task, limits or JavaScript source",
-      404 -> "Task not found",
-      413 -> "JavaScript source exceeds 1 MiB",
-      429 -> "Task queue is full",
-      503 -> "Runner is stopping"
-    ) {
-      case e: InvalidGraalTask if e.getMessage == "JavaScript source exceeds 1 MiB" => (413, "graaljs_limit", e.getMessage)
-      case e: InvalidGraalTask => (400, "invalid_graaljs_task", e.getMessage)
-      case e: MissingGraalTask => (404, "not_found", e.getMessage)
-      case e: GraalQueueFull   => (429, "queue_full", e.getMessage)
-      case e: GraalStopping    => (503, "stopping", e.getMessage)
+    val invalid = response.json[ErrorBody](400) { description("Invalid task, limits or JavaScript source") }
+    val missing = response.json[ErrorBody](404) { description("Task not found") }
+    val tooLarge = response.json[ErrorBody](413) { description("JavaScript source exceeds 1 MiB") }
+    val full = response.json[ErrorBody](429) { description("Task queue is full") }
+    val stopping = response.json[ErrorBody](503) { description("Runner is stopping") }
+    recover {
+      case error: InvalidGraalTask if error.getMessage == "JavaScript source exceeds 1 MiB" =>
+        tooLarge(ErrorBody("graaljs_limit", error.getMessage))
+      case error: InvalidGraalTask => invalid(ErrorBody("invalid_graaljs_task", error.getMessage))
+      case error: MissingGraalTask => missing(ErrorBody("not_found", error.getMessage))
+      case error: GraalQueueFull => full(ErrorBody("queue_full", error.getMessage))
+      case error: GraalStopping => stopping(ErrorBody("stopping", error.getMessage))
     }
 
     command[GraalTask]("submit") {

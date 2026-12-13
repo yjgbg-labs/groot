@@ -1,6 +1,7 @@
 package groot.kube
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -14,16 +15,27 @@ object KubeModule extends GrootModule[KubeService, KubeConfig]("kube", KubeConfi
     description("Manage Kubernetes clusters via native REST API, in-process Server-Side Apply app lifecycle (kube.app) and managed port-forwards")
     exposeOn(cli, codemode, graaljs)
 
-    errorResponses(
-      400 -> "Invalid Kubernetes parameter, manifest or kubeconfig",
-      401 -> "Kubernetes API authentication failed",
-      403 -> "Kubernetes permission denied or blocked by kube.controlPolicy",
-      404 -> "Kubernetes context, tracked app, resource or port-forward not found",
-      409 -> "Kubernetes resource or Server-Side Apply field conflict",
-      413 -> "Kubernetes response or active port-forward count exceeded configured limit",
-      502 -> "Kubernetes API or port-forward upstream error",
-      504 -> "Kubernetes API, readiness wait or port-forward operation timed out"
-    ) { case e: KubeFailure => (statusByCode(e.code), e.code, e.getMessage) }
+    val invalid = response.json[ErrorBody](400) { description("Invalid Kubernetes parameter, manifest or kubeconfig") }
+    val unauth = response.json[ErrorBody](401) { description("Kubernetes API authentication failed") }
+    val forbidden = response.json[ErrorBody](403) { description("Kubernetes permission denied or blocked by kube.controlPolicy") }
+    val missing = response.json[ErrorBody](404) { description("Kubernetes context, tracked app, resource or port-forward not found") }
+    val conflict = response.json[ErrorBody](409) { description("Kubernetes resource or Server-Side Apply field conflict") }
+    val large = response.json[ErrorBody](413) { description("Kubernetes response or active port-forward count exceeded configured limit") }
+    val upstream = response.json[ErrorBody](502) { description("Kubernetes API or port-forward upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Kubernetes API, readiness wait or port-forward operation timed out") }
+
+    recover { case e: KubeFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_kube"         => invalid(b)
+        case "kube_unauthenticated" => unauth(b)
+        case "kube_forbidden"       => forbidden(b)
+        case "kube_not_found"       => missing(b)
+        case "kube_conflict"        => conflict(b)
+        case "kube_limit"           => large(b)
+        case "kube_timeout"         => timedOut(b)
+        case _                      => upstream(b)
+    }
 
     command[Vector[KubeContextSummary]]("contexts") {
       description("List available Kubernetes contexts discovered from KUBECONFIG, ~/.kube/config or microk8s")

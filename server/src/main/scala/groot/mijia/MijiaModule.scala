@@ -1,6 +1,7 @@
 package groot.mijia
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -14,16 +15,27 @@ object MijiaModule extends GrootModule[MijiaService, MijiaConfig]("mijia", Mijia
     description("Control Xiaomi Mijia smart home devices via MIoT Spec, read multi-member body composition scales, and query Mi Fitness wearable health metrics")
     exposeOn(cli, codemode, graaljs)
 
-    errorResponses(
-      400 -> "Invalid Mijia parameter, unsupported region or rejected MIoT request",
-      401 -> "Not logged in to Xiaomi Cloud or passToken/session expired",
-      403 -> "Xiaomi Cloud permission denied or blocked by local controlPolicy",
-      404 -> "Mijia device, scale member, MIoT spec or endpoint not found",
-      413 -> "Xiaomi Cloud response exceeds configured maxJsonBytes",
-      429 -> "Xiaomi Cloud rate limit exceeded",
-      502 -> "Xiaomi IoT or Mi Health upstream error",
-      504 -> "Xiaomi Cloud request, offline device or QR code scan timed out"
-    ) { case e: MijiaFailure => (statusByCode(e.code), e.code, e.getMessage) }
+    val invalid = response.json[ErrorBody](400) { description("Invalid Mijia parameter, unsupported region or rejected MIoT request") }
+    val unauth = response.json[ErrorBody](401) { description("Not logged in to Xiaomi Cloud or passToken/session expired") }
+    val forbidden = response.json[ErrorBody](403) { description("Xiaomi Cloud permission denied or blocked by local controlPolicy") }
+    val missing = response.json[ErrorBody](404) { description("Mijia device, scale member, MIoT spec or endpoint not found") }
+    val large = response.json[ErrorBody](413) { description("Xiaomi Cloud response exceeds configured maxJsonBytes") }
+    val rateLimited = response.json[ErrorBody](429) { description("Xiaomi Cloud rate limit exceeded") }
+    val upstream = response.json[ErrorBody](502) { description("Xiaomi IoT or Mi Health upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Xiaomi Cloud request, offline device or QR code scan timed out") }
+
+    recover { case e: MijiaFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_mijia"         => invalid(b)
+        case "mijia_unauthenticated" => unauth(b)
+        case "mijia_forbidden"       => forbidden(b)
+        case "mijia_not_found"       => missing(b)
+        case "mijia_limit"           => large(b)
+        case "mijia_rate_limited"    => rateLimited(b)
+        case "mijia_timeout"         => timedOut(b)
+        case _                       => upstream(b)
+    }
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)

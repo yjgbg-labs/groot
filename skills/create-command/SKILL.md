@@ -15,7 +15,7 @@ description: 新增groot子命令或调整子命令骨架时使用
   - 需要配置段的模块：`object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig())`，配置类派生 `JsonModel, Validator` 且所有字段必须携带默认值（禁止读取 `sys.env` 兜底）。`service(ctx, cfg)` 接收只读的 `Signal[IO, FooConfig]`（单次读取用 `cfg.get`，监听变更流用 `cfg.discrete`）。
   - 无需配置段的模块：`object FooModule extends GrootModule[FooService, Unit]`。
 - **持久化边界**：所有跨重启状态统一通过 `ctx.kv`（`KvService`，键名加 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）持久化，禁止新增散落的自定义 JSON 或独立 SQLite 状态库。
-- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `groot.core.http.JdkHttp`；路由错误恢复统一使用 `framework.rpcDsl` 的 `errorResponses(...)` 与 `statusByCode(...)`。
+- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `groot.core.http.JdkHttp`；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
 
 ## 标准模块骨架
 
@@ -23,6 +23,7 @@ description: 新增groot子命令或调整子命令骨架时使用
 package groot.foo
 
 import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
@@ -44,12 +45,19 @@ object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig()):
     description("Short English summary of the foo command group")
     exposeOn(cli, codemode, graaljs)
 
-    errorResponses(
-      400 -> "Invalid foo parameter",
-      404 -> "Foo resource not found",
-      502 -> "Foo upstream error",
-      504 -> "Foo request timed out"
-    ) { case e: FooFailure => (statusByCode(e.code), e.code, e.getMessage) }
+    val invalid = response.json[ErrorBody](400) { description("Invalid foo parameter") }
+    val missing = response.json[ErrorBody](404) { description("Foo resource not found") }
+    val upstream = response.json[ErrorBody](502) { description("Foo upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Foo request timed out") }
+
+    recover { case e: FooFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_foo"   => invalid(b)
+        case "foo_not_found" => missing(b)
+        case "foo_timeout"   => timedOut(b)
+        case _               => upstream(b)
+    }
 
     command[FooStatus]("status") {
       description("Read current foo status")
