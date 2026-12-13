@@ -27,6 +27,13 @@ object ChromeRoutes:
         case _ => failed(body)
     }
 
+    command[ChromeUpgradeResult]("upgrade") {
+      description("Download and atomically activate Google Chrome for Testing under chrome.home/runtime (preferred over system browsers)")
+      val channel = param[String]("channel", "Release channel: Stable, Beta, Dev or Canary") { default("Stable") }
+      val force = param[Boolean]("force", "Re-download and reinstall even when the target version is already active") { default(false) }
+      handle { service.upgrade(channel.value, force.value) }
+    }
+
     commands("instance") {
       command[ChromeInstance]("start") {
         description("Start or reuse a named persistent profile; stop before changing its display mode or extraArgs")

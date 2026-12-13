@@ -13,8 +13,19 @@ final case class ChromeConfig(
     display: String = "",
     @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
     waylandDisplay: String = "",
+    @httpUrl versionsUrl: String =
+      "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
     @range(1, 120000) defaultTimeoutMs: Int = 30000
 ) derives JsonModel, Validator
+
+final case class ChromeUpgradeResult(
+    channel: String,
+    version: String,
+    previousVersion: Option[String],
+    upgraded: Boolean,
+    binaryPath: String,
+    downloadUrl: String
+) derives JsonModel
 
 final case class ChromeFailure(code: String, message: String) extends RuntimeException(message)
 
