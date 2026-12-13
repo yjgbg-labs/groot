@@ -85,14 +85,14 @@ class ShellSuite extends CatsEffectSuite:
       _ <- ShellService.resource(home, Vector.empty).use { _ =>
         ShellService.resource(home, Vector.empty).use(_ => IO.unit).attempt.map(result => assert(result.isLeft))
       }
-      path = home.resolve("environments.json")
+      kv = groot.kv.KvService.forHome(home)
       corrupt = "{broken registry"
-      _ <- IO.blocking(Files.writeString(path, corrupt))
+      _ <- kv.set(ShellService.RegistryKey, corrupt)
       failed <- ShellService.resource(home, Vector(ShellEnvironment("local"))).use(_ => IO.unit).attempt
       _ = assert(failed.isLeft)
-      saved <- IO.blocking(Files.readString(path))
-      _ = assertEquals(saved, corrupt)
-      _ <- IO.blocking(Files.writeString(path, "{\"version\":1,\"environments\":[]}"))
+      saved <- kv.get(ShellService.RegistryKey)
+      _ = assertEquals(saved, Some(corrupt))
+      _ <- kv.set(ShellService.RegistryKey, "{\"version\":1,\"environments\":[]}")
       _ <- ShellService.resource(home, Vector.empty).use(_.list.map(values => assertEquals(values, Vector.empty)))
     yield () }
   }

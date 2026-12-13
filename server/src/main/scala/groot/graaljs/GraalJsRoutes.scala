@@ -10,9 +10,12 @@ object GraalJsRoutes:
     description("Run isolated JavaScript tasks with CPU, timeout and memory limits")
     val invalid = response.json[ErrorBody](400) { description("Invalid task, limits or JavaScript source") }
     val missing = response.json[ErrorBody](404) { description("Task not found") }
+    val tooLarge = response.json[ErrorBody](413) { description("JavaScript source exceeds 1 MiB") }
     val full = response.json[ErrorBody](429) { description("Task queue is full") }
     val stopping = response.json[ErrorBody](503) { description("Runner is stopping") }
     recover {
+      case error: InvalidGraalTask if error.getMessage == "JavaScript source exceeds 1 MiB" =>
+        tooLarge(ErrorBody("graaljs_limit", error.getMessage))
       case error: InvalidGraalTask => invalid(ErrorBody("invalid_graaljs_task", error.getMessage))
       case error: MissingGraalTask => missing(ErrorBody("not_found", error.getMessage))
       case error: GraalQueueFull => full(ErrorBody("queue_full", error.getMessage))

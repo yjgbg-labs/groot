@@ -57,7 +57,10 @@ class ScheduleSuite extends ScriptFixtures:
     }
     assertEquals((1 to 4).map(Validation.retryDelayMs(RetryPolicy(maxDelay = "3s"), _)).toList, List(1000L, 2000L, 3000L, 3000L))
     assertEquals(Validation.retryDelayMs(RetryPolicy(backoff = Double.MaxValue), 100), 30000L)
-    assertEquals(Store.fileName("a/b 空 +%"), "a%2Fb%20%E7%A9%BA%20%2B%25")
+    Validation.name("a/b 空 +%")
+    intercept[InvalidSchedule](Validation.name("   "))
+    intercept[InvalidSchedule](Validation.name("bad\u0000name"))
+    intercept[InvalidSchedule](Validation.name("x" * 201))
   }
 
   test("HTTP accepts script paths with defaults and rejects inline source, command, cwd, state and invalid retries atomically") {
@@ -101,11 +104,11 @@ class ScheduleSuite extends ScriptFixtures:
         _ <- (1 to 20).toList.parTraverse_(i => scheduler.put(s"job-$i", job()))
         config <- scheduler.config
         _ = assertEquals(config.jobs.size, 20)
-        before <- IO.blocking(Files.readString(home.resolve("schedule.json")))
+        before <- groot.kv.KvService.forHome(home).get(Store.ConfigKey)
         _ <- scheduler.dispatch
         rows <- eventually(scheduler.list)(_.forall(_.lastExitCode.contains(0)))
         _ = assertEquals(rows.flatMap(_.lastTaskId).distinct.size, 20)
-        after <- IO.blocking(Files.readString(home.resolve("schedule.json")))
+        after <- groot.kv.KvService.forHome(home).get(Store.ConfigKey)
       yield assertEquals(after, before)
     } }
   }

@@ -3,104 +3,108 @@ package groot.sqlite
 import cats.effect.{IO, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
+import groot.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardOpenOption}
-import java.sql.Connection
 import java.util.UUID
 import scala.util.Using
 
-/** The registry is serialized; each SQL request owns an independent connection to its selected database. */
+/** The registry is serialized in KV (`sqlite:environments`); each SQL request owns an independent connection to its selected database. */
 final class SqliteService private (
     directory: Path,
-    registry: Connection,
+    kv: KvService,
+    private var entries: Map[String, SqliteEnvironment],
     mutex: Mutex[IO],
     config: IO[SqliteConfig] = IO.pure(SqliteConfig())
 ):
-  private def serial[A](action: => A): IO[A] = mutex.lock.surround(IO.uncancelable(_ => IO.blocking(action)))
+  private def serial[A](action: => IO[A]): IO[A] = mutex.lock.surround(IO.uncancelable(_ => IO.defer(action)))
 
   private def validateName(name: String): Unit =
     if name.trim.isEmpty || name.contains('\u0000') || name.codePointCount(0, name.length) > 128 then
       throw InvalidSqlite("Environment name must be non-blank, without NUL bytes, and at most 128 characters")
 
-  private def find(name: String): Option[SqliteEnvironment] =
-    Using.resource(registry.prepareStatement("SELECT path, managed FROM environments WHERE name = ?")) { statement =>
-      statement.setString(1, name)
-      Using.resource(statement.executeQuery()) { rows =>
-        Option.when(rows.next())(SqliteEnvironment(name, rows.getString(1), rows.getBoolean(2)))
-      }
-    }
-
   private def available(name: String): Unit =
     validateName(name)
-    if find(name).nonEmpty then throw EnvironmentExists(name)
+    if entries.contains(name) then throw EnvironmentExists(name)
 
-  private def insert(value: SqliteEnvironment): SqliteEnvironment =
-    Using.resource(registry.prepareStatement("INSERT INTO environments(name, path, managed) VALUES (?, ?, ?)")) { statement =>
-      statement.setString(1, value.name)
-      statement.setString(2, value.path)
-      statement.setBoolean(3, value.managed)
-      statement.executeUpdate()
-    }
-    value
+  private def save(next: Map[String, SqliteEnvironment]): IO[Unit] =
+    kv.putJson(SqliteService.RegistryKey, next.values.toVector.sortBy(_.name))
 
   def list: IO[Vector[SqliteEnvironment]] = serial {
-    Using.resource(registry.createStatement()) { statement =>
-      Using.resource(statement.executeQuery("SELECT name, path, managed FROM environments ORDER BY name")) { rows =>
-        val values = Vector.newBuilder[SqliteEnvironment]
-        while rows.next() do values += SqliteEnvironment(rows.getString(1), rows.getString(2), rows.getBoolean(3))
-        values.result()
-      }
-    }
+    IO(entries.values.toVector.sortBy(_.name))
   }
 
   def add(name: String): IO[SqliteEnvironment] = serial {
-    available(name)
-    val path = directory.resolve("databases").resolve(s"${UUID.randomUUID()}.sqlite3")
-    Files.createFile(path)
-    try
-      Using.resource(SqliteExecutor.open(path)) { connection =>
-        Using.resource(connection.createStatement())(_.execute("PRAGMA user_version=0"))
+    for
+      _ <- IO(available(name))
+      path <- IO.blocking {
+        val p = directory.resolve("databases").resolve(s"${UUID.randomUUID()}.sqlite3")
+        Files.createFile(p)
+        try
+          Using.resource(SqliteExecutor.open(p)) { connection =>
+            Using.resource(connection.createStatement())(_.execute("PRAGMA user_version=0"))
+          }
+          p
+        catch
+          case error: Throwable => Files.deleteIfExists(p); throw error
       }
-      insert(SqliteEnvironment(name, path.toString, true))
-    catch
-      case error: Throwable => Files.deleteIfExists(path); throw error
+      env = SqliteEnvironment(name, path.toString, true)
+      next = entries.updated(name, env)
+      _ <- save(next).onError { case _ => IO.blocking { Files.deleteIfExists(path); () } }
+      _ <- IO { entries = next }
+    yield env
   }
 
   def importDatabase(name: String, file: String): IO[SqliteEnvironment] = serial {
-    available(name)
-    val input = Path.of(file)
-    if !input.isAbsolute || !Files.isRegularFile(input) then throw InvalidSqlite("Import path must be an existing absolute database file on the server")
-    val path = input.toRealPath()
-    // Validate the file using a read-only connection, including live WAL data.
-    Using.resource(SqliteExecutor.open(path, readOnly = true)) { connection =>
-      Using.resource(connection.createStatement()) { statement =>
-        Using.resource(statement.executeQuery("PRAGMA schema_version"))(_.next())
+    for
+      _ <- IO(available(name))
+      path <- IO.blocking {
+        val input = Path.of(file)
+        if !input.isAbsolute || !Files.isRegularFile(input) then
+          throw InvalidSqlite("Import path must be an existing absolute database file on the server")
+        val resolved = input.toRealPath()
+        // Validate the file using a read-only connection, including live WAL data.
+        Using.resource(SqliteExecutor.open(resolved, readOnly = true)) { connection =>
+          Using.resource(connection.createStatement()) { statement =>
+            Using.resource(statement.executeQuery("PRAGMA schema_version"))(_.next())
+          }
+        }
+        resolved
       }
-    }
-    insert(SqliteEnvironment(name, path.toString, false))
+      env = SqliteEnvironment(name, path.toString, false)
+      next = entries.updated(name, env)
+      _ <- save(next)
+      _ <- IO { entries = next }
+    yield env
   }
 
   /** Remove only the binding: files and in-flight executions retain their independent lifetimes. */
   def delete(name: String): IO[Unit] = serial {
-    Using.resource(registry.prepareStatement("DELETE FROM environments WHERE name = ?")) { statement =>
-      statement.setString(1, name)
-      if statement.executeUpdate() == 0 then throw MissingEnvironment(name)
-    }
+    for
+      _ <- IO { if !entries.contains(name) then throw MissingEnvironment(name) }
+      next = entries - name
+      _ <- save(next)
+      _ <- IO { entries = next }
+    yield ()
   }
 
   def execute(env: String, sql: String): IO[ExecuteResult] =
     for
       cfg <- config
-      environment <- serial(find(env).getOrElse(throw MissingEnvironment(env)))
+      environment <- serial(IO(entries.getOrElse(env, throw MissingEnvironment(env))))
       res <- SqliteExecutor.execute(Path.of(environment.path), sql, cfg)
     yield res
 
 object SqliteService:
+  val RegistryKey = "sqlite:environments"
+
   def resource(
       directory: Path = groot.schedule.Store.defaultHome.resolve("sqlite"),
-      config: IO[SqliteConfig] = IO.pure(SqliteConfig())
+      config: IO[SqliteConfig] = IO.pure(SqliteConfig()),
+      kv: Option[KvService] = None
   ): Resource[IO, SqliteService] =
     val home = directory.toAbsolutePath.normalize()
+    val kvStore = kv.getOrElse(KvService.forHome(home))
     for
       _ <- Resource.make(IO.blocking {
         Files.createDirectories(home.resolve("databases"))
@@ -111,19 +115,12 @@ object SqliteService:
         catch
           case error: Throwable => channel.close(); throw error
       })(channel => IO.blocking(channel.close()))
-      registry <- Resource.fromAutoCloseable(IO.blocking {
-        val path = home.resolve("environments.sqlite3")
-        if !Files.exists(path) then Files.createFile(path)
-        SqliteExecutor.open(path)
-      })
-      _ <- Resource.eval(IO.blocking {
-        Using.resource(registry.createStatement()) { statement =>
-          statement.execute("PRAGMA journal_mode=WAL")
-          val version = Using.resource(statement.executeQuery("PRAGMA user_version")) { row => row.next(); row.getInt(1) }
-          require(version <= 1, s"Unsupported SQLite registry version: $version")
-          statement.execute("CREATE TABLE IF NOT EXISTS environments (name TEXT PRIMARY KEY, path TEXT NOT NULL, managed INTEGER NOT NULL)")
-          statement.execute("PRAGMA user_version=1")
+      initial <- Resource.eval {
+        kvStore.decodeJson[Vector[SqliteEnvironment]](RegistryKey).flatMap {
+          case None => IO.pure(Map.empty[String, SqliteEnvironment])
+          case Some(Right(values)) => IO.pure(values.map(e => e.name -> e).toMap)
+          case Some(Left(err)) => IO.raiseError(InvalidSqlite(s"Cannot read $RegistryKey: $err"))
         }
-      })
+      }
       mutex <- Resource.eval(Mutex[IO])
-    yield new SqliteService(home, registry, mutex, config)
+    yield new SqliteService(home, kvStore, initial, mutex, config)

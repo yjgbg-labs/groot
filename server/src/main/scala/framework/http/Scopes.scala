@@ -29,7 +29,7 @@ trait LogScope extends ConfigScope:
 final class ServerScope private[framework] (private[framework] val gate: ConfigurationGate) extends ConfigScope:
   private[framework] var hostValue = "127.0.0.1"
   private[framework] var portValue = 18080
-  private[framework] var maxBodyBytesValue = 1024L * 1024L
+  private[framework] var maxBodyBytesValue = 8L * 1024L * 1024L
   private[framework] var corsScope: Option[CorsScope] = None
   private[framework] var accessLogValue = false
 

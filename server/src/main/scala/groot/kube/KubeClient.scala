@@ -1,8 +1,8 @@
 package groot.kube
 
 import cats.effect.{IO, Resource}
-import framework.http.ProxyHttpClient
 import framework.validation.Contracts
+import groot.http.JdkHttp
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.io.InputStream
@@ -151,4 +151,4 @@ object KubeClient:
       s"$full$sep$qs"
 
   private def readBounded(in: InputStream, maxBytes: Int): Array[Byte] =
-    ProxyHttpClient.readBounded(in, maxBytes, KubeFailure("kube_limit", s"Kubernetes API response exceeded maxResponseBytes ($maxBytes bytes)"))
+    JdkHttp.readBounded(in, maxBytes, KubeFailure("kube_limit", s"Kubernetes API response exceeded maxResponseBytes ($maxBytes bytes)"))

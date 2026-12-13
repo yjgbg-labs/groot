@@ -3,8 +3,8 @@ package groot.okx
 import cats.effect.{IO, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import framework.http.ProxyHttpClient
 import framework.validation.Contracts
+import groot.http.JdkHttp
 import fs2.Stream
 import io.circe.Json
 import io.circe.parser.parse as parseJson
@@ -34,11 +34,9 @@ final case class OkxEnvelope(
 
 final class OkxClient private (
     config: IO[OkxConfig],
-    pool: ProxyHttpClient
+    httpClient: HttpClient
 ):
   import OkxClient.*
-
-  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   def currentConfig: IO[OkxConfig] = config
 
@@ -166,8 +164,7 @@ final class OkxClient private (
       .POST(HttpRequest.BodyPublishers.ofByteArray(bodyText.getBytes(UTF_8)))
       .build()
     for
-      hc <- clientFor(cfg.proxyUrl)
-      resp <- IO.fromCompletableFuture(IO(hc.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream())))
+      resp <- IO.fromCompletableFuture(IO(httpClient.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream())))
         .timeoutTo((timeoutMs + 2000L).millis, IO.raiseError(new TimeoutException(s"OKX OAuth request timed out ($path)")))
         .adaptError {
           case e: HttpTimeoutException => OkxFailure("okx_timeout", s"OKX OAuth timed out ($path): ${e.getMessage}")
@@ -314,8 +311,7 @@ final class OkxClient private (
     val sendOnce: IO[(Int, Map[String, String], Array[Byte])] =
       for
         req <- buildReq
-        hc <- clientFor(cfg.proxyUrl)
-        resp <- IO.fromCompletableFuture(IO(hc.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream())))
+        resp <- IO.fromCompletableFuture(IO(httpClient.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream())))
           .timeoutTo((timeoutMs + 2000L).millis, IO.raiseError(new TimeoutException(s"OKX request timed out ($upperMethod $requestPath)")))
           .adaptError {
             case e: HttpTimeoutException => OkxFailure("okx_timeout", s"OKX request timed out ($upperMethod $requestPath): ${e.getMessage}")
@@ -405,12 +401,11 @@ final class OkxClient private (
     for
       sendGate <- Resource.eval(Semaphore[IO](1))
       session <- Resource.make {
+        val holder = new WsSessionListener(channel, cfg.maxJsonBytes)
         for
-          hc <- clientFor(cfg.proxyUrl)
-          holder = new WsSessionListener(channel, cfg.maxJsonBytes)
           ws <- IO.fromCompletableFuture(
             IO(
-              hc.newWebSocketBuilder()
+              httpClient.newWebSocketBuilder()
                 .connectTimeout(JDuration.ofSeconds(15))
                 .buildAsync(URI.create(wsUrl), holder)
             )
@@ -495,9 +490,7 @@ object OkxClient:
       case (_, false)          => cfg.wsPublicUrl
 
   def resource(config: IO[OkxConfig]): Resource[IO, OkxClient] =
-    ProxyHttpClient
-      .resource(url => OkxFailure("invalid_okx", s"Proxy URL has no host: $url"), JDuration.ofSeconds(10))
-      .map(new OkxClient(config, _))
+    JdkHttp.clientResource(JDuration.ofSeconds(10)).map(new OkxClient(config, _))
 
   private def encodeForm(pairs: Vector[(String, String)]): String =
     pairs.map { (k, v) =>
@@ -553,7 +546,7 @@ object OkxClient:
 
   private def readBounded(in: InputStream, maxBytes: Int, context: String): IO[Array[Byte]] =
     IO.blocking(
-      ProxyHttpClient.readBounded(
+      JdkHttp.readBounded(
         in,
         maxBytes,
         OkxFailure("okx_limit", s"OKX response for $context exceeds maxJsonBytes (${Contracts.formatBytes(maxBytes.toLong)})")

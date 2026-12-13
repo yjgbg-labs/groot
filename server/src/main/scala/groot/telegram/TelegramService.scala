@@ -3,16 +3,13 @@ package groot.telegram
 import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
+import groot.kv.KvService
 import io.circe.{HCursor, Json}
-import io.circe.parser.decode
-import io.circe.syntax.*
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
-import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.Base64
 
 final class TelegramService private (
-    stateFile: Path,
+    kv: KvService,
     stateRef: Ref[IO, StoredTelegramState],
     mutex: Mutex[IO],
     client: TelegramClient,
@@ -93,7 +90,7 @@ final class TelegramService private (
         prev <- stateRef.get
         now <- IO.realTimeInstant
         cleared = prev.copy(botToken = None, updatedAt = Some(now.toString))
-        _ <- writeDisk(stateFile, cleared) *> stateRef.set(cleared)
+        _ <- kv.putJson(StateKey, cleared) *> stateRef.set(cleared)
       yield LogoutResult(loggedOut = prev.botToken.exists(_.nonEmpty), username = prev.botUsername)
     }
 
@@ -441,52 +438,28 @@ final class TelegramService private (
       for
         cur <- stateRef.get
         next = f(cur)
-        _ <- if next == cur then IO.unit else writeDisk(stateFile, next) *> stateRef.set(next)
+        _ <- if next == cur then IO.unit else kv.putJson(StateKey, next) *> stateRef.set(next)
       yield next
     }
 
 object TelegramService:
+  val StateKey = "telegram:state"
   private val maxKnownChats = 200
 
   def resource(
-      home: Path,
+      kv: KvService,
       config: IO[TelegramConfig] = IO.pure(TelegramConfig())
   ): Resource[IO, TelegramService] =
     for
       client <- TelegramClient.resource(config)
       svc <- Resource.eval {
-        val stateFile = home.resolve("telegram").resolve("state.json")
         for
-          init <- IO.blocking {
-            if Files.isRegularFile(stateFile) then
-              decode[StoredTelegramState](Files.readString(stateFile, UTF_8)).getOrElse(StoredTelegramState())
-            else StoredTelegramState()
-          }
+          init <- kv.getJsonOr[StoredTelegramState](StateKey, StoredTelegramState())
           ref <- Ref.of[IO, StoredTelegramState](init)
           mutex <- Mutex[IO]
-        yield new TelegramService(stateFile, ref, mutex, client, config)
+        yield new TelegramService(kv, ref, mutex, client, config)
       }
     yield svc
-
-  private def writeDisk(target: Path, state: StoredTelegramState): IO[Unit] = IO.blocking {
-    val dir = target.getParent
-    if !Files.exists(dir) then
-      Files.createDirectories(dir)
-      setPerms(dir, "rwx------")
-    val tmp = Files.createTempFile(dir, ".state-", ".tmp")
-    try
-      setPerms(tmp, "rw-------")
-      Files.writeString(tmp, state.asJson.spaces2 + "\n", UTF_8, StandardOpenOption.TRUNCATE_EXISTING)
-      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-      setPerms(target, "rw-------")
-    finally
-      Files.deleteIfExists(tmp)
-      ()
-  }
-
-  private def setPerms(p: Path, perms: String): Unit =
-    try Files.setPosixFilePermissions(p, PosixFilePermissions.fromString(perms))
-    catch case _: UnsupportedOperationException => ()
 
   private def upsertChats(existing: Vector[KnownChat], incoming: Vector[KnownChat]): Vector[KnownChat] =
     val merged = incoming.foldLeft(existing) { (acc, entry) =>

@@ -5,13 +5,15 @@ import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.model.JsonModel
 import groot.graaljs.{InvalidGraalTask, Validation}
+import groot.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
+import java.nio.file.{Files, Path, StandardOpenOption}
 
 /** Registry changes are atomic. Executions lease their environment, independently of later deletion/recreation. */
 final class ShellService private (
     home: Path,
+    kv: KvService,
     ssh: String,
     mutex: Mutex[IO],
     config: IO[ShellConfig] = IO.pure(ShellConfig())
@@ -35,25 +37,21 @@ final class ShellService private (
     closed <- Deferred[IO, Unit]
   yield new Entry(environment, executor.execute, release, closed)
 
-  private def save(values: Vector[ShellEnvironment]): IO[Unit] = IO.blocking {
-    val path = home.resolve("environments.json")
-    val temporary = Files.createTempFile(home, ".environments-", ".tmp")
-    try
-      Files.writeString(temporary, JsonModel[ShellRegistry].encoder(ShellRegistry(1, values.sortBy(_.name))).spaces2 + "\n")
-      Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    finally Files.deleteIfExists(temporary)
-  }
+  private def save(values: Vector[ShellEnvironment]): IO[Unit] =
+    kv.putJson(RegistryKey, ShellRegistry(1, values.sortBy(_.name)))
 
   private def initialize(initial: Vector[ShellEnvironment]): IO[Unit] = serial {
     for
-      values <- IO.blocking {
-        val path = home.resolve("environments.json")
-        val values = if Files.exists(path) then
-          val registry = io.circe.parser.parse(Files.readString(path)).flatMap(JsonModel[ShellRegistry].decoder.decodeJson)
-            .fold(error => throw ShellFailure("invalid_shell", s"Cannot read $path: ${error.getMessage}"), identity)
-          if registry.version != 1 then throw ShellFailure("invalid_shell", s"Unsupported shell registry version: ${registry.version}")
-          registry.environments
-        else initial
+      decoded <- kv.decodeJson[ShellRegistry](RegistryKey)
+      values <- IO {
+        val values = decoded match
+          case Some(Right(registry)) =>
+            if registry.version != 1 then throw ShellFailure("invalid_shell", s"Unsupported shell registry version: ${registry.version}")
+            registry.environments
+          case Some(Left(err)) =>
+            throw ShellFailure("invalid_shell", s"Cannot read $RegistryKey: $err")
+          case None =>
+            initial
         values.foreach(validateEnvironment)
         if values.map(_.name).distinct.size != values.size then throw ShellFailure("invalid_shell", "Duplicate shell environment names")
         values
@@ -116,6 +114,7 @@ final class ShellService private (
   }.flatMap(_.traverse_(_.closed.get))
 
 object ShellService:
+  val RegistryKey = "shell:environments"
   private type Run = ShellRequest => IO[ShellResult]
   private val maxBytes = ShellExecutor.maxBytes
 
@@ -145,9 +144,11 @@ object ShellService:
       home: Path = groot.schedule.Store.defaultHome.resolve("shell"),
       initial: Vector[ShellEnvironment] = Vector.empty,
       ssh: String = "/usr/bin/ssh",
-      config: IO[ShellConfig] = IO.pure(ShellConfig())
+      config: IO[ShellConfig] = IO.pure(ShellConfig()),
+      kv: Option[KvService] = None
   ): Resource[IO, ShellService] = for
     directory <- Resource.eval(IO(home.toAbsolutePath.normalize()))
+    kvStore = kv.getOrElse(KvService.forHome(directory))
     _ <- Resource.make(IO.blocking {
       Files.createDirectories(directory)
       val channel = FileChannel.open(directory.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
@@ -160,6 +161,6 @@ object ShellService:
           throw error
     })(channel => IO.blocking(channel.close()))
     mutex <- Resource.eval(Mutex[IO])
-    service <- Resource.make(IO(new ShellService(directory, ssh, mutex, config)))(_.close)
+    service <- Resource.make(IO(new ShellService(directory, kvStore, ssh, mutex, config)))(_.close)
     _ <- Resource.eval(service.initialize(initial))
   yield service

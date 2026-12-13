@@ -33,21 +33,21 @@ object MijiaRoutes:
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)
-      description("Log in to Xiaomi Cloud (activating both xiaomiio and miothealth sessions) via terminal QR code scan and persist to $GROOT_HOME/mijia/state.json (0600)")
+      description("Log in to Xiaomi Cloud (activating both xiaomiio and miothealth sessions) via terminal QR code scan and persist to KV (mijia:state)")
       val region = param[Option[String]]("region", "Optional Xiaomi Cloud server region: cn (default), de, us, sg, ru or i2")
       handle { service.login(region.value) }
     }
 
     command[WhoamiResult]("loginToken") {
       exposeOn(cli)
-      description("Verify and persist a Xiaomi passToken JSON payload (e.g. --body @file or --body -) into $GROOT_HOME/mijia/state.json (0600)")
+      description("Verify and persist a Xiaomi passToken JSON payload (e.g. --body @file or --body -) into KV (mijia:state)")
       val input = body[LoginTokenRequest]("Xiaomi userId, passToken, optional cUserId and region") { logSkip() }
       handle { service.loginToken(input.value) }
     }
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Clear the persisted Xiaomi Cloud session from $GROOT_HOME/mijia/state.json")
+      description("Clear the persisted Xiaomi Cloud session from KV (mijia:state)")
       handle { service.logout }
     }
 

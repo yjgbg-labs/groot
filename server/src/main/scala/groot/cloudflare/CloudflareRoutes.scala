@@ -36,7 +36,7 @@ object CloudflareRoutes:
 
     command[WhoamiResult]("login") {
       exposeOn(cli)
-      description("Verify a Cloudflare User or Account API Token, discover accounts/zones and persist to $GROOT_HOME/cloudflare/state.json")
+      description("Verify a Cloudflare User or Account API Token, discover accounts/zones and persist to KV (cloudflare:state)")
       val token = param[String]("token", "Cloudflare API Token") { minLength(10); logSkip() }
       val accountId = param[Option[String]]("accountId", "Optional default Cloudflare account ID override")
       val defaultZone = param[Option[String]]("defaultZone", "Optional default zone domain name or zone ID")
@@ -45,7 +45,7 @@ object CloudflareRoutes:
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Clear the persisted Cloudflare API Token and cached context from $GROOT_HOME/cloudflare/state.json")
+      description("Clear the persisted Cloudflare API Token and cached context from KV (cloudflare:state)")
       handle { service.logout }
     }
 
@@ -73,7 +73,7 @@ object CloudflareRoutes:
         handle { service.accountList }
       }
       command[DefaultAccountResult]("use") {
-        description("Verify and persist the default Cloudflare accountId in $GROOT_HOME/cloudflare/state.json")
+        description("Verify and persist the default Cloudflare accountId in KV (cloudflare:state)")
         val accountId = param[String]("accountId", "Cloudflare 32-hex account ID") { minLength(1) }
         handle { service.accountUse(accountId.value) }
       }

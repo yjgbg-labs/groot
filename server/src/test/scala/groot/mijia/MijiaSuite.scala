@@ -98,12 +98,11 @@ class MijiaSuite extends CatsEffectSuite:
     out.toByteArray
 
   test("MijiaConfig Validator and HOCON loader enforce region, controlPolicy, URL and byte bounds") {
-    val valid = MijiaConfig(defaultRegion = "sg", controlPolicy = "readonly", proxyUrl = "http://127.0.0.1:7890", timeout = "20s")
+    val valid = MijiaConfig(defaultRegion = "sg", controlPolicy = "readonly", timeout = "20s")
     assert(Validator[MijiaConfig].validate(valid).isRight)
     assert(Validator[MijiaConfig].validate(MijiaConfig(defaultRegion = "jp")).isLeft)
     assert(Validator[MijiaConfig].validate(MijiaConfig(controlPolicy = "block")).isLeft)
     assert(Validator[MijiaConfig].validate(MijiaConfig(accountBase = "ftp://bad")).isLeft)
-    assert(Validator[MijiaConfig].validate(MijiaConfig(proxyUrl = "not-a-url")).isLeft)
     assert(Validator[MijiaConfig].validate(MijiaConfig(timeout = "0s")).isLeft)
 
     val hocon =
@@ -151,7 +150,7 @@ class MijiaSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides CLI-only auth commands from codemode and graaljs") {
     temporary.use { root =>
-      MijiaService.resource(root).use { svc =>
+      MijiaService.resource(groot.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
@@ -456,9 +455,10 @@ class MijiaSuite extends CatsEffectSuite:
             healthBase = s"$base/hlth",
             specBase = s"$base/spec"
           )
+          val kv = groot.kv.KvService.forHome(root)
           for
             _ <- baseUrlRef.set(base)
-            _ <- MijiaService.resource(root, IO.pure(cfg)).use { svc =>
+            _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
               for
                 sse <- svc.login(Some("cn"))
                 events <- sse.events.compile.toVector
@@ -467,7 +467,7 @@ class MijiaSuite extends CatsEffectSuite:
                 _ = assert(combined.contains("✓ Logged in to Xiaomi Cloud"), combined)
                 _ = assert(combined.contains("于见怪不怪"), combined)
 
-                statePath = root.resolve("mijia").resolve("state.json")
+                statePath = root.resolve("kv.jsonl")
                 perms <- IO.blocking(Files.getPosixFilePermissions(statePath).asScala.toSet)
                 _ = assertEquals(perms, Set(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
 
@@ -518,7 +518,7 @@ class MijiaSuite extends CatsEffectSuite:
 
             // Readonly policy check
             roCfg = cfg.copy(controlPolicy = "readonly")
-            _ <- MijiaService.resource(root, IO.pure(roCfg)).use { roSvc =>
+            _ <- MijiaService.resource(kv, IO.pure(roCfg)).use { roSvc =>
               roSvc.deviceSetProps(SetPropsRequest(did = Some("845681922"), items = Vector(PropWriteItem(siid = 2, piid = 1, value = Json.True)))).attempt.map {
                 case Left(f: MijiaFailure) => assertEquals(f.code, "mijia_forbidden")
                 case other                 => fail(s"Expected mijia_forbidden, got $other")
@@ -527,7 +527,7 @@ class MijiaSuite extends CatsEffectSuite:
 
             // GraalJS SDK integration check
             commands <- Deferred[IO, GraalCommandSdk]
-            _ <- MijiaService.resource(root, IO.pure(cfg)).use { svc =>
+            _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
               GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                 val app = httpApp {
                   GraalJsRoutes.register(manager)

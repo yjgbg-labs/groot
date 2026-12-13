@@ -2,8 +2,8 @@ package groot.telegram
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import framework.http.{MultipartField, ProxyHttpClient}
 import framework.validation.Contracts
+import groot.http.{JdkHttp, MultipartField}
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.net.URI
@@ -17,11 +17,9 @@ import scala.concurrent.duration.*
 
 final class TelegramClient private (
     config: IO[TelegramConfig],
-    pool: ProxyHttpClient
+    httpClient: HttpClient
 ):
   import TelegramClient.*
-
-  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   def callJson(
       token: String,
@@ -76,7 +74,7 @@ final class TelegramClient private (
         boundary = s"----grootTg${UUID.randomUUID().toString.replace("-", "")}"
         fileName = filenameOverride.map(_.trim).filter(_.nonEmpty)
           .getOrElse(Option(normalized.getFileName).map(_.toString).getOrElse("upload.bin"))
-        multipartBytes = ProxyHttpClient.encodeMultipart(
+        multipartBytes = JdkHttp.encodeMultipart(
           boundary,
           fields.map((n, v) => MultipartField(n, None, None, v.getBytes(UTF_8))) :+
             MultipartField(fileField, Some(fileName), Some(mime), fileBytes)
@@ -105,23 +103,21 @@ final class TelegramClient private (
         val cleanToken = sanitizeToken(token)
         val url = s"${cfg.apiBase.trim.stripSuffix("/")}/file/bot$cleanToken/$cleanRel"
         val timeoutMs = math.max(Contracts.parseDuration(cfg.timeout).toMillis, 60000L)
-        clientFor(cfg.proxyUrl).flatMap { httpClient =>
-          val reqBuilder = HttpRequest.newBuilder(URI.create(url))
-            .timeout(JDuration.ofMillis(timeoutMs))
-            .header("User-Agent", "groot-telegram/1.0")
-            .GET()
-          val req = if url.startsWith("http://") then reqBuilder.version(HttpClient.Version.HTTP_1_1).build() else reqBuilder.build()
-          sendBounded(httpClient, req, cfg.maxUploadBytes, cleanToken, timeoutMs).flatMap { (status, bytes) =>
-            if status >= 200 && status < 300 then IO.pure(bytes)
-            else if status == 404 then
-              IO.raiseError(TelegramFailure("telegram_not_found", s"Telegram file not found: $cleanRel"))
-            else if status == 401 then
-              IO.raiseError(TelegramFailure("telegram_unauthenticated", "Invalid Telegram bot token"))
-            else
-              IO.raiseError(
-                TelegramFailure("telegram_upstream", s"Telegram file download failed with HTTP $status")
-              )
-          }
+        val reqBuilder = HttpRequest.newBuilder(URI.create(url))
+          .timeout(JDuration.ofMillis(timeoutMs))
+          .header("User-Agent", "groot-telegram/1.0")
+          .GET()
+        val req = if url.startsWith("http://") then reqBuilder.version(HttpClient.Version.HTTP_1_1).build() else reqBuilder.build()
+        sendBounded(httpClient, req, cfg.maxUploadBytes, cleanToken, timeoutMs).flatMap { (status, bytes) =>
+          if status >= 200 && status < 300 then IO.pure(bytes)
+          else if status == 404 then
+            IO.raiseError(TelegramFailure("telegram_not_found", s"Telegram file not found: $cleanRel"))
+          else if status == 401 then
+            IO.raiseError(TelegramFailure("telegram_unauthenticated", "Invalid Telegram bot token"))
+          else
+            IO.raiseError(
+              TelegramFailure("telegram_upstream", s"Telegram file download failed with HTTP $status")
+            )
         }
       }
 
@@ -133,28 +129,26 @@ final class TelegramClient private (
       timeoutMs: Long,
       attempt: Int
   ): IO[Json] =
-    clientFor(cfg.proxyUrl).flatMap { httpClient =>
-      sendBounded(httpClient, makeReq(), cfg.maxResponseBytes, token, timeoutMs).flatMap { (status, bytes) =>
-        val bodyText = new String(bytes, UTF_8)
-        parseJson(bodyText) match
-          case Left(_) =>
-            mapHttpError(status, method, bodyText.take(240), retryAfter = None)
-          case Right(json) =>
-            val c = json.hcursor
-            val ok = c.get[Boolean]("ok").getOrElse(false)
-            if ok then IO.pure(c.downField("result").focus.getOrElse(Json.Null))
-            else
-              val errCode = c.get[Int]("error_code").getOrElse(status)
-              val desc = redact(
-                c.get[String]("description").getOrElse(s"HTTP $status from Telegram $method"),
-                token
-              )
-              val retryAfter = c.downField("parameters").get[Int]("retry_after").toOption.filter(_ > 0)
-              if errCode == 429 && attempt < 2 && retryAfter.exists(_.toLong * 1000L <= cfg.maxRateLimitWaitMs.toLong) then
-                val waitMs = retryAfter.get.toLong * 1000L + 250L
-                IO.sleep(waitMs.millis) *> executeEnvelope(cfg, token, method, makeReq, timeoutMs, attempt + 1)
-              else mapHttpError(errCode, method, desc, retryAfter)
-      }
+    sendBounded(httpClient, makeReq(), cfg.maxResponseBytes, token, timeoutMs).flatMap { (status, bytes) =>
+      val bodyText = new String(bytes, UTF_8)
+      parseJson(bodyText) match
+        case Left(_) =>
+          mapHttpError(status, method, bodyText.take(240), retryAfter = None)
+        case Right(json) =>
+          val c = json.hcursor
+          val ok = c.get[Boolean]("ok").getOrElse(false)
+          if ok then IO.pure(c.downField("result").focus.getOrElse(Json.Null))
+          else
+            val errCode = c.get[Int]("error_code").getOrElse(status)
+            val desc = redact(
+              c.get[String]("description").getOrElse(s"HTTP $status from Telegram $method"),
+              token
+            )
+            val retryAfter = c.downField("parameters").get[Int]("retry_after").toOption.filter(_ > 0)
+            if errCode == 429 && attempt < 2 && retryAfter.exists(_.toLong * 1000L <= cfg.maxRateLimitWaitMs.toLong) then
+              val waitMs = retryAfter.get.toLong * 1000L + 250L
+              IO.sleep(waitMs.millis) *> executeEnvelope(cfg, token, method, makeReq, timeoutMs, attempt + 1)
+            else mapHttpError(errCode, method, desc, retryAfter)
     }
 
   private def sendBounded(
@@ -181,7 +175,7 @@ final class TelegramClient private (
       }
       .flatMap { resp =>
         IO.blocking(
-          ProxyHttpClient.readBounded(
+          JdkHttp.readBounded(
             resp.body(),
             maxBytes,
             TelegramFailure("telegram_limit", s"Telegram response exceeded limit of ${Contracts.formatBytes(maxBytes.toLong)}")
@@ -194,9 +188,7 @@ object TelegramClient:
   private val tokenPattern = "^\\d+:[A-Za-z0-9_-]{20,}$".r
 
   def resource(config: IO[TelegramConfig] = IO.pure(TelegramConfig())): Resource[IO, TelegramClient] =
-    ProxyHttpClient
-      .resource(url => TelegramFailure("invalid_telegram", s"Proxy URL has no host: $url"))
-      .map(new TelegramClient(config, _))
+    JdkHttp.clientResource().map(new TelegramClient(config, _))
 
   def sanitizeToken(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")

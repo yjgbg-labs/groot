@@ -15,7 +15,7 @@ final case class CorsConfig(
 final case class ServerConfig(
     @hostAddress host: String = "0.0.0.0",
     @min(1) @max(65535) port: Int = 18080,
-    @positive maxBodyBytes: Long = 1024L * 1024L,
+    @positive maxBodyBytes: Long = 8L * 1024L * 1024L,
     accessLog: Boolean = true,
     cors: CorsConfig = CorsConfig()
 ) derives JsonModel, Validator:

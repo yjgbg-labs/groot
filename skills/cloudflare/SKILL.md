@@ -16,12 +16,11 @@ description: 查询或操作Cloudflare账号、域名、DNS、Worker、D1及接�
 ## 配置、凭证与上下文边界
 
 - **热加载传输配置（`$GROOT_HOME/application.conf` 的 `cloudflare` 段）**：
-  - `apiBase`：默认 `https://api.cloudflare.com/client/v4`（可通过环境变量 `CLOUDFLARE_API_BASE` 覆盖）。
-  - `proxyUrl`：可选显式 HTTP/HTTPS 代理地址，默认空字符串直连（可通过环境变量 `CLOUDFLARE_PROXY_URL` 覆盖）。
+  - `apiBase`：默认 `https://api.cloudflare.com/client/v4`。
   - `timeout`：单次请求超时，默认 `30s`（Multipart 上传至少保留 `60s`）。
   - `maxJsonBytes` / `maxUploadBytes`：JSON 响应上限默认 `4 MiB`（范围 `1 KiB`–`64 MiB`），Worker 上传体积上限默认 `32 MiB`（范围 `1 KiB`–`64 MiB`）。
   - `maxRateLimitWaitMs`：遇到上游 `429` 且返回 `Retry-After` 不超过该阈值时自动退避重试（默认 `30000` 毫秒，最多重试 `2` 次）。
-- **凭证与默认上下文持久化（`$GROOT_HOME/cloudflare/state.json`，权限 `0600`）**：
+- **凭证与默认上下文持久化（KV 键 `cloudflare:state`，落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`）**：
   - API Token 统一通过终端专用的 `login` 接口校验（兼容 User API Token 与 Account API Token）并原子落盘，退出通过终端专用的 `logout` 清除；这两个接口不对 Code Mode 与 GraalJS 暴露。
   - 当可见账号或站点仅有唯一一项时，服务端自动将其记录为 `defaultAccountId` 与 `defaultZoneId`；多账号场景可通过 `account.use` 切换默认目标。
   - 遇到 `401`（`cloudflare_unauthenticated`）时，停止重试并提示用户在终端完成登录。

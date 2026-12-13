@@ -5,18 +5,15 @@ import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import fs2.Stream
+import groot.kv.KvService
 import io.circe.{HCursor, Json}
-import io.circe.parser.{decode, parse as parseJson}
-import io.circe.syntax.*
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
-import java.nio.file.attribute.PosixFilePermissions
+import io.circe.parser.parse as parseJson
 import java.time.{Instant, LocalDate, ZoneId}
 import java.util.Locale
 import scala.concurrent.duration.*
 
 final class MijiaService private (
-    stateFile: Path,
+    kv: KvService,
     stateRef: Ref[IO, StoredMijiaState],
     specCacheRef: Ref[IO, Map[String, DeviceSpecResult]],
     mutex: Mutex[IO],
@@ -30,7 +27,7 @@ final class MijiaService private (
       for
         cur <- stateRef.get
         next = f(cur)
-        _ <- writeDisk(stateFile, next) *> stateRef.set(next)
+        _ <- kv.putJson(StateKey, next) *> stateRef.set(next)
       yield next
     }
 
@@ -89,7 +86,7 @@ final class MijiaService private (
                           healthSession = if !isIot then Some(newSess) else cur.healthSession,
                           updatedAt = Some(now.toString)
                         )
-                        _ <- writeDisk(stateFile, nextState) *> stateRef.set(nextState)
+                        _ <- kv.putJson(StateKey, nextState) *> stateRef.set(nextState)
                       yield (nextState, newSess)
                     case _ =>
                       IO.raiseError(
@@ -1066,43 +1063,17 @@ object MijiaService:
     "steps",
     "calories"
   )
+  val StateKey = "mijia:state"
   private val ShanghaiZone = ZoneId.of("Asia/Shanghai")
 
-  def resource(home: Path, config: IO[MijiaConfig] = IO.pure(MijiaConfig())): Resource[IO, MijiaService] =
-    val dir = home.resolve("mijia")
-    val stateFile = dir.resolve("state.json")
+  def resource(kv: KvService, config: IO[MijiaConfig] = IO.pure(MijiaConfig())): Resource[IO, MijiaService] =
     for
       client <- MijiaClient.resource(config)
-      initialState <- Resource.eval(readDisk(stateFile))
+      initialState <- Resource.eval(kv.getJsonOr[StoredMijiaState](StateKey, StoredMijiaState()))
       stateRef <- Resource.eval(Ref.of[IO, StoredMijiaState](initialState))
       specCacheRef <- Resource.eval(Ref.of[IO, Map[String, DeviceSpecResult]](Map.empty))
       mutex <- Resource.eval(Mutex[IO])
-    yield new MijiaService(stateFile, stateRef, specCacheRef, mutex, client, config)
-
-  private def readDisk(path: Path): IO[StoredMijiaState] = IO.blocking {
-    if !Files.exists(path) then StoredMijiaState()
-    else
-      val raw = Files.readString(path, UTF_8)
-      decode[StoredMijiaState](raw).getOrElse(StoredMijiaState())
-  }
-
-  private def writeDisk(path: Path, state: StoredMijiaState): IO[Unit] = IO.blocking {
-    val parent = path.getParent
-    if parent != null then Files.createDirectories(parent)
-    val tmp = path.resolveSibling(path.getFileName.toString + ".tmp")
-    Files.writeString(
-      tmp,
-      state.asJson.spaces2,
-      UTF_8,
-      StandardOpenOption.CREATE,
-      StandardOpenOption.TRUNCATE_EXISTING,
-      StandardOpenOption.WRITE
-    )
-    try Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
-    catch case _: UnsupportedOperationException => ()
-    Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-    ()
-  }
+    yield new MijiaService(kv, stateRef, specCacheRef, mutex, client, config)
 
   private def cleanOpt(opt: Option[String]): Option[String] =
     opt.map(_.trim).filter(_.nonEmpty)

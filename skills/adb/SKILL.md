@@ -17,9 +17,9 @@ description: 通过原生ADB协议控制、传输文件或管理Android与电视
 
 ## 配置、密钥与目标别名
 
-- **热加载配置（`$GROOT_HOME/application.conf` 的 `adb` 段）**：
+- **热加载配置（`$GROOT_HOME/application.conf` 的 `adb` 段）与密钥持久化**：
   - `targets`：设备别名映射字典（键名仅限字母、数字、点、下划线与连字符，值为合法主机名或带 `1`–`65535` 端口的地址，省略端口默认 `5555`）。
-  - `keyFile`：自定义 PKCS#8 RSA-2048 私钥路径（环境变量回退 `ADB_KEY_FILE`）。留空时依次查找 `$GROOT_HOME/adb/adbkey`、`~/.android/adbkey`；均不存在时自动在 `$GROOT_HOME/adb/adbkey` 生成并落盘（权限 `0600`）及配套 `.pub` 公钥文件。
+  - PKCS#8 RSA-2048 私钥持久化于 KV 键 `adb:key`（落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`），不存在时自动生成并保存。
   - `connectTimeout` / `authTimeout` / `commandTimeout` / `idleTimeout`：建连超时默认 `5s`，首次屏幕弹窗授权等待默认 `20s`，单次流执行超时默认 `30s`，空闲连接池回收超时默认 `30s`。
   - `maxOutputBytes` / `maxTransferBytes`：单次流输出或截图上限默认 `4 MiB`（范围 `4 KiB`–`64 MiB`），`sync` 文件传输上限默认 `256 MiB`（范围 `4 KiB`–`512 MiB`）。
 

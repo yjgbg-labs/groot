@@ -6,19 +6,15 @@ import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
+import groot.kv.KvService
 import io.circe.{HCursor, Json}
-import io.circe.parser.decode
-import io.circe.syntax.*
 import java.math.RoundingMode
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
-import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
 import java.util.Locale
 import scala.concurrent.duration.*
 
 final class OkxService private (
-    stateFile: Path,
+    kv: KvService,
     stateRef: Ref[IO, StoredOkxState],
     specCacheRef: Ref[IO, Map[String, (Long, InstrumentSpec)]],
     mutex: Mutex[IO],
@@ -32,7 +28,7 @@ final class OkxService private (
       for
         cur <- stateRef.get
         next = f(cur)
-        _ <- writeDisk(stateFile, next) *> stateRef.set(next)
+        _ <- kv.putJson(StateKey, next) *> stateRef.set(next)
       yield next
     }
 
@@ -107,7 +103,7 @@ final class OkxService private (
                     profiles = cur.profiles.filterNot(_.name == profileName).appended(nextProf).sortBy(_.name),
                     updatedAt = Some(refreshedNow.toString)
                   )
-                  _ <- writeDisk(stateFile, nextState) *> stateRef.set(nextState)
+                  _ <- kv.putJson(StateKey, nextState) *> stateRef.set(nextState)
                 yield nextProf
               case _ => IO.pure(prof)
       yield updatedProf
@@ -316,7 +312,7 @@ final class OkxService private (
             profiles = remaining,
             updatedAt = Some(now.toString)
           )
-          _ <- writeDisk(stateFile, nextState) *> stateRef.set(nextState)
+          _ <- kv.putJson(StateKey, nextState) *> stateRef.set(nextState)
         yield LogoutResult(
           loggedOut = wasRemoved,
           removedProfile = pName,
@@ -1292,52 +1288,19 @@ final class OkxService private (
         yield resolved
 
 object OkxService:
+  val StateKey = "okx:state"
   private val profileNameRegex = "^[A-Za-z0-9_-]{1,64}$".r
   private val clOrdIdRegex = "^[A-Za-z0-9]{1,32}$".r
   private val validInstTypes = Set("SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION")
 
-  def resource(home: Path, config: IO[OkxConfig] = IO.pure(OkxConfig())): Resource[IO, OkxService] =
-    val statePath = home.resolve("okx").resolve("state.json").toAbsolutePath.normalize()
+  def resource(kv: KvService, config: IO[OkxConfig] = IO.pure(OkxConfig())): Resource[IO, OkxService] =
     for
-      initial <- Resource.eval(readDisk(statePath))
+      initial <- Resource.eval(kv.getJsonOr[StoredOkxState](StateKey, StoredOkxState()))
       stateRef <- Resource.eval(Ref.of[IO, StoredOkxState](initial))
       specCache <- Resource.eval(Ref.of[IO, Map[String, (Long, InstrumentSpec)]](Map.empty))
       mutex <- Resource.eval(Mutex[IO])
       client <- OkxClient.resource(config)
-    yield new OkxService(statePath, stateRef, specCache, mutex, client, config)
-
-  private def readDisk(path: Path): IO[StoredOkxState] = IO.blocking {
-    if !Files.exists(path) then StoredOkxState()
-    else
-      val raw = Files.readString(path, UTF_8)
-      if raw.trim.isEmpty then StoredOkxState()
-      else decode[StoredOkxState](raw).getOrElse(StoredOkxState())
-  }
-
-  private def writeDisk(path: Path, state: StoredOkxState): IO[Unit] = IO.blocking {
-    val dir = path.getParent
-    if dir != null && !Files.exists(dir) then
-      Files.createDirectories(dir)
-      setOwnerOnlyDirPermissions(dir)
-    val tmp = dir.resolve(s".state.json.tmp.${java.util.UUID.randomUUID()}")
-    try
-      Files.writeString(tmp, state.asJson.spaces2 + "\n", UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
-      setOwnerOnlyFilePermissions(tmp)
-      try Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-      catch case _: Throwable => Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING)
-      setOwnerOnlyFilePermissions(path)
-    finally
-      Files.deleteIfExists(tmp)
-      ()
-  }
-
-  private def setOwnerOnlyFilePermissions(path: Path): Unit =
-    try Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
-    catch case _: UnsupportedOperationException => ()
-
-  private def setOwnerOnlyDirPermissions(path: Path): Unit =
-    try Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
-    catch case _: UnsupportedOperationException => ()
+    yield new OkxService(kv, stateRef, specCache, mutex, client, config)
 
   private def maskApiKey(raw: String): String =
     val k = raw.trim

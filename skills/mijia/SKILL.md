@@ -11,7 +11,7 @@ description: 查询或控制米家智能家居设备、多成员体脂秤及小�
 
 - 统一通过 Groot 服务端的 `mijia` 命名空间及其子命名空间（`mijia.home`、`mijia.device`、`mijia.scale`、`mijia.health`）执行，调用前先按需检索最新工具签名。
 - **单账号双域会话与静默续期**：
-  - 服务端维护单个小米账号会话状态（持久化于 `$GROOT_HOME/mijia/state.json`，文件权限固定为 `0600`），同时涵盖米家物联网域（`xiaomiio`）与小米运动健康域（`miothealth`）。
+  - 服务端维护单个小米账号会话状态（持久化于 KV 键 `mijia:state`，落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`），同时涵盖米家物联网域（`xiaomiio`）与小米运动健康域（`miothealth`）。
   - 登录与登出接口（`login`、`loginToken`、`logout`）仅对终端开放，不对 Code Mode 与 GraalJS 暴露。终端执行扫码登录时通过 `SSE` 流直接输出紧凑字符二维码与备用链接，米家客户端确认后自动完成双域换票落盘。
   - 运行期任一域返回 `401` 或业务鉴权过期码 `2` 时，服务端在互斥锁内自动利用 `passToken` 静默刷新对应域的 `serviceToken` 与 `ssecurity` 并重放请求；仅当 `passToken` 彻底过期失效时才提示用户在终端重新扫码登录。
 - **凭证脱敏与控制风控**：
@@ -23,13 +23,12 @@ description: 查询或控制米家智能家居设备、多成员体脂秤及小�
 
 `$GROOT_HOME/application.conf` 的 `mijia` 段支持热加载，全部具备默认值：
 
-- `accountBase`：默认 `https://account.xiaomi.com`（环境变量 `MIJIA_ACCOUNT_BASE`）。
-- `iotBase`：默认 `https://api.io.mi.com/app`（环境变量 `MIJIA_IOT_BASE`，非 `cn` 区域自动添加区域子域名前缀）。
-- `healthBase`：默认 `https://hlth.io.mi.com`（环境变量 `MIJIA_HEALTH_BASE`，非 `cn` 区域自动添加区域子域名前缀）。
-- `specBase`：默认 `https://miot-spec.org`（环境变量 `MIJIA_SPEC_BASE`）。
-- `defaultRegion`：默认 `cn`，可选 `cn`、`de`、`us`、`sg`、`ru`、`i2`（环境变量 `MIJIA_DEFAULT_REGION`）。
-- `controlPolicy`：默认 `allow`，设为 `readonly` 时在服务端拒绝一切属性写入与动作下发（环境变量 `MIJIA_CONTROL_POLICY`）。
-- `proxyUrl`：可选代理地址，默认空字符串直连（环境变量 `MIJIA_PROXY_URL`）。
+- `accountBase`：默认 `https://account.xiaomi.com`。
+- `iotBase`：默认 `https://api.io.mi.com/app`（非 `cn` 区域自动添加区域子域名前缀）。
+- `healthBase`：默认 `https://hlth.io.mi.com`（非 `cn` 区域自动添加区域子域名前缀）。
+- `specBase`：默认 `https://miot-spec.org`。
+- `defaultRegion`：默认 `cn`，可选 `cn`、`de`、`us`、`sg`、`ru`、`i2`。
+- `controlPolicy`：默认 `allow`，设为 `readonly` 时在服务端拒绝一切属性写入与动作下发。
 - `timeout`：单次请求超时，默认 `25s`。
 - `maxJsonBytes`：上游响应体积上限，默认 `4 MiB`（范围 `1 KiB`–`64 MiB`）。
 

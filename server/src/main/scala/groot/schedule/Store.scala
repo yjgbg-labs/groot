@@ -2,59 +2,52 @@ package groot.schedule
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import framework.model.JsonModel
-import io.circe.parser.parse
+import groot.kv.KvService
 import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
+import java.nio.file.{Files, Path, StandardOpenOption}
 
-class Store(val home: Path):
-  val configPath: Path = home.resolve("schedule.json")
+class Store(val home: Path, kv: Option[KvService] = None):
+  private val kvStore: KvService = kv.getOrElse(KvService.forHome(home))
   private val directory = home.resolve("schedule")
-  private val stateDir = directory.resolve("state")
 
-  private def read[A: JsonModel](path: Path): A =
-    val model = JsonModel[A]
-    parse(Files.readString(path)).flatMap(model.decoder.decodeJson).fold(
-      error => throw InvalidSchedule(s"Cannot read $path: ${error.getMessage}"), identity)
+  private def readValidatedConfig: IO[ScheduleConfig] =
+    kvStore.decodeJson[ScheduleConfig](Store.ConfigKey).map {
+      case Some(Right(value)) =>
+        Validation.config(value)
+        value
+      case Some(Left(err)) =>
+        throw InvalidSchedule(s"Cannot read ${Store.ConfigKey}: $err")
+      case None =>
+        ScheduleConfig.empty
+    }
 
-  private def write[A: JsonModel](path: Path, value: A): Unit =
-    Files.createDirectories(path.getParent)
-    val temporary = Files.createTempFile(path.getParent, ".schedule-", ".tmp")
-    try
-      Files.writeString(temporary, JsonModel[A].encoder(value).spaces2 + "\n")
-      Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    finally Files.deleteIfExists(temporary)
+  def initialize: IO[Unit] =
+    kvStore.get(Store.ConfigKey).flatMap {
+      case None    => kvStore.putJson(Store.ConfigKey, ScheduleConfig.empty)
+      case Some(_) => readValidatedConfig.void
+    }
 
-  def initialize: IO[Unit] = IO.blocking {
-    if !Files.exists(configPath) then write(configPath, ScheduleConfig.empty)
-    Validation.config(read[ScheduleConfig](configPath))
-  }
+  def config: IO[ScheduleConfig] = readValidatedConfig
 
-  def config: IO[ScheduleConfig] = IO.blocking {
-    val value = read[ScheduleConfig](configPath)
-    Validation.config(value)
-    value
-  }
+  def writeConfig(value: ScheduleConfig): IO[Unit] =
+    IO(Validation.config(value)) *> kvStore.putJson(Store.ConfigKey, value)
 
-  def writeConfig(value: ScheduleConfig): IO[Unit] = IO.blocking {
-    Validation.config(value)
-    write(configPath, value)
-  }
+  def state(name: String): IO[JobState] =
+    val key = Store.stateKey(name)
+    kvStore.decodeJson[JobState](key).map {
+      case None => JobState()
+      case Some(Right(value)) =>
+        if value.lastExitCode.exists(_ < 0) then throw InvalidSchedule(s"Invalid exit code in $key")
+        value
+      case Some(Left(err)) =>
+        throw InvalidSchedule(s"Cannot read $key: $err")
+    }
 
-  private def statePath(name: String): Path = stateDir.resolve(Store.fileName(name) + ".json")
+  def writeState(name: String, value: JobState): IO[Unit] =
+    kvStore.putJson(Store.stateKey(name), value)
 
-  def state(name: String): IO[JobState] = IO.blocking {
-    val path = statePath(name)
-    if !Files.exists(path) then JobState()
-    else
-      val value = read[JobState](path)
-      if value.lastExitCode.exists(_ < 0) then throw InvalidSchedule(s"Invalid exit code in $path")
-      value
-  }
-
-  def writeState(name: String, value: JobState): IO[Unit] = IO.blocking(write(statePath(name), value))
-  def removeState(name: String): IO[Unit] = IO.blocking { Files.deleteIfExists(statePath(name)); () }
+  def removeState(name: String): IO[Unit] =
+    kvStore.clear(Store.stateKey(name)).void
 
   def ownership: Resource[IO, Unit] =
     Resource.make(IO.blocking {
@@ -69,13 +62,10 @@ class Store(val home: Path):
     })(channel => IO.blocking(channel.close())).void
 
 object Store:
+  val ConfigKey = "schedule:config"
+  val StatePrefix = "schedule:state:"
+
+  def stateKey(name: String): String = s"$StatePrefix$name"
+
   def defaultHome: Path = Path.of(sys.env.getOrElse("GROOT_HOME",
     Path.of(sys.env.getOrElse("XDG_CONFIG_HOME", Path.of(sys.props("user.home"), ".config").toString), "groot").toString))
-
-  // Match encodeURIComponent used by Groot, including UTF-8 and escaped slash names.
-  def fileName(name: String): String = name.getBytes(UTF_8).map { byte =>
-    val value = byte & 0xff
-    if (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9') || "-_.!~*'()".contains(value.toChar) then
-      value.toChar.toString
-    else f"%%$value%02X"
-  }.mkString

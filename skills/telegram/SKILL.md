@@ -17,11 +17,10 @@ description: 收发Telegram机器人消息、媒体附件、会话与更新轮�
 
 - **热加载传输配置（`$GROOT_HOME/application.conf` 的 `telegram` 段，不含凭证与会话状态）**：
   - `apiBase`：默认 `https://api.telegram.org`，可指向自建 Cloudflare Worker 反代地址以绕开共享代理出口限流。
-  - `proxyUrl`：可选显式 HTTP/HTTPS 代理地址（默认空字符串，直连 `apiBase`）。
   - `timeout`：单次请求超时，默认 `30s`。
   - `maxResponseBytes` / `maxUploadBytes`：JSON 响应上限默认 `4 MiB`（范围 `1 KiB`–`64 MiB`），文件上传与下载上限默认 `50 MiB`（范围 `1 KiB`–`50 MiB`）。
   - `maxRateLimitWaitMs`：遇到上游 `429` 且返回 `retry_after` 不超过该阈值时自动等待重试（默认 `35000` 毫秒，最多重试 `2` 次）。
-- **凭证与会话持久化（`$GROOT_HOME/telegram/state.json`，权限 `0600`）**：
+- **凭证与会话持久化（KV 键 `telegram:state`，落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`）**：
   - 机器人令牌与初始 `defaultChatId` 统一通过终端专用的 `login` 接口校验并写入，退出通过 `logout` 清除；这两个接口不对 Code Mode 与 GraalJS 暴露。
   - 自动维护已发现会话列表 `chats`（上限 `200` 条）、默认目标 `defaultChatId` 与已确认游标 `lastUpdateId`；登录切换不同 Bot ID 时自动隔离游标与会话缓存。
 
