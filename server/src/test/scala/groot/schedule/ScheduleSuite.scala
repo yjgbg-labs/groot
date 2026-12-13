@@ -31,7 +31,7 @@ class ScheduleSuite extends ScriptFixtures:
   private def scheduler(home: Path): Resource[IO, Scheduler] =
     Stub.resource(home.resolve("graaljs"), autoFinish = true).flatMap { (manager, _) => Scheduler.resource(manager, home, startLoop = false) }
 
-  private def app(scheduler: Scheduler): Application = httpApp { ScheduleRoutes.register(scheduler) }
+  private def app(scheduler: Scheduler): Application = httpApp { ScheduleModule.routes(scheduler) }
   private def request(path: String, json: Option[String] = None): Request[IO] =
     val request = Request[IO](if json.isDefined then Method.POST else Method.GET, Uri.unsafeFromString(path))
     json.fold(request)(body => request.withEntity(body).putHeaders(Header.Raw(CIString("Content-Type"), "application/json")))

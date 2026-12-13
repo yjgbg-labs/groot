@@ -1,6 +1,6 @@
 package groot.core.graaljs
 
-import groot.graaljs.{GraalJsModule, GraalJsRoutes}
+import groot.graaljs.{GraalJsModule}
 
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
@@ -237,7 +237,7 @@ class GraalManagerSuite extends CatsEffectSuite:
       for
         runner <- stub()
         _ <- GraalManager.managed(home.resolve("data"), Resource.pure(runner), Signal.constant(GraalJsConfig(resources = Map("adb" -> 2d)))).use { manager =>
-          val app = httpApp { GraalJsRoutes.register(manager) }
+          val app = httpApp { GraalJsModule.routes(manager) }
           def request(path: String, query: (String, String)*) =
             Request[IO](uri = Uri.unsafeFromString(path).withQueryParams(query.toMap))
           val input = Seq("cpu" -> "1s", "timeout" -> "10s")

@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.file.{Files, Path}
@@ -114,7 +114,7 @@ class FxTwitterSuite extends CatsEffectSuite:
           commands <- Deferred[IO, GraalCommandSdk]
           _ <- FxTwitterService.resource(baseUri = uri).use { svc =>
             GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
-              val app = httpApp { GraalJsRoutes.register(manager); FxTwitterRoutes.register(svc) }
+              val app = httpApp { GraalJsModule.routes(manager); FxTwitterModule.routes(svc) }
               for
                 _ <- commands.complete(GraalCommandSdk(app))
                 sub <- manager.submit(JavaScript.source("""

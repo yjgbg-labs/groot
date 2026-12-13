@@ -177,7 +177,7 @@ class SqliteSuite extends CatsEffectSuite:
 
   test("HTTP and the SDK expose all commands, schemas and structured errors") {
     temporary.use { home => SqliteService.resource(home).use { service =>
-      val app = httpApp { SqliteRoutes.register(service) }
+      val app = httpApp { SqliteModule.routes(service) }
       val doc = io.circe.parser.parse(app.openApiJson).toOption.get
       val paths = doc.hcursor.downField("paths").focus.get.asObject.get
       assertEquals(paths.size, 5)
@@ -213,7 +213,7 @@ class SqliteSuite extends CatsEffectSuite:
 
   test("row and byte limits reject oversized results and leave subsequent requests usable") {
     temporary.use { home => SqliteService.resource(home).use { service =>
-      val app = httpApp { SqliteRoutes.register(service) }
+      val app = httpApp { SqliteModule.routes(service) }
       for
         _ <- service.add("limits")
         rows <- app.httpApp(request("/sqlite/execute", "env" -> "limits", "sql" ->

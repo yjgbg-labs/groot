@@ -542,7 +542,7 @@ class AdbSuite extends CatsEffectSuite:
                     version("1.0.0")
                   }
                 }
-                AdbRoutes.register(svc)
+                AdbModule.routes(svc)
               }
               httpResp <- app.httpApp.run(
                 Request[IO](Method.GET, Uri.unsafeFromString("/adb/devices"))

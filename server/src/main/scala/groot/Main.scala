@@ -14,10 +14,7 @@ import scala.concurrent.duration.*
 object Main extends IOApp.Simple:
   val modules: Vector[GrootModule] = ModuleMacros.discover[GrootModule]
   val configSections: Vector[ConfigSection[?]] =
-    ApplicationConfig.ServerSection +: modules.flatMap(_.configSections)
-
-  private def runBackgroundAll(tasks: Vector[IO[Unit]]): Resource[IO, Unit] =
-    tasks.filterNot(_ eq IO.unit).traverse_(_.background)
+    ApplicationConfig.ServerSection +: modules.flatMap(_.configSection)
 
   def run: IO[Unit] = (for
     home <- Resource.eval(IO(ApplicationConfig.defaultHome))
@@ -26,7 +23,6 @@ object Main extends IOApp.Simple:
       sections = configSections,
       pollInterval = 500.millis
     )
-    _ <- Resource.eval(modules.traverse_(_.onConfigReady(configs)))
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
     commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
@@ -38,8 +34,8 @@ object Main extends IOApp.Simple:
       config = configs.signal(GraalJsConfig.Section)
     )
     ctx = ServerContext(home, configs, kv, shell, graaljs)
-    mounted <- modules.traverse(_.mount(ctx))
-  yield (initServerCfg, serverSignal, commands, mounted)).use { (initServerCfg, serverSignal, commands, mounted) =>
+    registrars <- modules.traverse(_.mount(ctx))
+  yield (initServerCfg, serverSignal, commands, registrars)).use { (initServerCfg, serverSignal, commands, registrars) =>
     val app = httpApp {
       server {
         host(initServerCfg.host.trim)
@@ -65,7 +61,7 @@ object Main extends IOApp.Simple:
         }
       }
 
-      mounted.foreach(_.register)
+      registrars.foreach(_(using summon))
 
       command[PlainText]("health") {
         logSkip()
@@ -73,7 +69,5 @@ object Main extends IOApp.Simple:
       }
     }
     commands.complete(GraalCommandSdk(app, serverSignal.get.map(_.toSettings))) *>
-      runBackgroundAll(mounted.map(_.background)).use(_ =>
-        DynamicServer.serve(app, serverSignal.map(_.toSettings))
-      )
+      DynamicServer.serve(app, serverSignal.map(_.toSettings))
   }

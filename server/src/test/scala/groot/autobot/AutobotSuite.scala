@@ -174,7 +174,7 @@ class AutobotSuite extends CatsEffectSuite:
         val cfg = AutobotConfig(daemonDir = daemonDir.toString, brainDir = brainDir.toString)
         AutobotService.resource(IO.pure(cfg), isProcessAlive = pid => pid == 101L).use { svc =>
           val app = httpApp {
-            AutobotRoutes.register(svc)
+            AutobotModule.routes(svc)
           }
           for
             // Offline before daemon file exists -> 409 autobot_offline

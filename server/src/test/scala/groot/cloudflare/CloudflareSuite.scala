@@ -6,7 +6,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -92,7 +92,7 @@ class CloudflareSuite extends CatsEffectSuite:
               endpoint("/openapi.json")
               info { title("Groot Cloudflare Test"); version("1.0.0") }
             }
-            CloudflareRoutes.register(svc)
+            CloudflareModule.routes(svc)
           }
           val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
           assertEquals(Option(parsed.getMessages).map(_.asScala.toList).getOrElse(Nil), Nil)
@@ -413,8 +413,8 @@ class CloudflareSuite extends CatsEffectSuite:
               _ <- CloudflareService.resource(kv, IO.pure(cfg)).use { svc =>
                 GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp {
-                    GraalJsRoutes.register(manager)
-                    CloudflareRoutes.register(svc)
+                    GraalJsModule.routes(manager)
+                    CloudflareModule.routes(svc)
                   }
                   for
                     _ <- commands.complete(GraalCommandSdk(app))

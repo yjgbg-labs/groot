@@ -77,8 +77,8 @@ class ConfigSuite extends CatsEffectSuite:
         shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
         graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
         ctx = groot.ServerContext(dir, configs, kv, shell, graaljs)
-        mounted <- Main.modules.traverse(_.mount(ctx))
-      yield (configs, commands, mounted)).use { (configs, commands, mounted) =>
+        registrars <- Main.modules.traverse(_.mount(ctx))
+      yield (configs, commands, registrars)).use { (configs, commands, registrars) =>
         val app = httpApp {
           openapi {
             endpoint("/openapi.json")
@@ -87,7 +87,7 @@ class ConfigSuite extends CatsEffectSuite:
               version("1.0.0")
             }
           }
-          mounted.foreach(_.register)
+          registrars.foreach(_(using summon))
           command[PlainText]("health") {
             handle { IO.pure(PlainText("ok")) }
           }

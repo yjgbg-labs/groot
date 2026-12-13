@@ -402,7 +402,7 @@ class MihomoSuite extends CatsEffectSuite:
               version("1.0.0")
             }
           }
-          MihomoRoutes.register(h.service)
+          MihomoModule.routes(h.service)
         }
         parsedOpenApi = new OpenAPIV3Parser().readContents(app.openApiJson)
         openApiMessages = if parsedOpenApi.getMessages == null then Nil else parsedOpenApi.getMessages.asScala.toList

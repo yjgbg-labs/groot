@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
@@ -123,7 +123,7 @@ class GitHubSuite extends CatsEffectSuite:
               commands <- Deferred[IO, GraalCommandSdk]
               _ <- GitHubService.resource(groot.core.kv.KvService.forHome(root.resolve("groot-home")), apiBase = apiUri, oauthBase = apiUri).use { ghSvc =>
                 GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
-                  val app = httpApp { GraalJsRoutes.register(manager); GitHubRoutes.register(ghSvc) }
+                  val app = httpApp { GraalJsModule.routes(manager); GitHubModule.routes(ghSvc) }
                   for
                     _ <- commands.complete(GraalCommandSdk(app))
                     sse <- ghSvc.login(Some("ghp_valid"), GitHubAuth.defaultScopes, None)

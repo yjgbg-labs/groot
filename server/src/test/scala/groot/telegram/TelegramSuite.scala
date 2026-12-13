@@ -5,7 +5,7 @@ import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
@@ -268,8 +268,8 @@ class TelegramSuite extends CatsEffectSuite:
                 _ <- TelegramService.resource(kv, IO.pure(cfg)).use { svc =>
                   GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                     val app = httpApp {
-                      GraalJsRoutes.register(manager)
-                      TelegramRoutes.register(svc)
+                      GraalJsModule.routes(manager)
+                      TelegramModule.routes(svc)
                     }
                     for
                       _ <- commands.complete(GraalCommandSdk(app))

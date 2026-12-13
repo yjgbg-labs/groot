@@ -1,6 +1,6 @@
 package groot.core.shell
 
-import groot.shell.{ShellModule, ShellRoutes}
+import groot.shell.{ShellModule}
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -16,7 +16,7 @@ import scala.concurrent.duration.*
 class LocalShellSuite extends CatsEffectSuite:
   private def service = temporary.flatMap(home => ShellService.resource(home.resolve("shell"), Vector(ShellEnvironment("local"))))
   private def registered = service.map { shell =>
-    val app = httpApp { ShellRoutes.register(shell) }
+    val app = httpApp { ShellModule.routes(shell) }
     (app, GraalCommandSdk(app))
   }
   private def call(script: String, timeout: String = "30s", cwd: Option[String] = None) = registered.use { (_, sdk) =>

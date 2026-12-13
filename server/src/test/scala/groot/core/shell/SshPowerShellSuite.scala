@@ -1,6 +1,6 @@
 package groot.core.shell
 
-import groot.shell.{ShellModule, ShellRoutes}
+import groot.shell.{ShellModule}
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -53,7 +53,7 @@ class SshPowerShellSuite extends CatsEffectSuite:
       ssh <- transport(home)
       source = "Get-Date\n'中文🙂'"
       _ <- ShellService.resource(home.resolve("pool"), Vector(ShellEnvironment("windows", ShellKind.powershell, Some("windows"))), ssh.toString).use { service =>
-        val app = httpApp { ShellRoutes.register(service) }
+        val app = httpApp { ShellModule.routes(service) }
         val sdk = GraalCommandSdk(app)
         for
           _ <- IO(assertEquals(app.endpoints.head.exposedOn, Set(framework.Client.cli, framework.Client.graaljs, framework.Client.codemode)))
@@ -85,7 +85,7 @@ class SshPowerShellSuite extends CatsEffectSuite:
     temporary.use { home => for
       ssh <- transport(home)
       _ <- ShellService.resource(home.resolve("pool"), Vector(ShellEnvironment("windows", ShellKind.powershell, Some("windows"))), ssh.toString).use { service =>
-        val sdk = GraalCommandSdk(httpApp { ShellRoutes.register(service) })
+        val sdk = GraalCommandSdk(httpApp { ShellModule.routes(service) })
         def call(script: String, timeout: String = "30s") = sdk.call("shell.execute", JsonModel[ShellRequest].encoder(ShellRequest("windows", script, timeout)))
         for
           _ <- List((" ", "30s"), ("x\u0000", "30s"), ("x", ""), ("x", "0s"), ("x", "oops"))

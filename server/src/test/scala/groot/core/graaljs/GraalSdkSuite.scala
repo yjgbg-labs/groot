@@ -1,6 +1,6 @@
 package groot.core.graaljs
 
-import groot.graaljs.{GraalJsModule, GraalJsRoutes}
+import groot.graaljs.{GraalJsModule}
 
 import cats.effect.{Deferred, IO, Ref}
 import cats.syntax.all.*
@@ -182,7 +182,7 @@ class GraalSdkSuite extends CatsEffectSuite:
     temporary.use { home =>
       Deferred[IO, GraalCommandSdk].flatMap { commands => GraalManager.resource(home.resolve("tasks"), commands.get, defaultCfg).use { manager =>
         groot.schedule.Scheduler.resource(manager, home.resolve("schedule"), startLoop = false).use { scheduler =>
-          val app = httpApp { groot.schedule.ScheduleRoutes.register(scheduler) }
+          val app = httpApp { groot.schedule.ScheduleModule.routes(scheduler) }
           commands.complete(GraalCommandSdk(app)) *>
           run(manager, """
             const body = {every:"5m", script:"/scripts/hello.js", enabled:false};
@@ -205,7 +205,7 @@ class GraalSdkSuite extends CatsEffectSuite:
   test("SQLite environments and SQL are available through the actual GraalJS command SDK") {
     temporary.use { home =>
       groot.sqlite.SqliteService.resource(home.resolve("sqlite")).use { sqlite =>
-        val app = httpApp { groot.sqlite.SqliteRoutes.register(sqlite) }
+        val app = httpApp { groot.sqlite.SqliteModule.routes(sqlite) }
         GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           run(manager, """
             const env = await tools.sqlite.env.add({name: "from-js"});
@@ -354,7 +354,7 @@ class GraalSdkSuite extends CatsEffectSuite:
         commands <- Deferred[IO, GraalCommandSdk]
         _ <- GraalManager.resource(home.resolve("data"), commands.get, defaultCfg).use { manager =>
           val app = httpApp {
-            GraalJsRoutes.register(manager)
+            GraalJsModule.routes(manager)
             command[PlainText]("health") { handle { IO.pure(PlainText("ok")) } }
           }
           commands.complete(GraalCommandSdk(app)) *> run(manager, """
@@ -380,7 +380,7 @@ class GraalSdkSuite extends CatsEffectSuite:
         commands <- Deferred[IO, GraalCommandSdk]
         _ <- GraalManager.resource(home.resolve("data"), commands.get, defaultCfg).use { manager =>
           val app = httpApp {
-            GraalJsRoutes.register(manager)
+            GraalJsModule.routes(manager)
             command[PlainText]("echoCtx") {
               val sessionId = param[String]("sessionId", "Session")
               val cwd = param[Option[String]]("cwd", "Cwd")

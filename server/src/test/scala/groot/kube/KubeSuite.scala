@@ -6,7 +6,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.{Json, JsonObject}
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -452,8 +452,8 @@ class KubeSuite extends CatsEffectSuite:
             version("1.0.0")
           }
         }
-        KubeRoutes.register(svc)
-        GraalJsRoutes.register(graal)
+        KubeModule.routes(svc)
+        GraalJsModule.routes(graal)
       }
       val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
       assert(parsed.getOpenAPI != null, s"OpenAPI parse failed: ${parsed.getMessages}")

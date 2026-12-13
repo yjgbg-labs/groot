@@ -1,6 +1,6 @@
 package groot.core.shell
 
-import groot.shell.{ShellModule, ShellRoutes}
+import groot.shell.{ShellModule}
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -18,7 +18,7 @@ class ShellSuite extends CatsEffectSuite:
       val local = ShellEnvironment("local")
       for
         _ <- ShellService.resource(home, Vector(local)).use { service =>
-          val app = httpApp { ShellRoutes.register(service) }
+          val app = httpApp { ShellModule.routes(service) }
           val sdk = GraalCommandSdk(app)
           for
             _ <- IO(assertEquals(sdk.commands, Vector("shell.env.add", "shell.env.delete", "shell.env.list", "shell.execute")))
@@ -61,7 +61,7 @@ class ShellSuite extends CatsEffectSuite:
 
   test("invalid environments are rejected and concurrent registration cannot overwrite a name") {
     temporary.use { home => ShellService.resource(home, Vector.empty).use { service =>
-      val sdk = GraalCommandSdk(httpApp { ShellRoutes.register(service) })
+      val sdk = GraalCommandSdk(httpApp { ShellModule.routes(service) })
       val invalid = Vector(
         ShellEnvironment(" "), ShellEnvironment("nul\u0000name"), ShellEnvironment("x" * 129),
         ShellEnvironment("mac", ShellKind.zsh), ShellEnvironment("windows", ShellKind.powershell),

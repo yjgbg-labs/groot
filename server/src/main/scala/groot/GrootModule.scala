@@ -23,45 +23,24 @@ final case class ServerContext(
   def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)
   def snapshot: Signal[IO, ConfigSnapshot] = configs.snapshot
 
-/** Route registrar and optional post-SDK background fiber produced by mounting a `GrootModule`. */
-final class MountedModule(
-    val register: CommandsScope ?=> Unit,
-    val background: IO[Unit] = IO.unit
-)
-
-object MountedModule:
-  def apply(register: CommandsScope ?=> Unit, background: IO[Unit] = IO.unit): MountedModule =
-    new MountedModule(register, background)
-
 /** Self-contained command module discovered at compile time under package `groot`. */
 trait GrootModule:
-  def configSections: Vector[ConfigSection[?]] = Vector.empty
-  def onConfigReady(configs: ConfigRegistry): IO[Unit] = IO.unit
-  def mount(ctx: ServerContext): Resource[IO, MountedModule]
+  type Service
+  private[groot] def configSection: Option[ConfigSection[?]] = None
+  def service(ctx: ServerContext): Resource[IO, Service]
+  def routes(svc: Service): CommandsScope ?=> Unit
+
+  final def mount(ctx: ServerContext): Resource[IO, CommandsScope ?=> Unit] =
+    service(ctx).map(svc => routes(svc))
 
 object GrootModule:
-  abstract class Unconfigured extends GrootModule:
-    protected def mountRoutes(ctx: ServerContext): Resource[IO, CommandsScope ?=> Unit]
-
-    final override def mount(ctx: ServerContext): Resource[IO, MountedModule] =
-      mountRoutes(ctx).map(MountedModule(_))
-
   abstract class Configured[C](val config: ConfigSection[C]) extends GrootModule:
     def this(key: String, default: C)(using JsonModel[C], Validator[C]) =
       this(ConfigSection(key, default))
 
-    override val configSections: Vector[ConfigSection[?]] = Vector(config)
+    final override private[groot] def configSection: Option[ConfigSection[?]] = Some(config)
 
-    protected def mountConfigured(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, MountedModule]
+    def service(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, Service]
 
-    final override def mount(ctx: ServerContext): Resource[IO, MountedModule] =
-      mountConfigured(ctx, ctx.signal(config))
-
-  abstract class ConfiguredRoutes[C](section: ConfigSection[C]) extends Configured[C](section):
-    def this(key: String, default: C)(using JsonModel[C], Validator[C]) =
-      this(ConfigSection(key, default))
-
-    protected def mountRoutes(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, CommandsScope ?=> Unit]
-
-    final override protected def mountConfigured(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, MountedModule] =
-      mountRoutes(ctx, cfg).map(MountedModule(_))
+    final override def service(ctx: ServerContext): Resource[IO, Service] =
+      service(ctx, ctx.signal(config))

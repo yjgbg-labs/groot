@@ -233,7 +233,7 @@ class NotifySuite extends CatsEffectSuite:
           commands <- Deferred[IO, GraalCommandSdk]
           _ <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { graal =>
             NotifyTriggerManager.resource(service, graal, home = home, startLoop = false).use { triggers =>
-              val app = httpApp { NotifyRoutes.register(service, Some(triggers)) }
+              val app = httpApp { NotifyModule.routes((service, triggers)) }
               val sdk = GraalCommandSdk(app)
               assertEquals(sdk.commands.toSet, Set("notify.when", "notify.at", "notify.list", "notify.cancel"))
               assert(!sdk.commands.contains("notify.send"))
@@ -301,7 +301,7 @@ class NotifySuite extends CatsEffectSuite:
           graal <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
           triggers <- NotifyTriggerManager.resource(service, graal, home = home, startLoop = true)
         yield (service, triggers, commands, graal)).use { (service, triggers, commands, graal) =>
-          val sdk = GraalCommandSdk(httpApp { NotifyRoutes.register(service, Some(triggers)) })
+          val sdk = GraalCommandSdk(httpApp { NotifyModule.routes((service, triggers)) })
           for
             _ <- commands.complete(sdk)
             setupTask <- graal.submit(

@@ -136,7 +136,7 @@ class WidgetSuite extends CatsEffectSuite:
 
   test("ordinary body-only SDK commands, complete config replacement and CLI-only SSE declaration") {
     temporary.use(home => WidgetService.resource(home).use { service =>
-      val app = httpApp { WidgetRoutes.register(service) }
+      val app = httpApp { WidgetModule.routes(service) }
       val sdk = GraalCommandSdk(app)
       assert(!sdk.commands.contains("widget.subscribe"))
       assertEquals(app.endpoints.find(_.path == "/widget/subscribe").get.exposedOn, Set(cli))

@@ -6,7 +6,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -158,7 +158,7 @@ class MijiaSuite extends CatsEffectSuite:
               endpoint("/openapi.json")
               info { title("Groot Mijia Test"); version("1.0.0") }
             }
-            MijiaRoutes.register(svc)
+            MijiaModule.routes(svc)
           }
           val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
           assertEquals(Option(parsed.getMessages).map(_.asScala.toList).getOrElse(Nil), Nil)
@@ -531,8 +531,8 @@ class MijiaSuite extends CatsEffectSuite:
             _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
               GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                 val app = httpApp {
-                  GraalJsRoutes.register(manager)
-                  MijiaRoutes.register(svc)
+                  GraalJsModule.routes(manager)
+                  MijiaModule.routes(svc)
                 }
                 for
                   _ <- commands.complete(GraalCommandSdk(app))

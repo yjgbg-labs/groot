@@ -1,6 +1,6 @@
 package groot.core.kv
 
-import groot.kv.{KvModule, KvRoutes}
+import groot.kv.{KvModule}
 
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
@@ -108,7 +108,7 @@ class KvSuite extends CatsEffectSuite:
 
   test("ordinary GraalJS-only declarations return nullable strings, validate types and limits, and reject public HTTP") {
     temporary.use { home => KvService.resource(home).use { service =>
-      val app = httpApp { KvRoutes.register(service) }
+      val app = httpApp { KvModule.routes(service) }
       val sdk = GraalCommandSdk(app)
       def set(name: String, value: String) = sdk.call("kv.set", JsonModel[KvWrite].encoder(KvWrite(name, value)))
       for
@@ -157,7 +157,7 @@ class KvSuite extends CatsEffectSuite:
   test("real isolated GraalJS tasks share committed kv values across failure and service restart") {
     temporary.use { home =>
       def run(source: String, expected: String = "succeeded"): IO[Unit] = KvService.resource(home.resolve("kv")).use { service =>
-        val sdk = GraalCommandSdk(httpApp { KvRoutes.register(service) })
+        val sdk = GraalCommandSdk(httpApp { KvModule.routes(service) })
         GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => for
           task <- manager.submit(JavaScript.source(source), "1s", "10s")
           done <- manager.await(task.id)

@@ -8,7 +8,7 @@ import framework.validation.Validator
 import fs2.{Pipe, Stream}
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalJsRoutes
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -108,7 +108,7 @@ class OkxSuite extends CatsEffectSuite:
             endpoint("/openapi.json")
             info { title("Groot"); version("1.0.0") }
           }
-          OkxRoutes.register(svc)
+          OkxModule.routes(svc)
         }
         val parsed = new OpenAPIV3Parser().readContents(app.openApiJson, null, null)
         val messages = Option(parsed.getMessages).map(_.asScala.toVector).getOrElse(Vector.empty)
@@ -441,8 +441,8 @@ class OkxSuite extends CatsEffectSuite:
             GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
           ).tupled.use { (svc, graal) =>
             val app = httpApp {
-              OkxRoutes.register(svc)
-              GraalJsRoutes.register(graal)
+              OkxModule.routes(svc)
+              GraalJsModule.routes(graal)
             }
             for
               _ <- sdkDeferred.complete(GraalCommandSdk(app))

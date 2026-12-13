@@ -36,7 +36,7 @@ class HttpSuite extends CatsEffectSuite:
   private def header(name: String, value: String): Header.Raw = Header.Raw(CIString(name), value)
   private def serve(app: HttpApp[IO]): Resource[IO, String] = EmberServerBuilder.default[IO]
     .withHost(ipv4"127.0.0.1").withPort(port"0").withHttpApp(app).build.map(s => s"http://127.0.0.1:${s.address.getPort}")
-  private def sdk(service: HttpService): GraalCommandSdk = GraalCommandSdk(httpApp { HttpRoutes.register(service) })
+  private def sdk(service: HttpService): GraalCommandSdk = GraalCommandSdk(httpApp { HttpModule.routes(service) })
   private def call(sdk: GraalCommandSdk, request: HttpRequest): IO[Json] =
     sdk.call("http", JsonModel[HttpRequest].encoder(request))
   private def http(sdk: GraalCommandSdk, request: HttpRequest): IO[HttpResponse] = call(sdk, request).flatMap { result =>
@@ -285,7 +285,7 @@ class HttpSuite extends CatsEffectSuite:
             waitEntered.updateAndGet(_ + 1).flatMap(n => if n == 40 then allWaiting.complete(()).void else IO.unit) *> IO.never[Response[IO]]
       })
       app = httpApp {
-        HttpRoutes.register(new HttpService(client))
+        HttpModule.routes(new HttpService(client))
         command[String]("arrive") { handle { arrive.as("tool") } }
         command[Unit]("wait") { handle { IO.never[Unit] } }
         command[Unit]("awaitWaiting") { handle { allWaiting.get } }
@@ -341,7 +341,7 @@ class HttpSuite extends CatsEffectSuite:
       client = Client[IO](_ => Resource.eval(sent.update(_ + 1).as(Response[IO](Status.NotFound).withEntity("missing"))))
       app = httpApp {
         middleware { next => calls.update(_ + 1) *> next }
-        HttpRoutes.register(new HttpService(client))
+        HttpModule.routes(new HttpService(client))
       }
       document = io.circe.parser.parse(app.openApiJson).toOption.get
       _ = assertEquals(document.hcursor.downField("paths").downField("/http").downField("post").get[List[String]]("x-expose-on"), Right(List("graaljs")))
