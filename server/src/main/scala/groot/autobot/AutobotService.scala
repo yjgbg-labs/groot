@@ -29,8 +29,8 @@ final class AutobotService private[autobot] (
           activePort = active.map(_.httpPort),
           daemonDir = dDir.toString,
           brainDir = bDir.toString,
-          defaultProjectId = Option(cfg.defaultProjectId.trim).filter(_.nonEmpty),
-          defaultModel = Option(cfg.defaultModel.trim).filter(_.nonEmpty),
+          defaultProjectId = Option.when(cfg.defaultProjectId.trim.nonEmpty)(cfg.defaultProjectId.trim),
+          defaultModel = Option.when(cfg.defaultModel.trim.nonEmpty)(cfg.defaultModel.trim),
           daemons = daemons.map(_.toPublic)
         )
       }
@@ -43,15 +43,15 @@ final class AutobotService private[autobot] (
         val bDir = AutobotService.resolveBrainDir(cfg.brainDir)
 
         val resolvedProject = req.projectId match
-          case Some(explicit) => Option(explicit.trim).filter(_.nonEmpty)
-          case None           => Option(cfg.defaultProjectId.trim).filter(_.nonEmpty)
+          case Some(explicit) => Option.when(explicit.trim.nonEmpty)(explicit.trim)
+          case None           => Option.when(cfg.defaultProjectId.trim.nonEmpty)(cfg.defaultProjectId.trim)
 
         val envOpt = req.environmentId.map(_.trim).filter(_.nonEmpty)
         if envOpt.isDefined && resolvedProject.isEmpty then
           throw AutobotFailure("invalid_autobot", "projectId is required when environmentId is set")
 
         val resolvedModel = req.model.map(_.trim).filter(_.nonEmpty)
-          .orElse(Option(cfg.defaultModel.trim).filter(_.nonEmpty))
+          .orElse(Option.when(cfg.defaultModel.trim.nonEmpty)(cfg.defaultModel.trim))
 
         val promptTexts: Vector[String] =
           val single = req.prompt.map(_.trim).filter(_.nonEmpty).toVector

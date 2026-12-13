@@ -17,35 +17,25 @@ object OkxContracts:
     }
 
   def isTradePolicy(s: String): Boolean =
-    s != null && Set("live", "simulated-only", "readonly").contains(s.trim.toLowerCase(Locale.ROOT))
+    Set("live", "simulated-only", "readonly").contains(s.trim.toLowerCase(Locale.ROOT))
 
 final case class OkxConfig(
-    @httpUrl apiBase: String =
-      sys.env.get("OKX_API_BASE").map(_.trim).filter(_.nonEmpty).getOrElse("https://www.okx.com"),
+    @httpUrl apiBase: String = "https://www.okx.com",
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsPublicUrl: String =
-      sys.env.get("OKX_WS_PUBLIC_URL").map(_.trim).filter(_.nonEmpty).getOrElse("wss://ws.okx.com:8443/ws/v5/public"),
+    wsPublicUrl: String = "wss://ws.okx.com:8443/ws/v5/public",
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsBusinessUrl: String =
-      sys.env.get("OKX_WS_BUSINESS_URL").map(_.trim).filter(_.nonEmpty).getOrElse("wss://ws.okx.com:8443/ws/v5/business"),
+    wsBusinessUrl: String = "wss://ws.okx.com:8443/ws/v5/business",
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsSimulatedPublicUrl: String =
-      sys.env.get("OKX_WS_SIMULATED_PUBLIC_URL").map(_.trim).filter(_.nonEmpty)
-        .getOrElse("wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999"),
+    wsSimulatedPublicUrl: String = "wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999",
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
-    wsSimulatedBusinessUrl: String =
-      sys.env.get("OKX_WS_SIMULATED_BUSINESS_URL").map(_.trim).filter(_.nonEmpty)
-        .getOrElse("wss://wspap.okx.com:8443/ws/v5/business?brokerId=9999"),
-    @contract[String](
-      s => s != null && (s.trim.isEmpty || Contracts.isHttpUrl(s)),
-      "must be empty or an absolute http(s) proxy URL"
-    )
-    proxyUrl: String = sys.env.getOrElse("OKX_PROXY_URL", "").trim,
+    wsSimulatedBusinessUrl: String = "wss://wspap.okx.com:8443/ws/v5/business?brokerId=9999",
+    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
+    proxyUrl: String = "",
     @duration timeout: String = "30s",
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024,
     @range(0L, 120000L) maxRateLimitWaitMs: Int = 15000,
     @contract[String](OkxContracts.isTradePolicy, "must be one of: live, simulated-only, readonly")
-    tradePolicy: String = sys.env.get("OKX_TRADE_POLICY").map(_.trim).filter(_.nonEmpty).getOrElse("live")
+    tradePolicy: String = "live"
 ) derives JsonModel, Validator
 
 final case class OkxFailure(code: String, message: String) extends RuntimeException(message)

@@ -20,17 +20,19 @@ final class MihomoService(
   runShell: (String, String) => IO[ShellResult],
   resolveShellEnv: IO[ShellEnvironment],
   api: MihomoApi,
-  val settings: MihomoSettings,
+  config: IO[MihomoConfig],
   writeMutex: Mutex[IO],
   apiCache: Ref[IO, Option[ApiEndpoint]],
-  customFollow: Option[Int => IO[Stream[IO, PlainText]]] = None,
-  settingsIO: IO[MihomoSettings] = IO.pure(MihomoSettings()),
-  dynamic: Boolean = false
+  sshExecutable: IO[String] = IO.pure("/usr/bin/ssh"),
+  customFollow: Option[Int => IO[Stream[IO, PlainText]]] = None
 ):
   import MihomoService.*
 
-  @volatile private var cachedSettingsKey: Option[MihomoSettings] = None
-  private def currentSettings: IO[MihomoSettings] = if dynamic then settingsIO else IO.pure(settings)
+  @volatile private var cachedSettingsKey: Option[MihomoConfig] = None
+  private def currentSettings: IO[MihomoConfig] = config
+  private def apiUrlOverride(cfg: MihomoConfig): Option[String] =
+    val t = cfg.apiUrl.trim
+    Option.when(t.nonEmpty)(t)
 
   def status: IO[MihomoStatus] = currentSettings.flatMap: settings =>
     val script =
@@ -85,11 +87,11 @@ final class MihomoService(
       customFollow match
         case Some(factory) => factory(lines).map(SSE(_))
         case None =>
-          (resolveShellEnv, currentSettings).tupled.map { (env, settings) =>
+          (resolveShellEnv, currentSettings, sshExecutable).tupled.map { (env, settings, sshBin) =>
             val command: Vector[String] = env.target match
               case Some(sshTarget) =>
                 Vector(
-                  "/usr/bin/setsid", "--", settings.sshExecutable,
+                  "/usr/bin/setsid", "--", sshBin,
                   "-T",
                   "-o", "BatchMode=yes",
                   "-o", "StrictHostKeyChecking=yes",
@@ -187,8 +189,8 @@ final class MihomoService(
             val activeState = lines(2).trim
             for
               restoredText <- readRemoteConfig
-              prevApi = previousText.flatMap(HostsEditor.parseApiEndpoint(_, routerHost, settings.apiUrlOverride))
-              nextApi = HostsEditor.parseApiEndpoint(restoredText, routerHost, settings.apiUrlOverride)
+              prevApi = previousText.flatMap(HostsEditor.parseApiEndpoint(_, routerHost, apiUrlOverride(settings)))
+              nextApi = HostsEditor.parseApiEndpoint(restoredText, routerHost, apiUrlOverride(settings))
               applied <- reloadOrRestart(activeState, prevApi, nextApi)
             yield ConfigRollbackResult(restoredFrom, reloaded = applied._1, restarted = applied._2)
           case _ =>
@@ -309,10 +311,10 @@ final class MihomoService(
           val detail = lines.drop(1).mkString("\n").trim
           IO.raiseError(MihomoFailure("mihomo_config_invalid", s"mihomo -t validation failed: $detail"))
         case "OK" if lines.length >= 3 =>
-          val backupPath = Option(lines(1).trim).filter(_.nonEmpty)
+          val backupPath = Option.when(lines(1).trim.nonEmpty)(lines(1).trim)
           val activeState = lines(2).trim
-          val prevApi = HostsEditor.parseApiEndpoint(previousContent, routerHost, settings.apiUrlOverride)
-          val nextApi = HostsEditor.parseApiEndpoint(nextContent, routerHost, settings.apiUrlOverride)
+          val prevApi = HostsEditor.parseApiEndpoint(previousContent, routerHost, apiUrlOverride(settings))
+          val nextApi = HostsEditor.parseApiEndpoint(nextContent, routerHost, apiUrlOverride(settings))
           reloadOrRestart(activeState, prevApi, nextApi).map { (reloaded, restarted) =>
             ConfigWriteResult(changed = true, reloaded = reloaded, restarted = restarted, backupPath = backupPath)
           }
@@ -353,7 +355,7 @@ final class MihomoService(
         for
           routerHost <- resolveRouterHost
           configText <- readRemoteConfig
-          endpoint <- IO.fromOption(HostsEditor.parseApiEndpoint(configText, routerHost, settings.apiUrlOverride))(
+          endpoint <- IO.fromOption(HostsEditor.parseApiEndpoint(configText, routerHost, apiUrlOverride(settings)))(
             MihomoFailure("invalid_mihomo", s"external-controller is not enabled in ${settings.configPath}")
           )
           _ <- IO { cachedSettingsKey = Some(settings) } *> apiCache.set(Some(endpoint))
@@ -392,58 +394,22 @@ object MihomoService:
 
   def resource(
     shell: ShellService,
-    settings: MihomoSettings = MihomoSettings()
+    mihomoCfg: IO[MihomoConfig] = IO.pure(MihomoConfig()),
+    shellCfg: IO[groot.shell.ShellConfig] = IO.pure(groot.shell.ShellConfig())
   ): Resource[IO, MihomoService] =
     for
       httpClient <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build
-      service <- Resource.eval(fromClient(shell, httpClient, settings))
-    yield service
-
-  def resourceWithConfig(
-    shell: ShellService,
-    mihomoCfg: IO[MihomoConfig],
-    shellCfg: IO[groot.shell.ShellConfig]
-  ): Resource[IO, MihomoService] =
-    val mapped: IO[MihomoSettings] = (mihomoCfg, shellCfg).mapN { (m, s) =>
-      MihomoSettings(m.shellEnv, m.configDir, m.configPath, m.binaryPath, m.serviceUnit,
-        Option(m.apiUrl.trim).filter(_.nonEmpty), s.sshExecutable, m.maxBackups)
-    }
-    for
-      httpClient <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build
-      initSettings <- Resource.eval(mapped)
       mutex <- Resource.eval(Mutex[IO])
       cache <- Resource.eval(Ref.of[IO, Option[ApiEndpoint]](None))
     yield new MihomoService(
-      runShell = (script, timeout) => mapped.flatMap(s => shell.execute(ShellRequest(s.shellEnv, script, timeout))),
-      resolveShellEnv = mapped.flatMap(s => shell.list.flatMap(envs =>
-        IO.fromOption(envs.find(_.name == s.shellEnv))(MihomoFailure("mihomo_not_found", s"Shell environment '${s.shellEnv}' is not registered")))),
+      runShell = (script, timeout) => mihomoCfg.flatMap(c => shell.execute(ShellRequest(c.shellEnv, script, timeout))),
+      resolveShellEnv = mihomoCfg.flatMap(c => shell.list.flatMap(envs =>
+        IO.fromOption(envs.find(_.name == c.shellEnv))(MihomoFailure("mihomo_not_found", s"Shell environment '${c.shellEnv}' is not registered")))),
       api = new MihomoApi(httpClient),
-      settings = initSettings,
+      config = mihomoCfg,
       writeMutex = mutex,
       apiCache = cache,
-      settingsIO = mapped,
-      dynamic = true
-    )
-
-  def fromClient(
-    shell: ShellService,
-    httpClient: Client[IO],
-    settings: MihomoSettings = MihomoSettings()
-  ): IO[MihomoService] =
-    for
-      mutex <- Mutex[IO]
-      cache <- Ref.of[IO, Option[ApiEndpoint]](None)
-    yield new MihomoService(
-      runShell = (script, timeout) => shell.execute(ShellRequest(settings.shellEnv, script, timeout)),
-      resolveShellEnv = shell.list.flatMap { envs =>
-        IO.fromOption(envs.find(_.name == settings.shellEnv))(
-          MihomoFailure("mihomo_not_found", s"Shell environment '${settings.shellEnv}' is not registered")
-        )
-      },
-      api = new MihomoApi(httpClient),
-      settings = settings,
-      writeMutex = mutex,
-      apiCache = cache
+      sshExecutable = shellCfg.map(_.sshExecutable)
     )
 
   private def validateConfigPayload(content: String): IO[Array[Byte]] = IO {

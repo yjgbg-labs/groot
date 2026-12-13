@@ -32,7 +32,6 @@ import scala.concurrent.duration.*
 object Main extends IOApp.Simple:
   def run: IO[Unit] = (for
     home <- Resource.eval(IO(Store.defaultHome))
-    configDir = Option(ApplicationConfig.resolveConfigFile(home).toAbsolutePath.normalize().getParent).getOrElse(home)
     cfgSignal <- ConfigLoader.resource[ApplicationConfig](
       resolvePath = IO(ApplicationConfig.resolveConfigFile(home)),
       default = ApplicationConfig(),
@@ -45,11 +44,11 @@ object Main extends IOApp.Simple:
     _ <- Resource.eval(Logging.applyLevel(initCfg.log.level))
     commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
     sqlite <- SqliteService.resource(home.resolve("sqlite"), config = readCfg.map(_.sqlite))
-    http <- HttpService.resourceWithConfig(readCfg.map(_.http))
+    http <- HttpService.resource(readCfg.map(_.http))
     widget <- WidgetService.resource(home.resolve("widget"), config = readCfg.map(_.widget))
-    kv <- KvService.resource(configDir, config = readCfg.map(_.kv))
+    kv <- KvService.resource(home, config = readCfg.map(_.kv))
     shell <- ShellService.resource(home.resolve("shell"), config = readCfg.map(_.shell))
-    mihomo <- MihomoService.resourceWithConfig(shell, readCfg.map(_.mihomo), readCfg.map(_.shell))
+    mihomo <- MihomoService.resource(shell, readCfg.map(_.mihomo), readCfg.map(_.shell))
     github <- GitHubService.resource(home, config = readCfg.map(_.github))
     fxTwitter <- FxTwitterService.resource(config = readCfg.map(_.fxTwitter))
     telegram <- TelegramService.resource(home, config = readCfg.map(_.telegram))

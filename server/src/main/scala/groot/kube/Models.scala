@@ -6,21 +6,17 @@ import io.circe.{Codec, Json}
 import java.util.Locale
 
 final case class KubeConfig(
-    kubeconfig: String = sys.env.getOrElse("KUBECONFIG", "").trim,
-    defaultContext: String = sys.env.getOrElse("KUBE_DEFAULT_CONTEXT", "").trim,
-    @nonBlank appNamespace: String =
-      sys.env.get("KUBE_APP_NAMESPACE").map(_.trim).filter(_.nonEmpty).getOrElse("default"),
-    @nonBlank fieldManager: String =
-      sys.env.get("KUBE_FIELD_MANAGER").map(_.trim).filter(_.nonEmpty).getOrElse("groot-kube"),
-    kubectlBinary: String = sys.env.getOrElse("KUBE_KUBECTL_BINARY", "").trim,
-    @nonBlank microk8sBinary: String =
-      sys.env.get("KUBE_MICROK8S_BINARY").map(_.trim).filter(_.nonEmpty).getOrElse("microk8s"),
+    kubeconfig: String = "",
+    defaultContext: String = "",
+    @nonBlank appNamespace: String = "default",
+    @nonBlank fieldManager: String = "groot-kube",
+    kubectlBinary: String = "",
+    @nonBlank microk8sBinary: String = "microk8s",
     @contract[String](
-      s => s != null && Set("allow", "readonly").contains(s.trim.toLowerCase(Locale.ROOT)),
+      s => Set("allow", "readonly").contains(s.trim.toLowerCase(Locale.ROOT)),
       "must be 'allow' or 'readonly'"
     )
-    controlPolicy: String =
-      sys.env.get("KUBE_CONTROL_POLICY").map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("allow"),
+    controlPolicy: String = "allow",
     @duration timeout: String = "30s",
     @duration syncTimeout: String = "5m",
     @duration portForwardStartupTimeout: String = "15s",

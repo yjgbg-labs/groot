@@ -303,10 +303,8 @@ final class KubeService private (
       else
         val fallbackCandidates = Vector(
           Path.of(sys.props("user.home"), ".kube", "config"),
-          sys.env.get("KUBE_MICROK8S_CONFIG").map(_.trim).filter(_.nonEmpty).map(expandHome).getOrElse(
-            Path.of("/var/snap/microk8s/current/credentials/client.config")
-          )
-        ).distinct
+          Path.of("/var/snap/microk8s/current/credentials/client.config")
+        )
         fallbackCandidates.find(p => Files.isRegularFile(p) && Files.isReadable(p)) match
           case Some(p) =>
             Right(KubeConfigParser.parse(Files.readString(p, UTF_8), Option(p.getParent), Some(p)))

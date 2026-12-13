@@ -7,7 +7,7 @@ import io.circe.{Codec, Json}
 final case class GitHubConfig(
     @httpUrl apiBase: String = "https://api.github.com",
     @httpUrl oauthBase: String = "https://github.com",
-    @nonBlank oauthClientId: String = sys.env.get("GITHUB_CLIENT_ID").filter(_.nonEmpty).getOrElse(GitHubAuth.defaultOAuthClientId),
+    @nonBlank oauthClientId: String = GitHubAuth.defaultOAuthClientId,
     @nonBlank defaultScopes: String = GitHubAuth.defaultScopes,
     @duration timeout: String = "30s",
     @positive maxJsonBytes: Int = GitHubClient.maxJsonBytes,
