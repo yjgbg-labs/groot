@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
 import groot.http.{HttpRoutes, HttpService}
-import groot.graaljs.{GraalCommandSdk, GraalManager}
+import groot.core.graaljs.{GraalCommandSdk, GraalManager}
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, LinkOption, Path}
@@ -381,10 +381,10 @@ class FsSuite extends CatsEffectSuite:
       val client = Client[IO](_ => Resource.pure(Response[IO](Status.Ok)
         .withBodyStream(fs2.Stream.emits(Array[Byte](0, 127, -128, -1)))))
       val app = httpApp { FsRoutes.register(service); HttpRoutes.register(new HttpService(client)) }
-      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
         val root = Json.fromString(home.resolve("workflow").toString).noSpaces
         for
-          task <- manager.submit(groot.graaljs.JavaScript.source(s"""
+          task <- manager.submit(groot.core.graaljs.JavaScript.source(s"""
             if (typeof fs !== "undefined" || typeof http !== "undefined") throw Error("unexpected business global");
             const root = $root;
             await tools.fs.mkdir({path: root});

@@ -5,11 +5,10 @@ import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.Contracts
-import groot.config.{ApplicationConfig, ConfigLoader, ConfigSection}
-import groot.graaljs.{GraalCommandSdk, GraalJsModule, GraalManager}
-import groot.kv.{KvModule, KvService}
-import groot.schedule.Store
-import groot.shell.{ShellModule, ShellService}
+import groot.core.config.{ApplicationConfig, ConfigLoader, ConfigSection}
+import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
+import groot.core.kv.{KvConfig, KvService}
+import groot.core.shell.{ShellConfig, ShellService}
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
@@ -21,7 +20,7 @@ object Main extends IOApp.Simple:
     tasks.filterNot(_ eq IO.unit).traverse_(_.background)
 
   def run: IO[Unit] = (for
-    home <- Resource.eval(IO(Store.defaultHome))
+    home <- Resource.eval(IO(ApplicationConfig.defaultHome))
     configs <- ConfigLoader.sectionsResource(
       resolvePath = IO(ApplicationConfig.resolveConfigFile(home)),
       sections = configSections,
@@ -31,12 +30,12 @@ object Main extends IOApp.Simple:
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
     commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
-    kv <- KvService.resource(home, config = configs.get(KvModule.config))
-    shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellModule.config), kv = Some(kv))
+    kv <- KvService.resource(home, config = configs.get(KvConfig.Section))
+    shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellConfig.Section), kv = Some(kv))
     graaljs <- GraalManager.resource(
       home.resolve("graaljs"),
       commands = commands.get,
-      config = configs.signal(GraalJsModule.config)
+      config = configs.signal(GraalJsConfig.Section)
     )
     ctx = ServerContext(home, configs, kv, shell, graaljs)
     mounted <- modules.traverse(_.mount(ctx))

@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.runtime.Application
 import framework.rpcDsl.*
-import groot.graaljs.{GraalManager, ScheduleTestSupport as Stub}
+import groot.core.graaljs.{GraalManager, ScheduleTestSupport as Stub}
 import io.circe.Json
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
@@ -104,18 +104,18 @@ class ScheduleSuite extends ScriptFixtures:
         _ <- (1 to 20).toList.parTraverse_(i => scheduler.put(s"job-$i", job()))
         config <- scheduler.config
         _ = assertEquals(config.jobs.size, 20)
-        before <- groot.kv.KvService.forHome(home).get(Store.ConfigKey)
+        before <- groot.core.kv.KvService.forHome(home).get(Store.ConfigKey)
         _ <- scheduler.dispatch
         rows <- eventually(scheduler.list)(_.forall(_.lastExitCode.contains(0)))
         _ = assertEquals(rows.flatMap(_.lastTaskId).distinct.size, 20)
-        after <- groot.kv.KvService.forHome(home).get(Store.ConfigKey)
+        after <- groot.core.kv.KvService.forHome(home).get(Store.ConfigKey)
       yield assertEquals(after, before)
     } }
   }
 
   test("resource queue skips blocked jobs, never overlaps and honours disabled jobs") {
     temporary.use { home =>
-      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.graaljs.GraalJsConfig](groot.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
+      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.core.graaljs.GraalJsConfig](groot.core.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
       Stub.resource(home.resolve("graaljs"), config = cpuOneCfg).use { (manager, control) =>
         Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
           for
@@ -149,7 +149,7 @@ class ScheduleSuite extends ScriptFixtures:
 
   test("failures submit distinct tasks with capped exponential retries, release resources and stop at the limit") {
     temporary.use { home =>
-      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.graaljs.GraalJsConfig](groot.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
+      val cpuOneCfg = fs2.concurrent.Signal.constant[IO, groot.core.graaljs.GraalJsConfig](groot.core.graaljs.GraalJsConfig(resources = Map("cpu" -> 1d)))
       Stub.resource(home.resolve("graaljs"), config = cpuOneCfg).use { (manager, control) =>
         Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
           for
@@ -368,7 +368,7 @@ class ScheduleSuite extends ScriptFixtures:
   }
 
   test("real GraalJS tasks persist state and task records without writing schedule log files") {
-    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.core.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home, startLoop = false).use { scheduler =>
         for
           _ <- scheduler.put("a/b 空", job("throw Error('中文🙂 broken')"))

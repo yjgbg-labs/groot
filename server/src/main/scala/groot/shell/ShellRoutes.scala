@@ -3,6 +3,7 @@ package groot.shell
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import groot.core.shell.*
 
 object ShellRoutes:
   def register(service: ShellService)(using CommandsScope): Unit = commands("shell") {

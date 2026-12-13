@@ -6,7 +6,7 @@ import com.comcast.ip4s.{Host, Port, SocketAddress}
 import framework.rpcDsl.*
 import fs2.Stream
 import fs2.io.net.{Network, Socket}
-import groot.config.ConfigLoader
+import groot.core.config.ConfigLoader
 import java.io.ByteArrayOutputStream
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.{US_ASCII, UTF_8}
@@ -354,7 +354,7 @@ class AdbSuite extends CatsEffectSuite:
 
   test("AdbCrypto generates 2048-bit PKCS#8 keys in KV, verifies SHA-1 DigestInfo signatures, and encodes 524-byte Android RSAPublicKey structs") {
     tempDir.use { dir =>
-      val kv = groot.kv.KvService.forHome(dir)
+      val kv = groot.core.kv.KvService.forHome(dir)
       for
         generated <- AdbCrypto.loadOrCreate(kv)
         reloaded <- AdbCrypto.loadOrCreate(kv)
@@ -426,7 +426,7 @@ class AdbSuite extends CatsEffectSuite:
 
   test("End-to-end native ADB wire protocol: explicit target enforcement, auth, shell, screen, keyevent safety, sync push/pull/ls/stat (>4KiB fragmentation), screencap, install & reconnect") {
     tempDir.use { dir =>
-      val kv = groot.kv.KvService.forHome(dir)
+      val kv = groot.core.kv.KvService.forHome(dir)
       for
         keyMat <- AdbCrypto.loadOrCreate(kv)
         fsStoreRef <- Ref.of[IO, Map[String, Array[Byte]]](Map("/data/local/tmp/hello.txt" -> "Hello ADB".getBytes(UTF_8)))
@@ -576,7 +576,7 @@ class AdbSuite extends CatsEffectSuite:
       case Some(liveTarget) =>
         tempDir.use { dir =>
           val cfg = AdbConfig(targets = Map("xiaomitv" -> liveTarget), connectTimeout = "5s", commandTimeout = "15s")
-          AdbService.resource(groot.kv.KvService.forHome(dir), IO.pure(cfg)).use { svc =>
+          AdbService.resource(groot.core.kv.KvService.forHome(dir), IO.pure(cfg)).use { svc =>
             val localTmp = dir.resolve("live-probe.txt")
             val remoteTmp = "/data/local/tmp/.groot_adb_live_test.txt"
             val payload = s"groot-native-adb-${System.currentTimeMillis()}"
@@ -606,7 +606,7 @@ class AdbSuite extends CatsEffectSuite:
 
   test("Untrusted key sends AUTH_RSAPUBLICKEY and supports both rejection (401) and on-screen approval") {
     tempDir.use { dir =>
-      val kv = groot.kv.KvService.forHome(dir)
+      val kv = groot.core.kv.KvService.forHome(dir)
       for
         _ <- AdbCrypto.loadOrCreate(kv)
         fsStoreRef <- Ref.of[IO, Map[String, Array[Byte]]](Map.empty)

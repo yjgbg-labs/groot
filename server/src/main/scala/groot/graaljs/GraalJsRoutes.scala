@@ -4,6 +4,7 @@ import cats.effect.IO
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import groot.core.graaljs.*
 
 object GraalJsRoutes:
   def register(manager: GraalManager)(using CommandsScope): Unit = commands("graaljs") {

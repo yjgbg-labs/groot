@@ -5,7 +5,7 @@ import cats.effect.std.{Dispatcher, Mutex, Queue}
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import fs2.Stream
-import groot.shell.{ShellEnvironment, ShellRequest, ShellResult, ShellService}
+import groot.core.shell.{ShellEnvironment, ShellRequest, ShellResult, ShellService}
 import java.io.{BufferedReader, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
@@ -395,7 +395,7 @@ object MihomoService:
   def resource(
     shell: ShellService,
     mihomoCfg: IO[MihomoConfig] = IO.pure(MihomoConfig()),
-    shellCfg: IO[groot.shell.ShellConfig] = IO.pure(groot.shell.ShellConfig())
+    shellCfg: IO[groot.core.shell.ShellConfig] = IO.pure(groot.core.shell.ShellConfig())
   ): Resource[IO, MihomoService] =
     for
       httpClient <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build

@@ -5,10 +5,10 @@ import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.validation.Validator
 import fs2.concurrent.Signal
-import groot.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
-import groot.graaljs.GraalManager
-import groot.kv.KvService
-import groot.shell.ShellService
+import groot.core.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
+import groot.core.graaljs.GraalManager
+import groot.core.kv.KvService
+import groot.core.shell.ShellService
 import java.nio.file.Path
 
 /** Shared core runtime infrastructure provided to all auto-discovered `GrootModule`s. */
@@ -46,8 +46,10 @@ object GrootModule:
     final override def mount(ctx: ServerContext): Resource[IO, MountedModule] =
       mountRoutes(ctx).map(MountedModule(_))
 
-  abstract class Configured[C](key: String, default: C)(using JsonModel[C], Validator[C]) extends GrootModule:
-    val config: ConfigSection[C] = ConfigSection(key, default)
+  abstract class Configured[C](val config: ConfigSection[C]) extends GrootModule:
+    def this(key: String, default: C)(using JsonModel[C], Validator[C]) =
+      this(ConfigSection(key, default))
+
     override val configSections: Vector[ConfigSection[?]] = Vector(config)
 
     protected def mountConfigured(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, MountedModule]
@@ -55,8 +57,10 @@ object GrootModule:
     final override def mount(ctx: ServerContext): Resource[IO, MountedModule] =
       mountConfigured(ctx, ctx.signal(config))
 
-  abstract class ConfiguredRoutes[C](key: String, default: C)(using JsonModel[C], Validator[C])
-      extends Configured[C](key, default):
+  abstract class ConfiguredRoutes[C](section: ConfigSection[C]) extends Configured[C](section):
+    def this(key: String, default: C)(using JsonModel[C], Validator[C]) =
+      this(ConfigSection(key, default))
+
     protected def mountRoutes(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, CommandsScope ?=> Unit]
 
     final override protected def mountConfigured(ctx: ServerContext, cfg: Signal[IO, C]): Resource[IO, MountedModule] =

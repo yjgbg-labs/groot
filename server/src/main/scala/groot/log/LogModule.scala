@@ -6,7 +6,7 @@ import framework.rpc.CommandsScope
 import framework.runtime.{LogConfig, Logging}
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
-import groot.config.ConfigRegistry
+import groot.core.config.ConfigRegistry
 
 object LogModule extends GrootModule.ConfiguredRoutes("log", LogConfig()):
   override def onConfigReady(configs: ConfigRegistry): IO[Unit] =

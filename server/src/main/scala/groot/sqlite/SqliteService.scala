@@ -3,7 +3,7 @@ package groot.sqlite
 import cats.effect.{IO, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
-import groot.kv.KvService
+import groot.core.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.UUID
@@ -99,7 +99,7 @@ object SqliteService:
   val RegistryKey = "sqlite:environments"
 
   def resource(
-      directory: Path = groot.schedule.Store.defaultHome.resolve("sqlite"),
+      directory: Path = groot.core.config.ApplicationConfig.defaultHome.resolve("sqlite"),
       config: IO[SqliteConfig] = IO.pure(SqliteConfig()),
       kv: Option[KvService] = None
   ): Resource[IO, SqliteService] =

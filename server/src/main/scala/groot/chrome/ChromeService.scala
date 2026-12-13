@@ -176,7 +176,7 @@ object ChromeService:
     val pages = mutable.Map.empty[String, ChromePage]
   def resource(home: Path = null, executable: () => String = () => ChromeStore.binary,
       config: IO[ChromeConfig] = IO.pure(ChromeConfig()),
-      grootHome: Path = groot.schedule.Store.defaultHome): Resource[IO, ChromeService] = for
+      grootHome: Path = groot.core.config.ApplicationConfig.defaultHome): Resource[IO, ChromeService] = for
     initCfg <- Resource.eval(config)
     resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home, grootHome))
     store <- ChromeStore.resource(resolvedHome)

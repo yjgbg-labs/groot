@@ -2,13 +2,13 @@ package groot.schedule
 
 import cats.effect.IO
 import cats.syntax.all.*
-import groot.graaljs.{GraalManager, JavaScript, ScheduleTestSupport}
+import groot.core.graaljs.{GraalManager, JavaScript, ScheduleTestSupport}
 import java.nio.file.{Files, Path, StandardCopyOption}
 import munit.CatsEffectSuite
 import org.graalvm.polyglot.Source
 import scala.concurrent.duration.*
 import scala.util.Using
-import groot.graaljs.GraalTestSupport.*
+import groot.core.graaljs.GraalTestSupport.*
 
 class ScriptSourcesSuite extends CatsEffectSuite:
   private def write(path: Path, text: String): IO[Unit] = IO.blocking(Files.writeString(path, text)).void
@@ -153,7 +153,7 @@ class ScriptSourcesSuite extends CatsEffectSuite:
 
   test("GraalJS queue and active tasks retain Source identity and persisted text across reload and cache eviction") {
     temporary.use { home => ScriptSources.resource(maxEntries = 1).use { sources =>
-      ScheduleTestSupport.resource(home.resolve("graaljs"), config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig(maxConcurrent = 1))).use { (manager, control) =>
+      ScheduleTestSupport.resource(home.resolve("graaljs"), config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig(maxConcurrent = 1))).use { (manager, control) =>
         val path = home.resolve("task.js")
         for
           _ <- write(path, "old")
@@ -197,7 +197,7 @@ class ScriptSourcesSuite extends CatsEffectSuite:
   }
 
   test("real scheduler rereads scripts on retries, recovering syntax and missing-file failures with distinct IDs") {
-    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+    temporary.use { home => GraalManager.resource(home.resolve("graaljs"), IO.pure(groot.core.graaljs.GraalCommandSdk.empty), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
       Scheduler.resource(manager, home).use { scheduler =>
         val path = home.resolve("task.js")
         for

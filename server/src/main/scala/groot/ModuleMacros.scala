@@ -5,7 +5,7 @@ import scala.jdk.CollectionConverters.*
 import scala.quoted.*
 
 object ModuleMacros:
-  /** Discover all top-level module `object`s extending `M` under `groot` and its subpackages at compile time. */
+  /** Discover all top-level module `object`s extending `M` under `groot` (excluding `groot.core`) at compile time. */
   inline def discover[M]: Vector[M] = ${ discoverImpl[M] }
 
   private def discoverImpl[M: Type](using Quotes): Expr[Vector[M]] =
@@ -13,6 +13,9 @@ object ModuleMacros:
 
     val targetTpe = TypeRepr.of[M]
     val rootPkgName = "groot"
+    val corePrefix = "groot.core"
+    def isCorePkg(name: String): Boolean = name == corePrefix || name.startsWith(s"$corePrefix.")
+
     val pkgNames = scala.collection.mutable.LinkedHashSet[String](rootPkgName)
 
     val rawSourcePath = Position.ofMacroExpansion.sourceFile.path
@@ -30,7 +33,7 @@ object ModuleMacros:
             .asScala
             .filter(Files.isDirectory(_))
             .map(_.getFileName.toString)
-            .filter(_.matches("[A-Za-z_][A-Za-z0-9_]*"))
+            .filter(name => name != "core" && name.matches("[A-Za-z_][A-Za-z0-9_]*"))
             .toVector
             .sorted
             .foreach(sub => pkgNames += s"$rootPkgName.$sub")
@@ -42,7 +45,7 @@ object ModuleMacros:
         pkgSym.declarations.foreach { sym =>
           if sym.flags.is(Flags.Package) then
             val full = sym.fullName
-            if pkgNames.add(full) then collectSubpackages(sym)
+            if !isCorePkg(full) && pkgNames.add(full) then collectSubpackages(sym)
         }
 
     collectSubpackages(Symbol.requiredPackage(rootPkgName))

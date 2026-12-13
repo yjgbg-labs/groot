@@ -4,8 +4,8 @@ import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.{Mutex, Queue, Supervisor}
 import cats.syntax.all.*
 import framework.model.JsonModel
-import groot.graaljs.{GraalManager, GraalTask, MissingGraalTask, TaskError}
-import groot.kv.KvService
+import groot.core.graaljs.{GraalManager, GraalTask, MissingGraalTask, TaskError}
+import groot.core.kv.KvService
 import io.circe.Json
 import java.nio.file.Path
 import java.time.Instant
@@ -66,7 +66,7 @@ final class Scheduler private (
 
   private def validateJobResources(name: String, job: ScheduleJob): IO[Unit] =
     graaljs.validateResources(job.resource, Some(s"Job $name")).adaptError {
-      case error: groot.graaljs.InvalidGraalTask => InvalidSchedule(error.getMessage)
+      case error: groot.core.graaljs.InvalidGraalTask => InvalidSchedule(error.getMessage)
     }
 
   /** Execute a backend state mutation atomically under the scheduler lock, optionally invalidating item IDs, then wake the loop. */

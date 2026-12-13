@@ -4,8 +4,9 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.ConfigLoader
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalJsRoutes
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -84,7 +85,7 @@ class CloudflareSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides login/logout from codemode and graaljs") {
     temporary.use { root =>
-      CloudflareService.resource(groot.kv.KvService.forHome(root)).use { svc =>
+      CloudflareService.resource(groot.core.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
@@ -173,7 +174,7 @@ class CloudflareSuite extends CatsEffectSuite:
     temporary.use { root =>
       serve(mock).use { apiBase =>
         val cfg = CloudflareConfig(apiBase = apiBase.renderString)
-        CloudflareService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
+        CloudflareService.resource(groot.core.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
           for
             w1 <- svc.login(s"Bearer $syntheticUserToken")
             _ = assertEquals(w1.tokenType, "user")
@@ -405,12 +406,12 @@ class CloudflareSuite extends CatsEffectSuite:
         temporary.use { root =>
           serve(mock).use { apiBase =>
             val cfg = CloudflareConfig(apiBase = apiBase.renderString, maxRateLimitWaitMs = 5000)
-            val kv = groot.kv.KvService.forHome(root)
+            val kv = groot.core.kv.KvService.forHome(root)
             for
               _ <- CloudflareService.resource(kv, IO.pure(cfg)).use(_.login(syntheticUserToken))
               commands <- Deferred[IO, GraalCommandSdk]
               _ <- CloudflareService.resource(kv, IO.pure(cfg)).use { svc =>
-                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp {
                     GraalJsRoutes.register(manager)
                     CloudflareRoutes.register(svc)

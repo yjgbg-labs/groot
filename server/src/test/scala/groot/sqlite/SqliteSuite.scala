@@ -182,7 +182,7 @@ class SqliteSuite extends CatsEffectSuite:
       val paths = doc.hcursor.downField("paths").focus.get.asObject.get
       assertEquals(paths.size, 5)
       paths.values.foreach(path => assertEquals(path.hcursor.downField("get").get[List[String]]("x-expose-on"), Right(List("cli", "codemode", "graaljs"))))
-      val commands = groot.graaljs.GraalCommandSdk(app)
+      val commands = groot.core.graaljs.GraalCommandSdk(app)
       assertEquals(commands.commands, Vector("sqlite.env.add", "sqlite.env.delete", "sqlite.env.import", "sqlite.env.list", "sqlite.execute"))
       for
         added <- app.httpApp(request("/sqlite/env/add", "name" -> "http"))

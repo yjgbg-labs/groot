@@ -4,7 +4,7 @@ import cats.effect.{IO, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
-import groot.http.JdkHttp
+import groot.core.http.JdkHttp
 import fs2.Stream
 import io.circe.Json
 import io.circe.parser.parse as parseJson

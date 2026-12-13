@@ -4,7 +4,8 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import framework.rpcDsl.*
 import framework.runtime.{LogConfig, LogLevel}
 import fs2.concurrent.Signal
-import groot.graaljs.{GraalCommandSdk, GraalJsConfig, GraalJsRoutes, GraalManager, GraalTestSupport, JavaScript}
+import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager, GraalTestSupport, JavaScript}
+import groot.graaljs.GraalJsRoutes
 import io.circe.Json
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8

@@ -4,8 +4,9 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.ConfigLoader
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalJsRoutes
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -150,7 +151,7 @@ class MijiaSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides CLI-only auth commands from codemode and graaljs") {
     temporary.use { root =>
-      MijiaService.resource(groot.kv.KvService.forHome(root)).use { svc =>
+      MijiaService.resource(groot.core.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
@@ -455,7 +456,7 @@ class MijiaSuite extends CatsEffectSuite:
             healthBase = s"$base/hlth",
             specBase = s"$base/spec"
           )
-          val kv = groot.kv.KvService.forHome(root)
+          val kv = groot.core.kv.KvService.forHome(root)
           for
             _ <- baseUrlRef.set(base)
             _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
@@ -528,7 +529,7 @@ class MijiaSuite extends CatsEffectSuite:
             // GraalJS SDK integration check
             commands <- Deferred[IO, GraalCommandSdk]
             _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
-              GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+              GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                 val app = httpApp {
                   GraalJsRoutes.register(manager)
                   MijiaRoutes.register(svc)

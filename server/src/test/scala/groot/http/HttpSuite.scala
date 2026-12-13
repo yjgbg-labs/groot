@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
-import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
 import fs2.{Chunk, Stream}
 import io.circe.Json
 import java.io.ByteArrayOutputStream
@@ -223,7 +223,7 @@ class HttpSuite extends CatsEffectSuite:
         _ = assertEquals(response.setCookies, cookies)
         _ = assertEquals(response.headers("set-cookie"), cookies.mkString(", "))
         _ = assertEquals(response.headers("x-value"), "one, two")
-        _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => run(manager, s"""
+        _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => run(manager, s"""
           const result = await tools.http({url: "$url", method: "POST", body: "hello"});
           if (result.body.bodyBase64 !== "aGVsbG8=") throw Error("body-only command input");
           const expected = ${Json.fromValues(cookies.map(Json.fromString)).noSpaces};
@@ -290,7 +290,7 @@ class HttpSuite extends CatsEffectSuite:
         command[Unit]("wait") { handle { IO.never[Unit] } }
         command[Unit]("awaitWaiting") { handle { allWaiting.get } }
       }
-      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
         run(manager, """
           if (typeof http !== "undefined") throw Error("unexpected business-specific global");
           const promise = tools.http({url:"http://example.com/arrive"});
@@ -316,7 +316,7 @@ class HttpSuite extends CatsEffectSuite:
       client = Client[IO](_ => Resource.make(active.update(_ + 1) *> started.complete(()))(_ =>
         finalizing.complete(()) *> release.get *> active.update(_ - 1)).evalMap(_ => IO.never[Response[IO]]))
       commands = sdk(new HttpService(client))
-      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => (for
+      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => (for
         first <- manager.submit(JavaScript.source("await tools.http({url:'http://example.com/wait'});"), "5s", "10s")
         _ <- started.get.timeout(5.seconds)
         _ <- manager.cancel(first.id)
@@ -356,7 +356,7 @@ class HttpSuite extends CatsEffectSuite:
       _ = assertEquals(before, 0)
       invalid <- commands.call("http", Json.obj("url" -> Json.fromInt(42)))
       _ = assertEquals(invalid.hcursor.get[Int]("status"), Right(400))
-      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => run(manager, """
+      _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => run(manager, """
         if (typeof http !== "undefined" || typeof fetch !== "undefined") throw Error("unexpected business global");
         if (typeof tools.fetch !== "undefined") throw Error("unexpected legacy fetch command");
         const result = await tools.http({url:"http://example.com"});
@@ -377,7 +377,7 @@ class HttpSuite extends CatsEffectSuite:
   test("the generic SDK omits commands excluded from the GraalJS catalog") {
     val hidden = httpApp { command[Unit]("http") { exposeOn(cli, codemode); handle { IO.unit } } }
     List(GraalCommandSdk.empty, GraalCommandSdk(hidden)).traverse_ { commands =>
-      temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+      temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
         run(manager, "if (typeof http !== 'undefined' || typeof tools.http !== 'undefined') throw Error('http exposure bypassed');")
       } }
     }

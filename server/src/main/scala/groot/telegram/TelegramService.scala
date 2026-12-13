@@ -3,7 +3,7 @@ package groot.telegram
 import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
-import groot.kv.KvService
+import groot.core.kv.KvService
 import io.circe.{HCursor, Json}
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.Base64

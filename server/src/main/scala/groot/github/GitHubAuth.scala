@@ -5,7 +5,7 @@ import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.rpc.PlainText
 import fs2.Stream
-import groot.kv.KvService
+import groot.core.kv.KvService
 import java.time.Instant
 import scala.concurrent.duration.*
 

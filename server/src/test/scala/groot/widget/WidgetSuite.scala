@@ -3,7 +3,7 @@ package groot.widget
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.graaljs.GraalCommandSdk
+import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.nio.file.{Files, Path}
 import java.sql.DriverManager

@@ -3,6 +3,7 @@ package groot.kv
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import groot.core.kv.*
 import java.io.IOException
 import java.nio.file.InvalidPathException
 

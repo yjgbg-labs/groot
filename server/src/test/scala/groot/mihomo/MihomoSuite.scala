@@ -5,8 +5,8 @@ import cats.effect.std.Mutex
 import framework.rpc.PlainText
 import framework.rpcDsl.*
 import fs2.Stream
-import groot.graaljs.GraalCommandSdk
-import groot.shell.{ShellEnvironment, ShellKind, ShellResult}
+import groot.core.graaljs.GraalCommandSdk
+import groot.core.shell.{ShellEnvironment, ShellKind, ShellResult}
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser

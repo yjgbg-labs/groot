@@ -3,7 +3,7 @@ package groot.schedule
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
 import fs2.concurrent.SignallingRef
-import groot.graaljs.{GraalJsConfig, GraalManager, ScheduleTestSupport as Stub}
+import groot.core.graaljs.{GraalJsConfig, GraalManager, ScheduleTestSupport as Stub}
 import framework.model.JsonModel
 import io.circe.parser.parse
 import java.nio.file.{Files, Path}

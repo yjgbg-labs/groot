@@ -1,7 +1,7 @@
 package groot.adb
 
 import cats.effect.IO
-import groot.kv.KvService
+import groot.core.kv.KvService
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets.US_ASCII

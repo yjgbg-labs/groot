@@ -5,8 +5,8 @@ import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.model.JsonModel
 import framework.validation.Validator
-import groot.config.ConfigLoader
-import groot.graaljs.GraalCommandSdk
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets.UTF_8

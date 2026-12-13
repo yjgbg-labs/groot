@@ -6,8 +6,8 @@ import cats.syntax.all.*
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import framework.model.JsonModel
 import framework.rpcDsl.*
-import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.graaljs.GraalTestSupport.*
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.core.graaljs.GraalTestSupport.*
 import io.circe.Json
 import io.circe.parser.parse
 import java.net.InetSocketAddress
@@ -231,7 +231,7 @@ class NotifySuite extends CatsEffectSuite:
         (service, closeService) = allocated
         _ <- (for
           commands <- Deferred[IO, GraalCommandSdk]
-          _ <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { graal =>
+          _ <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { graal =>
             NotifyTriggerManager.resource(service, graal, home = home, startLoop = false).use { triggers =>
               val app = httpApp { NotifyRoutes.register(service, Some(triggers)) }
               val sdk = GraalCommandSdk(app)
@@ -298,7 +298,7 @@ class NotifySuite extends CatsEffectSuite:
         _ <- (for
           commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
           service <- NotifyService.withDeliverer(deliverer)
-          graal <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
+          graal <- GraalManager.resource(home, commands = commands.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
           triggers <- NotifyTriggerManager.resource(service, graal, home = home, startLoop = true)
         yield (service, triggers, commands, graal)).use { (service, triggers, commands, graal) =>
           val sdk = GraalCommandSdk(httpApp { NotifyRoutes.register(service, Some(triggers)) })

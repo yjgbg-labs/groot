@@ -4,7 +4,7 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import framework.rpcDsl.*
-import groot.graaljs.GraalTestSupport.temporary
+import groot.core.graaljs.GraalTestSupport.temporary
 import io.circe.Json
 import io.circe.parser.parse
 import java.net.InetSocketAddress
