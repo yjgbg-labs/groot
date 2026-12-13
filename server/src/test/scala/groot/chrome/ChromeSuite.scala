@@ -5,8 +5,8 @@ import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.model.JsonModel
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
-import groot.graaljs.GraalCommandSdk
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets.UTF_8
@@ -44,8 +44,8 @@ class ChromeSuite extends CatsEffectSuite:
         |  defaultTimeoutMs = 45000
         |}
         |""".stripMargin
-    val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
-    assertEquals(loaded.chrome.copy(versionsUrl = "https://example.com/v.json"),
+    val loaded = ConfigLoader.parseSection(hocon, ChromeModule.config).fold(e => fail(e), identity)
+    assertEquals(loaded.copy(versionsUrl = "https://example.com/v.json"),
       ChromeConfig("~/custom-chrome", "/usr/bin/chromium", ":1", "wayland-1", "https://example.com/v.json", 45000))
     assert(Validator[ChromeConfig].validate(ChromeConfig(home = "   ")).isLeft)
     assert(Validator[ChromeConfig].validate(ChromeConfig(display = "bad\u0000display")).isLeft)
@@ -113,7 +113,7 @@ class ChromeSuite extends CatsEffectSuite:
     (temporary, cftFixture).tupled.use { case (home, (_, baseUrl)) =>
       val cfg = ChromeConfig(home = home.toString, versionsUrl = s"$baseUrl/versions.json")
       ChromeService.resource(config = IO.pure(cfg)).use { service =>
-        val sdk = GraalCommandSdk(httpApp { ChromeRoutes.register(service) })
+        val sdk = GraalCommandSdk(httpApp { ChromeModule.routes(service) })
         for
           bad <- sdk.call("chrome.upgrade", Json.obj("channel" -> Json.fromString("nightly")))
           _ = assertEquals(bad.hcursor.get[Int]("status"), Right(400))
@@ -150,7 +150,7 @@ class ChromeSuite extends CatsEffectSuite:
   }
   test("ordinary generated SDK commands expose lists without tab/body arguments and reject invalid modes") {
     temporary.use(home => ChromeService.resource(home, () => "/bin/false").use { service =>
-      val app = httpApp { ChromeRoutes.register(service) }
+      val app = httpApp { ChromeModule.routes(service) }
       val sdk = GraalCommandSdk(app)
       assert(app.endpoints.forall(_.exposedOn == Set(cli, codemode, graaljs)))
       for
@@ -267,7 +267,7 @@ class ChromeSuite extends CatsEffectSuite:
       val request = Json.obj("instanceName" -> Json.fromString("custom"), "headless" -> Json.True,
         "extraArgs" -> Json.fromValues(args.map(Json.fromString)))
       ChromeService.resource(home).use { service =>
-        val sdk = GraalCommandSdk(httpApp { ChromeRoutes.register(service) })
+        val sdk = GraalCommandSdk(httpApp { ChromeModule.routes(service) })
         for
           response <- sdk.call("chrome.instance.start", request)
           _ = assertEquals(response.hcursor.get[Int]("status"), Right(200))
@@ -298,7 +298,7 @@ class ChromeSuite extends CatsEffectSuite:
   if sys.env.get("CHROME_TEST").contains("1") then test("real snapshot click hints, text targets, compact refs and pointer checks") {
     (temporary, fixture).tupled.use { (home, url) => ChromeService.resource(home).use { service =>
       def on[A](f: ChromePage => IO[A]): IO[A] = service.page("test", "main", 15000)(f)
-      val sdk = GraalCommandSdk(httpApp { ChromeRoutes.register(service) })
+      val sdk = GraalCommandSdk(httpApp { ChromeModule.routes(service) })
       for
         _ <- service.start("test", false, true)
         _ <- service.newTab("test", "main", "about:blank")

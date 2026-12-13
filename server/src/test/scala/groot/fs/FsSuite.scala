@@ -3,8 +3,8 @@ package groot.fs
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.http.{HttpRoutes, HttpService}
-import groot.graaljs.{GraalCommandSdk, GraalManager}
+import groot.http.{HttpModule, HttpService}
+import groot.core.graaljs.{GraalCommandSdk, GraalManager}
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, LinkOption, Path}
@@ -20,7 +20,7 @@ class FsSuite extends CatsEffectSuite:
   private def temporary(root: Path = Path.of("/tmp/opencode")): Resource[IO, Path] = Resource.make(
     IO.blocking(Files.createTempDirectory(root, "fs-test-"))
   )(path => service.remove(path.toString, recursive = true))
-  private def commands: GraalCommandSdk = GraalCommandSdk(httpApp { FsRoutes.register(service) })
+  private def commands: GraalCommandSdk = GraalCommandSdk(httpApp { FsModule.routes(service) })
   private def args(values: (String, String)*): Json = Json.obj(values.map((k, v) => k -> Json.fromString(v))*)
   private def status(name: String, input: Json, expected: Int, code: String): IO[Unit] =
     commands.call(s"fs.$name", input).map { response =>
@@ -353,7 +353,7 @@ class FsSuite extends CatsEffectSuite:
   }
 
   test("all fs commands are declaration-generated and GraalJS-only; mixed input validation is preserved") {
-    val app = httpApp { FsRoutes.register(service) }
+    val app = httpApp { FsModule.routes(service) }
     val sdk = GraalCommandSdk(app)
     val names = Vector("copy", "list", "mkdir", "move", "read", "remove", "stat", "write").map("fs." + _)
     assertEquals(sdk.commands, names)
@@ -380,11 +380,11 @@ class FsSuite extends CatsEffectSuite:
     temporary().use { home =>
       val client = Client[IO](_ => Resource.pure(Response[IO](Status.Ok)
         .withBodyStream(fs2.Stream.emits(Array[Byte](0, 127, -128, -1)))))
-      val app = httpApp { FsRoutes.register(service); HttpRoutes.register(new HttpService(client)) }
-      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+      val app = httpApp { FsModule.routes(service); HttpModule.routes(new HttpService(client)) }
+      GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
         val root = Json.fromString(home.resolve("workflow").toString).noSpaces
         for
-          task <- manager.submit(groot.graaljs.JavaScript.source(s"""
+          task <- manager.submit(groot.core.graaljs.JavaScript.source(s"""
             if (typeof fs !== "undefined" || typeof http !== "undefined") throw Error("unexpected business global");
             const root = $root;
             await tools.fs.mkdir({path: root});

@@ -6,7 +6,7 @@ import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
-import groot.kv.KvService
+import groot.core.kv.KvService
 import io.circe.{HCursor, Json}
 import java.math.RoundingMode
 import java.time.Instant

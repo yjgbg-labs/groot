@@ -177,12 +177,12 @@ class SqliteSuite extends CatsEffectSuite:
 
   test("HTTP and the SDK expose all commands, schemas and structured errors") {
     temporary.use { home => SqliteService.resource(home).use { service =>
-      val app = httpApp { SqliteRoutes.register(service) }
+      val app = httpApp { SqliteModule.routes(service) }
       val doc = io.circe.parser.parse(app.openApiJson).toOption.get
       val paths = doc.hcursor.downField("paths").focus.get.asObject.get
       assertEquals(paths.size, 5)
       paths.values.foreach(path => assertEquals(path.hcursor.downField("get").get[List[String]]("x-expose-on"), Right(List("cli", "codemode", "graaljs"))))
-      val commands = groot.graaljs.GraalCommandSdk(app)
+      val commands = groot.core.graaljs.GraalCommandSdk(app)
       assertEquals(commands.commands, Vector("sqlite.env.add", "sqlite.env.delete", "sqlite.env.import", "sqlite.env.list", "sqlite.execute"))
       for
         added <- app.httpApp(request("/sqlite/env/add", "name" -> "http"))
@@ -213,7 +213,7 @@ class SqliteSuite extends CatsEffectSuite:
 
   test("row and byte limits reject oversized results and leave subsequent requests usable") {
     temporary.use { home => SqliteService.resource(home).use { service =>
-      val app = httpApp { SqliteRoutes.register(service) }
+      val app = httpApp { SqliteModule.routes(service) }
       for
         _ <- service.add("limits")
         rows <- app.httpApp(request("/sqlite/execute", "env" -> "limits", "sql" ->

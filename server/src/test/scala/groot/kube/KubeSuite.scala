@@ -4,8 +4,9 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalJsModule
 import io.circe.{Json, JsonObject}
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -184,13 +185,13 @@ class KubeSuite extends CatsEffectSuite:
         |  maxPortForwards = 12
         |}
         |""".stripMargin
-    val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
-    assertEquals(loaded.kube.appNamespace, "gitops")
-    assertEquals(loaded.kube.fieldManager, "custom-mgr")
-    assertEquals(loaded.kube.controlPolicy, "readonly")
-    assertEquals(loaded.kube.timeout, "45s")
-    assertEquals(loaded.kube.maxResponseBytes, 8 * 1024 * 1024)
-    assertEquals(loaded.kube.maxPortForwards, 12)
+    val loaded = ConfigLoader.parseSection(hocon, KubeModule.config).fold(e => fail(e), identity)
+    assertEquals(loaded.appNamespace, "gitops")
+    assertEquals(loaded.fieldManager, "custom-mgr")
+    assertEquals(loaded.controlPolicy, "readonly")
+    assertEquals(loaded.timeout, "45s")
+    assertEquals(loaded.maxResponseBytes, 8 * 1024 * 1024)
+    assertEquals(loaded.maxPortForwards, 12)
   }
 
   test("KubeConfigParser parses YAML, merges configs and decodes PKCS#8 private keys") {
@@ -441,7 +442,7 @@ class KubeSuite extends CatsEffectSuite:
       cfg = KubeConfig(kubeconfig = kc.toString)
       svc <- KubeService.resource(IO.pure(cfg))
       sdkDeferred <- Resource.eval(Deferred[IO, GraalCommandSdk])
-      graal <- GraalManager.resource(dir.resolve("graal"), sdkDeferred.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
+      graal <- GraalManager.resource(dir.resolve("graal"), sdkDeferred.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
     yield (svc, sdkDeferred, graal)).use { case (svc, sdkDeferred, graal) =>
       val app = httpApp {
         openapi {
@@ -451,8 +452,8 @@ class KubeSuite extends CatsEffectSuite:
             version("1.0.0")
           }
         }
-        KubeRoutes.register(svc)
-        GraalJsRoutes.register(graal)
+        KubeModule.routes(svc)
+        GraalJsModule.routes(graal)
       }
       val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
       assert(parsed.getOpenAPI != null, s"OpenAPI parse failed: ${parsed.getMessages}")

@@ -2,7 +2,7 @@ package groot.notify
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.graaljs.TaskError
+import groot.core.graaljs.TaskError
 import groot.schedule.{JobState, RetryPolicy}
 
 final case class NotifyConfig(

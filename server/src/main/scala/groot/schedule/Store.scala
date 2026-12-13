@@ -2,7 +2,7 @@ package groot.schedule
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import groot.kv.KvService
+import groot.core.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardOpenOption}
 
@@ -67,5 +67,4 @@ object Store:
 
   def stateKey(name: String): String = s"$StatePrefix$name"
 
-  def defaultHome: Path = Path.of(sys.env.getOrElse("GROOT_HOME",
-    Path.of(sys.env.getOrElse("XDG_CONFIG_HOME", Path.of(sys.props("user.home"), ".config").toString), "groot").toString))
+  def defaultHome: Path = groot.core.config.ApplicationConfig.defaultHome

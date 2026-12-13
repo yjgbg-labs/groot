@@ -94,7 +94,7 @@ object WidgetService:
       throw WidgetLimit("Widget state exceeds 512 KiB")
 
   def resource(
-      home: Path = groot.schedule.Store.defaultHome.resolve("widget"),
+      home: Path = groot.core.config.ApplicationConfig.defaultHome.resolve("widget"),
       heartbeat: FiniteDuration = 15.seconds,
       config: IO[WidgetConfig] = IO.pure(WidgetConfig())
   ): Resource[IO, WidgetService] = for

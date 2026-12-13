@@ -2,7 +2,7 @@ package groot.mijia
 
 import cats.effect.{IO, Resource}
 import framework.validation.Contracts
-import groot.http.JdkHttp
+import groot.core.http.JdkHttp
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.io.InputStream

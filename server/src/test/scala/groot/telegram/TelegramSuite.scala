@@ -4,7 +4,8 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
@@ -88,7 +89,7 @@ class TelegramSuite extends CatsEffectSuite:
     temporary.use { root =>
       serve(mock).use { uri =>
         val cfg = TelegramConfig(apiBase = uri.renderString)
-        TelegramService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
+        TelegramService.resource(groot.core.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
           for
             me <- svc.login(syntheticToken, Some("777001"))
             _ = assertEquals(me.id, 100001L)
@@ -259,16 +260,16 @@ class TelegramSuite extends CatsEffectSuite:
                 apiBase = uri.renderString,
                 maxRateLimitWaitMs = 5000
               )
-              val kv = groot.kv.KvService.forHome(root)
+              val kv = groot.core.kv.KvService.forHome(root)
               for
                 _ <- IO.blocking(Files.writeString(uploadPath, "payload-1234", UTF_8))
                 _ <- TelegramService.resource(kv, IO.pure(cfg)).use(_.login(syntheticToken, None))
                 commands <- Deferred[IO, GraalCommandSdk]
                 _ <- TelegramService.resource(kv, IO.pure(cfg)).use { svc =>
-                  GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+                  GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                     val app = httpApp {
-                      GraalJsRoutes.register(manager)
-                      TelegramRoutes.register(svc)
+                      GraalJsModule.routes(manager)
+                      TelegramModule.routes(svc)
                     }
                     for
                       _ <- commands.complete(GraalCommandSdk(app))

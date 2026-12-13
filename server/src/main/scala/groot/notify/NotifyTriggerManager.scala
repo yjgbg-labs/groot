@@ -2,7 +2,7 @@ package groot.notify
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import groot.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
+import groot.core.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
 import groot.schedule.{JobState, RetryPolicy, ScheduleBackend, ScheduledItem, Scheduler, Validation => ScheduleValidation}
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
@@ -47,7 +47,7 @@ final class NotifyTriggerManager private (
         NotifyTriggerManager.parseNonNegativeDurationMs("delay", delayText)
       }
       _ <- graaljs.validateResources(resMap, Some("Notify trigger")).adaptError {
-        case e: groot.graaljs.InvalidGraalTask => NotifyFailure("invalid_notify", e.getMessage)
+        case e: groot.core.graaljs.InvalidGraalTask => NotifyFailure("invalid_notify", e.getMessage)
       }
       firstRunAt = Option.when(delayMs > 0L)(now.plusMillis(delayMs).toString)
       expiresAt = timeoutText.map(t => now.plusMillis(parsePositiveDurationMs("timeout", t)).toString)
@@ -269,7 +269,7 @@ object NotifyTriggerManager:
   def resource(
       notifyService: NotifyService,
       graaljs: GraalManager,
-      home: Path = groot.schedule.Store.defaultHome,
+      home: Path = groot.core.config.ApplicationConfig.defaultHome,
       startLoop: Boolean = true,
       config: IO[NotifyConfig] = IO.pure(NotifyConfig())
   ): Resource[IO, NotifyTriggerManager] =

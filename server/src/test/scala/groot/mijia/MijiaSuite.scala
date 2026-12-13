@@ -4,8 +4,9 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
+import groot.core.config.ConfigLoader
+import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -113,11 +114,11 @@ class MijiaSuite extends CatsEffectSuite:
         |  maxJsonBytes = 8MiB
         |}
         |""".stripMargin
-    val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
+    val parsed = ConfigLoader.parseSection(hocon, MijiaModule.config)
     assert(parsed.isRight, s"Expected Right, got $parsed")
-    assertEquals(parsed.toOption.get.mijia.controlPolicy, "readonly")
-    assertEquals(parsed.toOption.get.mijia.timeout, "40s")
-    assertEquals(parsed.toOption.get.mijia.maxJsonBytes, 8 * 1024 * 1024)
+    assertEquals(parsed.toOption.get.controlPolicy, "readonly")
+    assertEquals(parsed.toOption.get.timeout, "40s")
+    assertEquals(parsed.toOption.get.maxJsonBytes, 8 * 1024 * 1024)
   }
 
   test("MijiaCrypto RC4-drop1024 round-trips payloads and renders QR PNG into UTF-8 blocks") {
@@ -150,14 +151,14 @@ class MijiaSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides CLI-only auth commands from codemode and graaljs") {
     temporary.use { root =>
-      MijiaService.resource(groot.kv.KvService.forHome(root)).use { svc =>
+      MijiaService.resource(groot.core.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
               endpoint("/openapi.json")
               info { title("Groot Mijia Test"); version("1.0.0") }
             }
-            MijiaRoutes.register(svc)
+            MijiaModule.routes(svc)
           }
           val parsed = new OpenAPIV3Parser().readContents(app.openApiJson)
           assertEquals(Option(parsed.getMessages).map(_.asScala.toList).getOrElse(Nil), Nil)
@@ -455,7 +456,7 @@ class MijiaSuite extends CatsEffectSuite:
             healthBase = s"$base/hlth",
             specBase = s"$base/spec"
           )
-          val kv = groot.kv.KvService.forHome(root)
+          val kv = groot.core.kv.KvService.forHome(root)
           for
             _ <- baseUrlRef.set(base)
             _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
@@ -528,10 +529,10 @@ class MijiaSuite extends CatsEffectSuite:
             // GraalJS SDK integration check
             commands <- Deferred[IO, GraalCommandSdk]
             _ <- MijiaService.resource(kv, IO.pure(cfg)).use { svc =>
-              GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
+              GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
                 val app = httpApp {
-                  GraalJsRoutes.register(manager)
-                  MijiaRoutes.register(svc)
+                  GraalJsModule.routes(manager)
+                  MijiaModule.routes(svc)
                 }
                 for
                   _ <- commands.complete(GraalCommandSdk(app))

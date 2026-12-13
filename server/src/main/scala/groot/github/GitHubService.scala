@@ -3,7 +3,7 @@ package groot.github
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
-import groot.kv.KvService
+import groot.core.kv.KvService
 import io.circe.{ACursor, HCursor, Json}
 import java.net.URLEncoder
 import java.nio.ByteBuffer

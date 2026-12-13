@@ -3,7 +3,7 @@ package groot.widget
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.graaljs.GraalCommandSdk
+import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.nio.file.{Files, Path}
 import java.sql.DriverManager
@@ -136,7 +136,7 @@ class WidgetSuite extends CatsEffectSuite:
 
   test("ordinary body-only SDK commands, complete config replacement and CLI-only SSE declaration") {
     temporary.use(home => WidgetService.resource(home).use { service =>
-      val app = httpApp { WidgetRoutes.register(service) }
+      val app = httpApp { WidgetModule.routes(service) }
       val sdk = GraalCommandSdk(app)
       assert(!sdk.commands.contains("widget.subscribe"))
       assertEquals(app.endpoints.find(_.path == "/widget/subscribe").get.exposedOn, Set(cli))

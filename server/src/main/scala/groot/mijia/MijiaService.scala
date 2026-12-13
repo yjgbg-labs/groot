@@ -5,7 +5,7 @@ import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import fs2.Stream
-import groot.kv.KvService
+import groot.core.kv.KvService
 import io.circe.{HCursor, Json}
 import io.circe.parser.parse as parseJson
 import java.time.{Instant, LocalDate, ZoneId}

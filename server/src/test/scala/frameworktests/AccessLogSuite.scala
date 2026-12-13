@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import framework.http.LogScope
 import framework.rpc.{CommandScope, CommandsScope}
 import framework.rpcDsl.*
-import groot.graaljs.GraalCommandSdk
+import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8

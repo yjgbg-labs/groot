@@ -4,7 +4,7 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.validation.Contracts
-import groot.kv.KvService
+import groot.core.kv.KvService
 import io.circe.Json
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8

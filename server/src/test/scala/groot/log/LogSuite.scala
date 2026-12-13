@@ -4,7 +4,8 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import framework.rpcDsl.*
 import framework.runtime.{LogConfig, LogLevel}
 import fs2.concurrent.Signal
-import groot.graaljs.{GraalCommandSdk, GraalJsConfig, GraalJsRoutes, GraalManager, GraalTestSupport, JavaScript}
+import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager, GraalTestSupport, JavaScript}
+import groot.graaljs.GraalJsModule
 import io.circe.Json
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -36,8 +37,8 @@ class LogSuite extends CatsEffectSuite:
           ids <- GraalManager.resource(home.resolve("data"), commands.get, Signal.constant(GraalJsConfig())).use { manager =>
             val app = httpApp {
               server { accessLog() }
-              GraalJsRoutes.register(manager)
-              LogRoutes.register(new LogService(cfgRef.get))
+              GraalJsModule.routes(manager)
+              LogModule.routes(new LogService(cfgRef.get))
             }
             def runTask(code: String) =
               manager.submit(JavaScript.source(code), "5s", "10s")

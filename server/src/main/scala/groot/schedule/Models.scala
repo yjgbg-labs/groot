@@ -3,7 +3,7 @@ package groot.schedule
 import io.circe.{Decoder, DecodingFailure}
 import framework.model.JsonModel
 import framework.validation.*
-import groot.graaljs.{TaskError, InvalidGraalTask, Validation as GraalValidation}
+import groot.core.graaljs.{TaskError, InvalidGraalTask, Validation as GraalValidation}
 import java.time.Instant
 import java.nio.file.{Path, InvalidPathException}
 

@@ -5,8 +5,8 @@ import cats.effect.std.Mutex
 import framework.rpc.PlainText
 import framework.rpcDsl.*
 import fs2.Stream
-import groot.graaljs.GraalCommandSdk
-import groot.shell.{ShellEnvironment, ShellKind, ShellResult}
+import groot.core.graaljs.GraalCommandSdk
+import groot.core.shell.{ShellEnvironment, ShellKind, ShellResult}
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser
@@ -402,7 +402,7 @@ class MihomoSuite extends CatsEffectSuite:
               version("1.0.0")
             }
           }
-          MihomoRoutes.register(h.service)
+          MihomoModule.routes(h.service)
         }
         parsedOpenApi = new OpenAPIV3Parser().readContents(app.openApiJson)
         openApiMessages = if parsedOpenApi.getMessages == null then Nil else parsedOpenApi.getMessages.asScala.toList

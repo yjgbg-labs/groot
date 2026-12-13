@@ -93,7 +93,7 @@ private[chrome] final class ChromeStore(val home: Path):
   yield process
 
 private[chrome] object ChromeStore:
-  def resolveHome(configured: String = "", grootHome: Path = groot.schedule.Store.defaultHome): Path =
+  def resolveHome(configured: String = "", grootHome: Path = groot.core.config.ApplicationConfig.defaultHome): Path =
     val userHome = System.getProperty("user.home")
     Option(configured).map(_.trim).filter(_.nonEmpty) match
       case Some("~")                    => Path.of(userHome).toAbsolutePath.normalize()

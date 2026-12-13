@@ -3,7 +3,7 @@ package groot.telegram
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.validation.Contracts
-import groot.http.{JdkHttp, MultipartField}
+import groot.core.http.{JdkHttp, MultipartField}
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.net.URI
