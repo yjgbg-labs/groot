@@ -29,8 +29,6 @@ final case class OkxConfig(
     wsSimulatedPublicUrl: String = "wss://wspap.okx.com:8443/ws/v5/public?brokerId=9999",
     @contract[String](OkxContracts.isWsUrl, "must be an absolute ws(s) URL")
     wsSimulatedBusinessUrl: String = "wss://wspap.okx.com:8443/ws/v5/business?brokerId=9999",
-    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
-    proxyUrl: String = "",
     @duration timeout: String = "30s",
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024,
     @range(0L, 120000L) maxRateLimitWaitMs: Int = 15000,

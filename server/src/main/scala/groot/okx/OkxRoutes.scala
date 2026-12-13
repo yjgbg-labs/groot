@@ -35,7 +35,7 @@ object OkxRoutes:
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)
-      description("Log in to OKX via interactive browser OAuth Device Flow (default) or V5 API Key (--apiKey, --secretKey, --passphrase) under an explicit profile in $GROOT_HOME/okx/state.json (0600)")
+      description("Log in to OKX via interactive browser OAuth Device Flow (default) or V5 API Key (--apiKey, --secretKey, --passphrase) under an explicit profile in KV (okx:state)")
       val profile = param[String]("profile", "Explicit profile name to save (e.g. main, scalper, demo)") { minLength(1); maxLength(64) }
       val apiKey = param[Option[String]]("apiKey", "Optional OKX V5 API Key; when provided, --secretKey and --passphrase are also required (omit for browser OAuth Device Flow)") { logSkip() }
       val secretKey = param[Option[String]]("secretKey", "Optional OKX V5 Secret Key (required when --apiKey is provided)") { logSkip() }
@@ -56,14 +56,14 @@ object OkxRoutes:
 
     command[WhoamiResult]("loginKey") {
       exposeOn(cli)
-      description("Verify and persist an OKX V5 API Key profile via JSON body (e.g. --body - from stdin) into $GROOT_HOME/okx/state.json (0600)")
+      description("Verify and persist an OKX V5 API Key profile via JSON body (e.g. --body - from stdin) into KV (okx:state)")
       val input = body[LoginKeyRequest]("Explicit profile name, V5 apiKey, secretKey, passphrase, optional simulated flag and label") { logSkip() }
       handle { service.loginKey(input.value) }
     }
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Remove an explicitly named OKX profile from $GROOT_HOME/okx/state.json")
+      description("Remove an explicitly named OKX profile from KV (okx:state)")
       val profile = param[String]("profile", "Explicit profile name to remove") { minLength(1); maxLength(64) }
       handle { service.logout(profile.value) }
     }

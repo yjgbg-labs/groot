@@ -5,6 +5,7 @@ import cats.effect.std.{Mutex, Queue, Supervisor}
 import cats.syntax.all.*
 import framework.model.JsonModel
 import groot.graaljs.{GraalManager, GraalTask, MissingGraalTask, TaskError}
+import groot.kv.KvService
 import io.circe.Json
 import java.nio.file.Path
 import java.time.Instant
@@ -337,8 +338,13 @@ object Scheduler:
     def loadSource(name: String, item: ScheduledItem): IO[Source] =
       IO.fromOption(item.scriptPath)(MissingJob(name)).flatMap(path => sources.snapshot(Path.of(path)))
 
-  def resource(graaljs: GraalManager, home: Path = Store.defaultHome, startLoop: Boolean = true): Resource[IO, Scheduler] =
-    managed(graaljs, new Store(home), startLoop)
+  def resource(
+      graaljs: GraalManager,
+      home: Path = Store.defaultHome,
+      startLoop: Boolean = true,
+      kv: Option[KvService] = None
+  ): Resource[IO, Scheduler] =
+    managed(graaljs, new Store(home, kv), startLoop)
 
   private[schedule] def managed(graaljs: GraalManager, store: Store, startLoop: Boolean = true): Resource[IO, Scheduler] =
     for

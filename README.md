@@ -252,7 +252,7 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 实现集中在 `groot.shell`：`ShellService` 管理环境，单一 `ShellExecutor` 统一进程、SSH 连接、输出、超时与取消；
 `ShellScripts` 仅封装各 Shell 的启动语法、传输编码和清理脚本。
 
-环境注册表持久保存在 `$GROOT_HOME/shell/environments.json`，完全通过 `shell.env` API 管理；并发修改串行化，写入使用原子替换。
+环境注册表持久保存在 KV（键 `shell:environments`），完全通过 `shell.env` API 管理；并发修改串行化，写入使用原子替换。
 
 | 环境 | Shell | 执行位置 | 旧调用迁移 |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ return result.stdout;
   使用请求专属标记及 PID 创建时间定位进程；远程网络已断开时记录清理失败。
 - OpenSSH `ControlMaster` 复用同一传输连接，每次调用创建独立会话和 PowerShell 进程；并发调用互不共享变量。
   空闲 **5 分钟**自动关闭，下次调用重连；服务正常关闭时释放自己持有的 master。
-- 环境目标与空闲时长通过 `shell.env` 命令管理并持久化在 `environments.json` 中。
+- 环境目标与空闲时长通过 `shell.env` 命令管理并持久化在 KV（`shell:environments`）中。
   SSH 配置和凭据属于运行服务的本机用户；命令不会在连接故障后自动重跑远程脚本。
 
 #### macOS Zsh（`mac`）
@@ -395,8 +395,8 @@ const removed = (await tools.kv.clear({key})).body; // 存在并删除返回 tru
 ```
 
 - `set` 创建或覆盖值，成功响应无正文；空字符串按原样保存，与不存在的 `null` 区分。
-- 键为 1–128 个字符，不含 NUL；值最大 64 KiB（UTF-8），支持多行和 Unicode，不做 trim 或 JSON 转换。
-- 默认存储在与 `application.conf` 同目录的 `kv.jsonl`（默认 `~/.config/groot/kv.jsonl`），可在 `application.conf` 中通过 `kv.file` 自定义路径（支持绝对路径或相对于 `application.conf` 所在目录的相对路径，支持热重载）。
+- 键为 1–256 个字符，不含 NUL；值最大 1 MiB（UTF-8），支持多行、前缀查询（`kv.list`）和 Unicode，不做 trim 或 JSON 转换。
+- 默认存储在与 `application.conf` 同目录的 `kv.jsonl`（默认 `~/.config/groot/kv.jsonl`，权限 `0600`，带进程内内存读缓存），可在 `application.conf` 中通过 `kv.file` 自定义路径（支持绝对路径或相对于 `application.conf` 所在目录的相对路径，支持热重载）。
   每行一条 JSON 记录，单次操作原子提交，跨任务、周期、重试和服务重启保留；任务失败或被取消不会撤销已经提交的数据。
 - 并发覆盖同一键时，最后提交的值生效；多个 `get/set` 调用组合不构成事务。
 
@@ -625,7 +625,7 @@ groot sqlite env delete --name scratch
 - `delete` 只删除名称绑定，保留数据库文件。正在执行的调用可以完成；后续按旧名称访问返回 404。
   可以使用返回过的 `path` 重新导入数据库；再次 `add` 同名环境会创建一个新的空文件。
 - 环境名允许 Unicode，最多 128 个字符。托管文件使用随机文件名，不将环境名解释为路径。
-- 注册表为 `$GROOT_HOME/sqlite/environments.sqlite3`，托管数据库位于
+- 注册表持久化在 KV（键 `sqlite:environments`），托管数据库位于
   `$GROOT_HOME/sqlite/databases/`。注册表持久化，同一目录只允许一个服务实例持有。
   已注册的数据库文件如果消失，执行报错，不会自动创建替代文件。
 

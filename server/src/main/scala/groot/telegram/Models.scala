@@ -6,8 +6,6 @@ import io.circe.{Codec, Json}
 
 final case class TelegramConfig(
     @httpUrl apiBase: String = "https://api.telegram.org",
-    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
-    proxyUrl: String = "",
     @duration timeout: String = "30s",
     @range(1024L, 67108864L) maxResponseBytes: Int = 4 * 1024 * 1024,
     @range(1024L, 52428800L) maxUploadBytes: Int = 50 * 1024 * 1024,

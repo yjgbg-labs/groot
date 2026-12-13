@@ -53,16 +53,13 @@ class TelegramSuite extends CatsEffectSuite:
     def loop: IO[A] = action.flatMap(v => if check(v) then IO.pure(v) else IO.sleep(15.millis) *> IO.defer(loop))
     loop.timeout(20.seconds)
 
-  test("TelegramConfig Validator enforces URL, duration, proxyUrl and byte bounds without Option fields") {
+  test("TelegramConfig Validator enforces URL, duration and byte bounds without Option fields") {
     val valid = TelegramConfig(
       apiBase = "https://groot-tg.example.com",
-      proxyUrl = "http://127.0.0.1:7890",
       timeout = "15s"
     )
     assert(Validator[TelegramConfig].validate(valid).isRight)
-    assert(Validator[TelegramConfig].validate(TelegramConfig(proxyUrl = "")).isRight)
     assert(Validator[TelegramConfig].validate(TelegramConfig(apiBase = "ftp://bad")).isLeft)
-    assert(Validator[TelegramConfig].validate(TelegramConfig(proxyUrl = "not-a-url")).isLeft)
     assert(Validator[TelegramConfig].validate(TelegramConfig(timeout = "0s")).isLeft)
     assert(Validator[TelegramConfig].validate(TelegramConfig(maxRateLimitWaitMs = -1)).isLeft)
   }
@@ -91,13 +88,13 @@ class TelegramSuite extends CatsEffectSuite:
     temporary.use { root =>
       serve(mock).use { uri =>
         val cfg = TelegramConfig(apiBase = uri.renderString)
-        TelegramService.resource(root, IO.pure(cfg)).use { svc =>
+        TelegramService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
           for
             me <- svc.login(syntheticToken, Some("777001"))
             _ = assertEquals(me.id, 100001L)
             _ = assertEquals(me.username, "test_suite_bot")
             _ = assertEquals(me.defaultChatId, Some("777001"))
-            statePath = root.resolve("telegram").resolve("state.json")
+            statePath = root.resolve("kv.jsonl")
             _ = assert(Files.isRegularFile(statePath))
             err <- svc.api(RawApiRequest("badMethod")).attempt
             _ = err match
@@ -262,11 +259,12 @@ class TelegramSuite extends CatsEffectSuite:
                 apiBase = uri.renderString,
                 maxRateLimitWaitMs = 5000
               )
+              val kv = groot.kv.KvService.forHome(root)
               for
                 _ <- IO.blocking(Files.writeString(uploadPath, "payload-1234", UTF_8))
-                _ <- TelegramService.resource(root, IO.pure(cfg)).use(_.login(syntheticToken, None))
+                _ <- TelegramService.resource(kv, IO.pure(cfg)).use(_.login(syntheticToken, None))
                 commands <- Deferred[IO, GraalCommandSdk]
-                _ <- TelegramService.resource(root, IO.pure(cfg)).use { svc =>
+                _ <- TelegramService.resource(kv, IO.pure(cfg)).use { svc =>
                   GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                     val app = httpApp {
                       GraalJsRoutes.register(manager)

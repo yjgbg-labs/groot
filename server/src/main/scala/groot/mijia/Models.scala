@@ -20,8 +20,6 @@ final case class MijiaConfig(
       "must be 'allow' or 'readonly'"
     )
     controlPolicy: String = "allow",
-    @contract[String](s => s.trim.isEmpty || Contracts.isHttpUrl(s), "must be empty or an absolute http(s) proxy URL")
-    proxyUrl: String = "",
     @duration timeout: String = "25s",
     @range(1024L, 67108864L) maxJsonBytes: Int = 4 * 1024 * 1024
 ) derives JsonModel, Validator

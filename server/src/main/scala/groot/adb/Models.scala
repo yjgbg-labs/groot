@@ -59,8 +59,6 @@ final case class AdbTargetEndpoint(
 )
 final case class AdbConfig(
     targets: Map[String, String] = Map.empty,
-    @contract[String](s => !s.contains('\u0000'), "must not contain NUL bytes")
-    keyFile: String = "",
     @duration connectTimeout: String = "5s",
     @duration authTimeout: String = "20s",
     @duration commandTimeout: String = "30s",
@@ -91,7 +89,6 @@ final case class AdbDeviceSession(
 ) derives JsonModel
 
 final case class AdbDevicesResult(
-    keyPath: String,
     publicKeyFingerprint: String,
     devices: Vector[AdbDeviceSession]
 ) derives JsonModel

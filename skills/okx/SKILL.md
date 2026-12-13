@@ -21,15 +21,14 @@ description: 查询或操作OKX行情、衍生品指标、账户仓位、交易�
 ## 配置与多账号凭证管理
 
 - **热加载配置（`$GROOT_HOME/application.conf` 的 `okx` 段）**：
-  - `apiBase`：默认 `https://www.okx.com`（支持环境变量 `OKX_API_BASE` 覆盖，可按账户注册区域切换 `https://eea.okx.com` 或 `https://us.okx.com`）。
-  - `wsPublicUrl` / `wsBusinessUrl`：实盘公共 WebSocket 地址，默认分别为 `wss://ws.okx.com:8443/ws/v5/public` 与 `wss://ws.okx.com:8443/ws/v5/business`（支持环境变量 `OKX_WS_PUBLIC_URL`、`OKX_WS_BUSINESS_URL`）。
+  - `apiBase`：默认 `https://www.okx.com`（可按账户注册区域切换 `https://eea.okx.com` 或 `https://us.okx.com`）。
+  - `wsPublicUrl` / `wsBusinessUrl`：实盘公共 WebSocket 地址，默认分别为 `wss://ws.okx.com:8443/ws/v5/public` 与 `wss://ws.okx.com:8443/ws/v5/business`。
   - `wsSimulatedPublicUrl` / `wsSimulatedBusinessUrl`：模拟盘公共 WebSocket 地址，默认指向 `wss://wspap.okx.com:8443/ws/v5/*?brokerId=9999`。
-  - `proxyUrl`：可选 HTTP/HTTPS 代理地址，默认空字符串直连（支持环境变量 `OKX_PROXY_URL` 覆盖）。
   - `timeout`：单次请求超时，默认 `30s`。
   - `maxJsonBytes`：响应与单帧体积上限，默认 `4 MiB`（范围 `1 KiB`–`64 MiB`）。
   - `maxRateLimitWaitMs`：幂等 `GET` 请求遇到 `429` 或上游 `50011` 限流时的退避等待上限，默认 `15000` 毫秒（范围 `0`–`120000`，最多重试 `2` 次）。
-  - `tradePolicy`：交易风控策略，默认 `live`（可选 `live`、`simulated-only`、`readonly`，支持环境变量 `OKX_TRADE_POLICY`）。
-- **登录入口与状态持久化（`$GROOT_HOME/okx/state.json`，权限 `0600`）**：
+  - `tradePolicy`：交易风控策略，默认 `live`（可选 `live`、`simulated-only`、`readonly`）。
+- **登录入口与状态持久化（KV 键 `okx:state`，落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`）**：
   - 登录与退出接口（`login`、`loginKey`、`logout`）仅对终端客户端开放，不对 Code Mode 与 GraalJS 暴露；`profile` 名称须为 `1`–`64` 位字母、数字、下划线或连字符，模拟盘可将 `simulated` 设为 `true`。
   - 未传入 `apiKey`、`secretKey`、`passphrase` 时，`login` 自动完成客户端注册并以 `SSE` 流输出一次性设备码与浏览器授权链接，确认后验活落盘；若同时传入三项密钥参数（或通过 `loginKey` 以标准输入提交 JSON 请求体避免命令行历史留痕），服务端立即通过账户配置接口校验签名有效性并保存为 `api_key` 档案。
   - `oauth` 档案的 `accessToken` 距离过期不足 `300` 秒时自动使用 `refreshToken` 静默换新；若被同 `mainUid` 新设备码会话顶掉或刷新失效返回 `401`，提示用户在终端重新登录或改用 `api_key` 模式。

@@ -2,8 +2,8 @@ package groot.cloudflare
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import framework.http.{MultipartField, ProxyHttpClient}
 import framework.validation.Contracts
+import groot.http.{JdkHttp, MultipartField}
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.net.{URI, URLEncoder}
@@ -32,11 +32,9 @@ final case class EnvelopeResult(
 
 final class CloudflareClient private (
     config: IO[CloudflareConfig],
-    pool: ProxyHttpClient
+    httpClient: HttpClient
 ):
   import CloudflareClient.*
-
-  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   def getJson(token: String, path: String, query: Map[String, String] = Map.empty): IO[Json] =
     request(token, "GET", path, query = query).map(_.result)
@@ -86,7 +84,7 @@ final class CloudflareClient private (
       validatePath(path) *> config.flatMap { cfg =>
         val cleanToken = sanitizeToken(token)
         val boundary = s"----grootCf${UUID.randomUUID().toString.replace("-", "")}"
-        val encoded = ProxyHttpClient.encodeMultipart(
+        val encoded = JdkHttp.encodeMultipart(
           boundary,
           parts.map(p => MultipartField(p.name, p.filename, Some(p.contentType), p.bytes))
         )
@@ -170,37 +168,35 @@ final class CloudflareClient private (
       timeoutMs: Long,
       attempt: Int
   ): IO[EnvelopeResult] =
-    clientFor(cfg.proxyUrl).flatMap { httpClient =>
-      sendBounded(httpClient, makeReq(), cfg.maxJsonBytes, token, timeoutMs).flatMap { (status, respHeaders, bytes) =>
-        val retryAfterSec = respHeaders.get("retry-after").flatMap(_.trim.toIntOption).filter(_ >= 0)
-        if status == 429 && attempt < 2 && retryAfterSec.exists(_.toLong * 1000L <= cfg.maxRateLimitWaitMs.toLong) then
-          val waitMs = retryAfterSec.get.toLong * 1000L + 250L
-          IO.sleep(waitMs.millis) *> executeEnvelope(cfg, token, label, makeReq, timeoutMs, attempt + 1)
-        else if bytes.isEmpty && status >= 200 && status < 300 then
-          IO.pure(EnvelopeResult(status, respHeaders, Json.Null, None, Json.Null))
-        else
-          val bodyText = new String(bytes, UTF_8)
-          parseJson(bodyText) match
-            case Left(_) =>
-              if status >= 200 && status < 300 then
-                val strJson = Json.fromString(bodyText)
-                IO.pure(EnvelopeResult(status, respHeaders, strJson, None, strJson))
-              else
-                IO.raiseError(mapFailure(status, Nil, redact(bodyText.take(300), token), label, retryAfterSec))
-            case Right(json) =>
-              val c = json.hcursor
-              val successOpt = c.get[Boolean]("success").toOption
-              val cfErrors = extractErrors(json, token)
-              if status >= 200 && status < 300 && successOpt.forall(identity) then
-                val res = c.downField("result").focus.getOrElse(json)
-                val info = c.downField("result_info").focus.filterNot(_.isNull)
-                IO.pure(EnvelopeResult(status, respHeaders, res, info, json))
-              else
-                val summary =
-                  if cfErrors.nonEmpty then cfErrors.map((code, msg) => if code > 0 then s"[$code] $msg" else msg).mkString("; ")
-                  else redact(bodyText.take(300), token)
-                IO.raiseError(mapFailure(status, cfErrors.map(_._1), summary, label, retryAfterSec))
-      }
+    sendBounded(httpClient, makeReq(), cfg.maxJsonBytes, token, timeoutMs).flatMap { (status, respHeaders, bytes) =>
+      val retryAfterSec = respHeaders.get("retry-after").flatMap(_.trim.toIntOption).filter(_ >= 0)
+      if status == 429 && attempt < 2 && retryAfterSec.exists(_.toLong * 1000L <= cfg.maxRateLimitWaitMs.toLong) then
+        val waitMs = retryAfterSec.get.toLong * 1000L + 250L
+        IO.sleep(waitMs.millis) *> executeEnvelope(cfg, token, label, makeReq, timeoutMs, attempt + 1)
+      else if bytes.isEmpty && status >= 200 && status < 300 then
+        IO.pure(EnvelopeResult(status, respHeaders, Json.Null, None, Json.Null))
+      else
+        val bodyText = new String(bytes, UTF_8)
+        parseJson(bodyText) match
+          case Left(_) =>
+            if status >= 200 && status < 300 then
+              val strJson = Json.fromString(bodyText)
+              IO.pure(EnvelopeResult(status, respHeaders, strJson, None, strJson))
+            else
+              IO.raiseError(mapFailure(status, Nil, redact(bodyText.take(300), token), label, retryAfterSec))
+          case Right(json) =>
+            val c = json.hcursor
+            val successOpt = c.get[Boolean]("success").toOption
+            val cfErrors = extractErrors(json, token)
+            if status >= 200 && status < 300 && successOpt.forall(identity) then
+              val res = c.downField("result").focus.getOrElse(json)
+              val info = c.downField("result_info").focus.filterNot(_.isNull)
+              IO.pure(EnvelopeResult(status, respHeaders, res, info, json))
+            else
+              val summary =
+                if cfErrors.nonEmpty then cfErrors.map((code, msg) => if code > 0 then s"[$code] $msg" else msg).mkString("; ")
+                else redact(bodyText.take(300), token)
+              IO.raiseError(mapFailure(status, cfErrors.map(_._1), summary, label, retryAfterSec))
     }
 
   private def sendBounded(
@@ -230,7 +226,7 @@ final class CloudflareClient private (
           case (k, vs) if !vs.isEmpty => k.toLowerCase(Locale.ROOT) -> vs.asScala.mkString(", ")
         }.toMap
         IO.blocking(
-          ProxyHttpClient.readBounded(
+          JdkHttp.readBounded(
             resp.body(),
             maxBytes,
             CloudflareFailure("cloudflare_limit", s"Cloudflare response exceeded limit of ${Contracts.formatBytes(maxBytes.toLong)}")
@@ -247,9 +243,7 @@ object CloudflareClient:
   private val unauthCodes = Set(6003, 9103, 9106, 9109, 1000, 1001)
 
   def resource(config: IO[CloudflareConfig] = IO.pure(CloudflareConfig())): Resource[IO, CloudflareClient] =
-    ProxyHttpClient
-      .resource(url => CloudflareFailure("invalid_cloudflare", s"Proxy URL has no host: $url"))
-      .map(new CloudflareClient(config, _))
+    JdkHttp.clientResource().map(new CloudflareClient(config, _))
 
   def sanitizeToken(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")

@@ -5,17 +5,16 @@ import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.rpc.PlainText
 import fs2.Stream
-import io.circe.parser.decode
-import io.circe.syntax.*
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
-import java.nio.file.attribute.PosixFilePermissions
+import groot.kv.KvService
 import java.time.Instant
 import scala.concurrent.duration.*
 
 final class GitHubAuth private (
-    authFile: Path, state: Ref[IO, Option[StoredGitHubAuth]], mutex: Mutex[IO],
-    client: GitHubClient, defaultClientId: String,
+    kv: KvService,
+    state: Ref[IO, Option[StoredGitHubAuth]],
+    mutex: Mutex[IO],
+    client: GitHubClient,
+    defaultClientId: String,
     config: IO[GitHubConfig] = IO.pure(GitHubConfig())
 ):
   def requireToken: IO[String] = state.get.flatMap {
@@ -24,7 +23,7 @@ final class GitHubAuth private (
   }
 
   def logout: IO[LogoutResult] = mutex.lock.surround {
-    state.getAndSet(None).flatTap(_ => IO.blocking(Files.deleteIfExists(authFile))).map { prev =>
+    state.getAndSet(None).flatTap(_ => kv.clear(GitHubAuth.AuthKey)).map { prev =>
       LogoutResult(loggedOut = prev.isDefined, login = prev.map(_.login))
     }
   }
@@ -90,42 +89,30 @@ final class GitHubAuth private (
       login <- IO.fromEither(userJson.hcursor.get[String]("login")).adaptError(_ => GitHubFailure("github_upstream", "Missing login in /user"))
       name = userJson.hcursor.get[Option[String]]("name").toOption.flatten.map(_.trim).filter(_.nonEmpty)
       stored = StoredGitHubAuth(token, login, name, GitHubAuth.parseScopes(headers), now.toString)
-      _ <- mutex.lock.surround(writeDisk(authFile, stored) *> state.set(Some(stored)))
+      _ <- mutex.lock.surround(kv.putJson(GitHubAuth.AuthKey, stored) *> state.set(Some(stored)))
     yield stored
 
   private def renderSuccess(s: StoredGitHubAuth): PlainText =
     PlainText(s"✓ Logged in to github.com as ${s.login}${if s.scopes.nonEmpty then s" (scopes: ${s.scopes.mkString(", ")})" else ""}")
 
-  private def writeDisk(target: Path, auth: StoredGitHubAuth): IO[Unit] = IO.blocking {
-    val dir = target.getParent
-    if !Files.exists(dir) then { Files.createDirectories(dir); setPerms(dir, "rwx------") }
-    val tmp = Files.createTempFile(dir, ".auth-", ".tmp")
-    try
-      setPerms(tmp, "rw-------")
-      Files.writeString(tmp, auth.asJson.spaces2 + "\n", UTF_8, StandardOpenOption.TRUNCATE_EXISTING)
-      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-      setPerms(target, "rw-------")
-    finally { Files.deleteIfExists(tmp); () }
-  }
-
-  private def setPerms(p: Path, perms: String): Unit =
-    try Files.setPosixFilePermissions(p, PosixFilePermissions.fromString(perms)) catch case _: UnsupportedOperationException => ()
-
 object GitHubAuth:
+  val AuthKey = "github:auth"
   val defaultOAuthClientId = "178c6fc778ccc68e1d6a"
   val defaultScopes = "repo,workflow,gist,notifications,read:org"
 
   def parseScopes(headers: Map[String, String]): Vector[String] =
     headers.get("x-oauth-scopes").toVector.flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty).distinct
 
-  def resource(home: Path, client: GitHubClient,
+  def resource(
+      kv: KvService,
+      client: GitHubClient,
       defaultClientId: String = defaultOAuthClientId,
-      config: IO[GitHubConfig] = IO.pure(GitHubConfig())): Resource[IO, GitHubAuth] =
+      config: IO[GitHubConfig] = IO.pure(GitHubConfig())
+  ): Resource[IO, GitHubAuth] =
     Resource.eval {
-      val authFile = home.resolve("github").resolve("auth.json")
       for
-        init <- IO.blocking(if Files.isRegularFile(authFile) then decode[StoredGitHubAuth](Files.readString(authFile, UTF_8)).toOption.filter(_.token.trim.nonEmpty) else None)
+        init <- kv.decodeJson[StoredGitHubAuth](AuthKey).map(_.flatMap(_.toOption).filter(_.token.trim.nonEmpty))
         ref <- Ref.of[IO, Option[StoredGitHubAuth]](init)
         mutex <- Mutex[IO]
-      yield new GitHubAuth(authFile, ref, mutex, client, defaultClientId, config)
+      yield new GitHubAuth(kv, ref, mutex, client, defaultClientId, config)
     }

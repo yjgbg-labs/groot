@@ -75,8 +75,9 @@ class GitHubSuite extends CatsEffectSuite:
             case _ => IO.pure(jsonResp(Status.Unauthorized, """{"message":"Bad credentials"}"""))
         }
         serve(mock).use { uri =>
+          val kv = groot.kv.KvService.forHome(home)
           for
-            _ <- GitHubService.resource(home, apiBase = uri, oauthBase = uri).use { svc =>
+            _ <- GitHubService.resource(kv, apiBase = uri, oauthBase = uri).use { svc =>
               for
                 unauth <- svc.whoami.attempt
                 _ = assert(unauth.left.exists(_.asInstanceOf[GitHubFailure].code == "github_unauthenticated"))
@@ -87,7 +88,7 @@ class GitHubSuite extends CatsEffectSuite:
                 _ = assertEquals((who.login, who.scopes, who.rateLimit.map(_.remaining)), ("yjgbg", Vector("repo", "workflow", "notifications"), Some(4991)))
               yield ()
             }
-            _ <- GitHubService.resource(home, apiBase = uri, oauthBase = uri).use { svc2 =>
+            _ <- GitHubService.resource(kv, apiBase = uri, oauthBase = uri).use { svc2 =>
               for
                 who2 <- svc2.whoami
                 _ = assertEquals(who2.login, "yjgbg")
@@ -119,7 +120,7 @@ class GitHubSuite extends CatsEffectSuite:
                 Files.writeString(repoDir.resolve(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/yjgbg-labs/groot.git\n", UTF_8)
               }
               commands <- Deferred[IO, GraalCommandSdk]
-              _ <- GitHubService.resource(root.resolve("groot-home"), apiBase = apiUri, oauthBase = apiUri).use { ghSvc =>
+              _ <- GitHubService.resource(groot.kv.KvService.forHome(root.resolve("groot-home")), apiBase = apiUri, oauthBase = apiUri).use { ghSvc =>
                 GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp { GraalJsRoutes.register(manager); GitHubRoutes.register(ghSvc) }
                   for

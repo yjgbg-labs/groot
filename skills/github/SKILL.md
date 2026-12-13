@@ -16,11 +16,11 @@ description: 查询或操作GitHub仓库、PR、Issue、CI与版本时使用
 
 ## 认证与会话边界
 
-- 凭证独立持久化在 `$GROOT_HOME/github/auth.json`（默认 `~/.config/groot/github/auth.json`，权限 `0600`），单账号槽位，不隐式回退读取外部工具配置。
+- 凭证持久化在 KV 键 `github:auth`（落盘于 `$GROOT_HOME/kv.jsonl`，权限 `0600`），单账号槽位，不隐式回退读取外部工具配置。
 - 登录与退出接口仅暴露给终端客户端，不对 Code Mode 与 GraalJS 暴露：
-  - 未传 `token` 时默认走浏览器 OAuth Device Flow（默认 `scopes` 为 `repo,workflow,gist,notifications,read:org`，可通过环境变量 `GITHUB_CLIENT_ID` 或参数 `clientId` 覆盖客户端标识），通过 SSE 实时输出一次性授权码与验证链接并轮询完成落盘。
+  - 未传 `token` 时默认走浏览器 OAuth Device Flow（默认 `scopes` 为 `repo,workflow,gist,notifications,read:org`，可通过 `application.conf` 的 `github.oauthClientId` 或参数 `clientId` 覆盖客户端标识），通过 SSE 实时输出一次性授权码与验证链接并轮询完成落盘。
   - 传入 `token` 时直接校验 `/user` 并原子落盘。
-  - 退出操作会同时清除内存态与本地 `auth.json` 文件。
+  - 退出操作会同时清除内存态与 KV 中的 `github:auth` 条目。
 - 遇到 `401`（`github_unauthenticated`）时，停止盲目重试并提示用户在终端完成登录。
 
 ## 关键参数、默认值与限制

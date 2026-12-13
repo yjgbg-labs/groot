@@ -1,8 +1,8 @@
 package groot.mijia
 
 import cats.effect.{IO, Resource}
-import framework.http.ProxyHttpClient
 import framework.validation.Contracts
+import groot.http.JdkHttp
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.io.InputStream
@@ -35,11 +35,9 @@ final case class PassportAuthTokens(
 
 final class MijiaClient private (
     val config: IO[MijiaConfig],
-    pool: ProxyHttpClient
+    httpClient: HttpClient
 ):
   import MijiaClient.*
-
-  private def clientFor(proxyUrl: String): IO[HttpClient] = pool.clientFor(proxyUrl)
 
   private def sendRaw(
       cfg: MijiaConfig,
@@ -51,49 +49,47 @@ final class MijiaClient private (
       timeoutOverrideMs: Option[Long] = None
   ): IO[RawHttpResponse] =
     val timeoutMs = timeoutOverrideMs.getOrElse(Contracts.parseDuration(cfg.timeout).toMillis.max(1000L))
-    clientFor(cfg.proxyUrl).flatMap { hc =>
-      IO.blocking {
-        val builder = HttpRequest.newBuilder(URI.create(url))
-          .timeout(JDuration.ofMillis(timeoutMs))
+    IO.blocking {
+      val builder = HttpRequest.newBuilder(URI.create(url))
+        .timeout(JDuration.ofMillis(timeoutMs))
 
-        headers.foreach((k, v) => builder.header(k, v))
-        val nonEmptyCookies = cookies.filter((k, v) => k.nonEmpty && v != null && v.nonEmpty)
-        if nonEmptyCookies.nonEmpty then
-          builder.header("Cookie", nonEmptyCookies.map((k, v) => s"$k=$v").mkString("; "))
+      headers.foreach((k, v) => builder.header(k, v))
+      val nonEmptyCookies = cookies.filter((k, v) => k.nonEmpty && v != null && v.nonEmpty)
+      if nonEmptyCookies.nonEmpty then
+        builder.header("Cookie", nonEmptyCookies.map((k, v) => s"$k=$v").mkString("; "))
 
-        val mUpper = method.trim.toUpperCase(Locale.ROOT)
-        formBody match
-          case Some(bodyStr) =>
+      val mUpper = method.trim.toUpperCase(Locale.ROOT)
+      formBody match
+        case Some(bodyStr) =>
+          if !headers.keys.exists(_.equalsIgnoreCase("Content-Type")) then
+            builder.header("Content-Type", "application/x-www-form-urlencoded")
+          builder.method(mUpper, HttpRequest.BodyPublishers.ofString(bodyStr, UTF_8))
+        case None =>
+          if mUpper == "POST" then
             if !headers.keys.exists(_.equalsIgnoreCase("Content-Type")) then
               builder.header("Content-Type", "application/x-www-form-urlencoded")
-            builder.method(mUpper, HttpRequest.BodyPublishers.ofString(bodyStr, UTF_8))
-          case None =>
-            if mUpper == "POST" then
-              if !headers.keys.exists(_.equalsIgnoreCase("Content-Type")) then
-                builder.header("Content-Type", "application/x-www-form-urlencoded")
-              builder.POST(HttpRequest.BodyPublishers.noBody())
-            else
-              builder.method(mUpper, HttpRequest.BodyPublishers.noBody())
+            builder.POST(HttpRequest.BodyPublishers.noBody())
+          else
+            builder.method(mUpper, HttpRequest.BodyPublishers.noBody())
 
-        val resp =
-          try hc.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
-          catch
-            case _: HttpTimeoutException =>
-              throw MijiaFailure("mijia_timeout", s"Mijia request timed out: $mUpper $url")
-            case e: InterruptedException =>
-              Thread.currentThread().interrupt()
-              throw e
-            case e: Throwable =>
-              throw MijiaFailure("mijia_upstream", s"Mijia HTTP transport error ($mUpper $url): ${e.getMessage}")
+      val resp =
+        try httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+        catch
+          case _: HttpTimeoutException =>
+            throw MijiaFailure("mijia_timeout", s"Mijia request timed out: $mUpper $url")
+          case e: InterruptedException =>
+            Thread.currentThread().interrupt()
+            throw e
+          case e: Throwable =>
+            throw MijiaFailure("mijia_upstream", s"Mijia HTTP transport error ($mUpper $url): ${e.getMessage}")
 
-        val bytes = readBounded(resp.body(), cfg.maxJsonBytes)
-        val hdrs = resp.headers().map().asScala.toMap.map((k, vs) => k.toLowerCase(Locale.ROOT) -> vs.asScala.toVector)
-        val parsedCookies = extractSetCookies(hdrs.getOrElse("set-cookie", Vector.empty))
-        RawHttpResponse(resp.statusCode(), hdrs, parsedCookies, bytes)
-      }.recoverWith {
-        case _: TimeoutException =>
-          IO.raiseError(MijiaFailure("mijia_timeout", s"Mijia request timed out: $method $url"))
-      }
+      val bytes = readBounded(resp.body(), cfg.maxJsonBytes)
+      val hdrs = resp.headers().map().asScala.toMap.map((k, vs) => k.toLowerCase(Locale.ROOT) -> vs.asScala.toVector)
+      val parsedCookies = extractSetCookies(hdrs.getOrElse("set-cookie", Vector.empty))
+      RawHttpResponse(resp.statusCode(), hdrs, parsedCookies, bytes)
+    }.recoverWith {
+      case _: TimeoutException =>
+        IO.raiseError(MijiaFailure("mijia_timeout", s"Mijia request timed out: $method $url"))
     }
 
   private def followStsForServiceToken(
@@ -406,9 +402,7 @@ object MijiaClient:
     def utf8Body: String = new String(bytes, UTF_8)
 
   def resource(config: IO[MijiaConfig]): Resource[IO, MijiaClient] =
-    ProxyHttpClient
-      .resource(url => MijiaFailure("invalid_mijia", s"Proxy URL has no host: $url"))
-      .map(new MijiaClient(config, _))
+    JdkHttp.clientResource().map(new MijiaClient(config, _))
 
   def normalizeRegion(raw: String): String =
     val clean = raw.trim.toLowerCase(Locale.ROOT)
@@ -442,7 +436,7 @@ object MijiaClient:
     builder.result()
 
   private def readBounded(in: InputStream, maxBytes: Int): Array[Byte] =
-    ProxyHttpClient.readBounded(in, maxBytes, MijiaFailure("mijia_limit", s"Mijia response exceeds maxJsonBytes ($maxBytes bytes)"))
+    JdkHttp.readBounded(in, maxBytes, MijiaFailure("mijia_limit", s"Mijia response exceeds maxJsonBytes ($maxBytes bytes)"))
 
   private def parseStrippedJson(raw: String): IO[Json] =
     IO.fromEither(parseJson(MijiaCrypto.stripJsonPrefix(raw)))

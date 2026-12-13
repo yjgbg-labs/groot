@@ -75,19 +75,16 @@ class OkxSuite extends CatsEffectSuite:
     val valid = OkxConfig(
       apiBase = "https://eea.okx.com",
       wsPublicUrl = "wss://ws.okx.com:8443/ws/v5/public",
-      proxyUrl = "http://127.0.0.1:7890",
       tradePolicy = "simulated-only"
     )
     assert(Validator[OkxConfig].validate(valid).isRight)
     assert(Validator[OkxConfig].validate(OkxConfig(apiBase = "ftp://bad")).isLeft)
     assert(Validator[OkxConfig].validate(OkxConfig(wsPublicUrl = "https://not-ws.example.com")).isLeft)
-    assert(Validator[OkxConfig].validate(OkxConfig(proxyUrl = "socks5://bad")).isLeft)
     assert(Validator[OkxConfig].validate(OkxConfig(tradePolicy = "yolo")).isLeft)
 
     val hocon =
       """okx {
         |  apiBase = "https://www.okx.com"
-        |  proxyUrl = "http://127.0.0.1:1080"
         |  timeout = 20s
         |  maxJsonBytes = 8MiB
         |  tradePolicy = "live"
@@ -97,7 +94,6 @@ class OkxSuite extends CatsEffectSuite:
     assert(parsed.isRight, s"Expected Right, got $parsed")
     val okxCfg = parsed.toOption.get.okx
     assertEquals(okxCfg.apiBase, "https://www.okx.com")
-    assertEquals(okxCfg.proxyUrl, "http://127.0.0.1:1080")
     assertEquals(okxCfg.timeout, "20s")
     assertEquals(okxCfg.maxJsonBytes, 8 * 1024 * 1024)
     assertEquals(okxCfg.tradePolicy, "live")
@@ -105,7 +101,7 @@ class OkxSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly; unsupported withdrawal/profile.use endpoints are absent and explicit profile is required") {
     temporary.use { root =>
-      OkxService.resource(root).use { svc =>
+      OkxService.resource(groot.kv.KvService.forHome(root)).use { svc =>
         val app = httpApp {
           openapi {
             endpoint("/openapi.json")
@@ -308,7 +304,7 @@ class OkxSuite extends CatsEffectSuite:
       _ <- (temporary, serveMockOkx(restHandler, wsNoop)).tupled.use { (root, port) =>
         for
           cfgRef <- Ref.of[IO, OkxConfig](OkxConfig(apiBase = s"http://127.0.0.1:$port"))
-          _ <- OkxService.resource(root, cfgRef.get).use { svc =>
+          _ <- OkxService.resource(groot.kv.KvService.forHome(root), cfgRef.get).use { svc =>
             for
               ticker <- svc.marketTicker("btc-usdt")
               _ = assertEquals(ticker.instId, "BTC-USDT")
@@ -328,7 +324,7 @@ class OkxSuite extends CatsEffectSuite:
               dcrCount <- dcrCalls.get
               _ = assertEquals(dcrCount, 1)
 
-              statePath = root.resolve("okx/state.json")
+              statePath = root.resolve("kv.jsonl")
               perms <- IO.blocking(Files.getPosixFilePermissions(statePath).asScala.toSet)
               _ = assertEquals(perms, Set(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
 
@@ -440,7 +436,7 @@ class OkxSuite extends CatsEffectSuite:
         for
           sdkDeferred <- Deferred[IO, GraalCommandSdk]
           _ <- (
-            OkxService.resource(root, IO.pure(cfg)),
+            OkxService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)),
             GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get, config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
           ).tupled.use { (svc, graal) =>
             val app = httpApp {
@@ -564,14 +560,11 @@ class OkxSuite extends CatsEffectSuite:
            |    }
            |  ]
            |}""".stripMargin
-      val statePath = root.resolve("okx/state.json")
+      val kv = groot.kv.KvService.forHome(root)
       for
-        _ <- IO.blocking {
-          Files.createDirectories(statePath.getParent)
-          Files.writeString(statePath, legacyJson)
-        }
+        _ <- kv.set(OkxService.StateKey, legacyJson)
         cfg = OkxConfig(apiBase = s"http://127.0.0.1:$port")
-        _ <- OkxService.resource(root, IO.pure(cfg)).use { svc =>
+        _ <- OkxService.resource(kv, IO.pure(cfg)).use { svc =>
           for
             // Partial API key flags must fail cleanly with invalid_okx
             partialErr <- svc.login("scalper", apiKey = Some(subApiKey), secretKey = None, passphrase = None).attempt

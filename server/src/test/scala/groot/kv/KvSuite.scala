@@ -9,6 +9,7 @@ import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
 import munit.CatsEffectSuite
 import org.http4s.{Method, Request, Status, Uri}
 import scala.jdk.CollectionConverters.*
@@ -32,14 +33,20 @@ class KvSuite extends CatsEffectSuite:
       yield () } *> IO.blocking {
         val entries = Files.list(path).iterator().asScala.toVector
         assertEquals(entries.map(_.getFileName.toString), Vector("kv.jsonl"))
+        val perms = Files.getPosixFilePermissions(storeFile).asScala.toSet
+        assertEquals(perms, Set(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
         val lines = Files.readAllLines(storeFile, UTF_8).asScala.toVector
         assertEquals(lines.size, 2)
         assert(lines.forall(line => parse(line).isRight), s"Expected valid JSONL lines: $lines")
       } *> KvService.resource(path).use { service => for
         saved <- service.get(name)
         empty <- service.get("empty")
+        prefixed <- service.list("task:")
+        all <- service.list()
         _ = assertEquals(saved, Some(value))
         _ = assertEquals(empty, Some(""))
+        _ = assertEquals(prefixed, Map(name -> value))
+        _ = assertEquals(all.size, 2)
         removed <- service.clear(name)
         absent <- service.clear(name)
         _ = assert(removed && !absent)
@@ -120,7 +127,11 @@ class KvSuite extends CatsEffectSuite:
         absent <- sdk.call("kv.clear", key("empty"))
         _ = assertEquals(removed.hcursor.get[Boolean]("body"), Right(true))
         _ = assertEquals(absent.hcursor.get[Boolean]("body"), Right(false))
-        _ <- List("", "x" * 129, "nul\u0000key").traverse_ { name =>
+        _ <- set("app:a", "1")
+        _ <- set("app:b", "2")
+        listed <- sdk.call("kv.list", Json.obj("prefix" -> Json.fromString("app:")))
+        _ = assertEquals(listed.hcursor.get[Map[String, String]]("body"), Right(Map("app:a" -> "1", "app:b" -> "2")))
+        _ <- List("", "x" * (KvService.maxKeyChars + 1), "nul\u0000key").traverse_ { name =>
           List(set(name, "v"), sdk.call("kv.get", key(name)), sdk.call("kv.clear", key(name))).sequence.map { results =>
             results.foreach(result => assertEquals(result.hcursor.get[Int]("status"), Right(400)))
           }
@@ -129,9 +140,12 @@ class KvSuite extends CatsEffectSuite:
           sdk.call("kv.set", Json.obj("key" -> Json.fromString("typed"), "value" -> value))
             .map(result => assertEquals(result.hcursor.get[Int]("status"), Right(400)))
         }
-        _ <- set("limit", "🙂" * (KvService.maxValueBytes / 4))
+        _ = assertEquals(KvService.maxValueBytes, 1024 * 1024)
+        exact <- set("limit", "🙂" * (KvService.maxValueBytes / 4))
+        _ = assertEquals(exact.hcursor.get[Int]("status"), Right(200))
         large <- set("limit", "🙂" * (KvService.maxValueBytes / 4) + "x")
         _ = assertEquals(large.hcursor.get[Int]("status"), Right(413))
+        _ = assertEquals(large.hcursor.downField("body").get[String]("code"), Right("kv_limit"))
         saved <- service.get("limit")
         _ = assertEquals(saved, Some("🙂" * (KvService.maxValueBytes / 4)))
       yield ()

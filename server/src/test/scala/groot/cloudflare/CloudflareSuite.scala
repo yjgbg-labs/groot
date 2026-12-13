@@ -58,16 +58,13 @@ class CloudflareSuite extends CatsEffectSuite:
     def loop: IO[A] = action.flatMap(v => if check(v) then IO.pure(v) else IO.sleep(15.millis) *> IO.defer(loop))
     loop.timeout(25.seconds)
 
-  test("CloudflareConfig Validator and HOCON loader enforce URL, duration, proxyUrl and byte bounds") {
+  test("CloudflareConfig Validator and HOCON loader enforce URL, duration and byte bounds") {
     val valid = CloudflareConfig(
       apiBase = "https://api.cloudflare.com/client/v4",
-      proxyUrl = "http://127.0.0.1:7890",
       timeout = "20s"
     )
     assert(Validator[CloudflareConfig].validate(valid).isRight)
-    assert(Validator[CloudflareConfig].validate(CloudflareConfig(proxyUrl = "")).isRight)
     assert(Validator[CloudflareConfig].validate(CloudflareConfig(apiBase = "ftp://bad")).isLeft)
-    assert(Validator[CloudflareConfig].validate(CloudflareConfig(proxyUrl = "bad-proxy")).isLeft)
     assert(Validator[CloudflareConfig].validate(CloudflareConfig(timeout = "0s")).isLeft)
     assert(Validator[CloudflareConfig].validate(CloudflareConfig(maxRateLimitWaitMs = -5)).isLeft)
 
@@ -87,7 +84,7 @@ class CloudflareSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides login/logout from codemode and graaljs") {
     temporary.use { root =>
-      CloudflareService.resource(root).use { svc =>
+      CloudflareService.resource(groot.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
@@ -176,7 +173,7 @@ class CloudflareSuite extends CatsEffectSuite:
     temporary.use { root =>
       serve(mock).use { apiBase =>
         val cfg = CloudflareConfig(apiBase = apiBase.renderString)
-        CloudflareService.resource(root, IO.pure(cfg)).use { svc =>
+        CloudflareService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
           for
             w1 <- svc.login(s"Bearer $syntheticUserToken")
             _ = assertEquals(w1.tokenType, "user")
@@ -184,7 +181,7 @@ class CloudflareSuite extends CatsEffectSuite:
             _ = assertEquals(w1.defaultAccountId, Some(accId))
             _ = assertEquals(w1.defaultZoneId, Some(zoneId))
             _ = assertEquals(w1.defaultZoneName, Some("example.com"))
-            statePath = root.resolve("cloudflare").resolve("state.json")
+            statePath = root.resolve("kv.jsonl")
             _ = assert(Files.isRegularFile(statePath))
             perms <- IO.blocking(Files.getPosixFilePermissions(statePath).asScala.toSet)
             _ = assertEquals(perms, Set(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
@@ -408,10 +405,11 @@ class CloudflareSuite extends CatsEffectSuite:
         temporary.use { root =>
           serve(mock).use { apiBase =>
             val cfg = CloudflareConfig(apiBase = apiBase.renderString, maxRateLimitWaitMs = 5000)
+            val kv = groot.kv.KvService.forHome(root)
             for
-              _ <- CloudflareService.resource(root, IO.pure(cfg)).use(_.login(syntheticUserToken))
+              _ <- CloudflareService.resource(kv, IO.pure(cfg)).use(_.login(syntheticUserToken))
               commands <- Deferred[IO, GraalCommandSdk]
-              _ <- CloudflareService.resource(root, IO.pure(cfg)).use { svc =>
+              _ <- CloudflareService.resource(kv, IO.pure(cfg)).use { svc =>
                 GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp {
                     GraalJsRoutes.register(manager)

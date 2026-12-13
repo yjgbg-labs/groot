@@ -36,7 +36,7 @@ object TelegramRoutes:
 
     command[BotProfile]("login") {
       exposeOn(cli)
-      description("Verify a Telegram Bot token via getMe and persist it locally ($GROOT_HOME/telegram/state.json)")
+      description("Verify a Telegram Bot token via getMe and persist it in KV (telegram:state)")
       val token = param[String]("token", "Telegram Bot HTTP API token (<bot_id>:<secret>, or '-' for stdin)") { logSkip() }
       val defaultChatId = param[Option[String]]("defaultChatId", "Optional default numeric chat ID or @channelusername")
       handle { service.login(token.value, defaultChatId.value) }
@@ -44,7 +44,7 @@ object TelegramRoutes:
 
     command[LogoutResult]("logout") {
       exposeOn(cli)
-      description("Clear the persisted Telegram Bot token from $GROOT_HOME/telegram/state.json")
+      description("Clear the persisted Telegram Bot token from KV (telegram:state)")
       handle { service.logout }
     }
 
@@ -130,7 +130,7 @@ object TelegramRoutes:
         handle { service.chatGet(chatId.value) }
       }
       command[DefaultChatResult]("use") {
-        description("Verify and persist the default target chatId in $GROOT_HOME/telegram/state.json")
+        description("Verify and persist the default target chatId in KV (telegram:state)")
         val chatId = param[String]("chatId", "Numeric chatId or @channelusername") { minLength(1) }
         handle { service.chatUse(chatId.value) }
       }

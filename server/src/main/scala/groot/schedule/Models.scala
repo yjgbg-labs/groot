@@ -94,7 +94,8 @@ object Validation:
     case _ => throw InvalidSchedule(s"Invalid duration: $value (expected an integer followed by ms, s, m, h or d)")
 
   def name(value: String): Unit =
-    if value.trim.isEmpty || Store.fileName(value).length > 200 then throw InvalidSchedule("Job name must be non-blank and at most 200 encoded bytes")
+    if value.trim.isEmpty || value.contains('\u0000') || value.codePointCount(0, value.length) > 200 then
+      throw InvalidSchedule("Job name must be non-blank, without NUL bytes, and at most 200 characters")
 
   def resources(values: Map[String, Double]): Unit =
     if values.exists { case (key, value) => key.isEmpty || !value.isFinite || value < 0 } then

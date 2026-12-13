@@ -3,13 +3,12 @@ package groot.github
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
-import groot.schedule.Store
+import groot.kv.KvService
 import io.circe.{ACursor, HCursor, Json}
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.{CharacterCodingException, CodingErrorAction}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Path
 import java.time.Instant
 import java.util.Base64
 import org.http4s.Uri
@@ -365,7 +364,7 @@ final class GitHubService(val auth: GitHubAuth, val client: GitHubClient):
 
 object GitHubService:
   def resource(
-      home: Path = Store.defaultHome,
+      kv: KvService,
       apiBase: Uri = GitHubClient.defaultApiBase,
       oauthBase: Uri = GitHubClient.defaultOAuthBase,
       config: IO[GitHubConfig] = IO.pure(GitHubConfig())
@@ -373,7 +372,7 @@ object GitHubService:
     for
       http <- EmberClientBuilder.default[IO].withTimeout(Duration.Inf).withMaxResponseHeaderSize(64 * 1024).build
       ghClient = new GitHubClient(http, apiBase, oauthBase, 30.seconds, config)
-      auth <- GitHubAuth.resource(home, ghClient, config = config)
+      auth <- GitHubAuth.resource(kv, ghClient, config = config)
     yield new GitHubService(auth, ghClient)
 
   private val prListQuery =

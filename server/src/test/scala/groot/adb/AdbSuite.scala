@@ -352,15 +352,15 @@ class AdbSuite extends CatsEffectSuite:
         .background
     yield serverSocketGroup.address.asIpUnsafe.port.value
 
-  test("AdbCrypto generates 2048-bit PKCS#8 keys, verifies SHA-1 DigestInfo signatures, and encodes 524-byte Android RSAPublicKey structs") {
+  test("AdbCrypto generates 2048-bit PKCS#8 keys in KV, verifies SHA-1 DigestInfo signatures, and encodes 524-byte Android RSAPublicKey structs") {
     tempDir.use { dir =>
-      val keyPath = dir.resolve("adb/adbkey")
+      val kv = groot.kv.KvService.forHome(dir)
       for
-        generated <- AdbCrypto.loadOrCreate(dir, keyPath.toString)
-        reloaded <- AdbCrypto.loadOrCreate(dir, keyPath.toString)
+        generated <- AdbCrypto.loadOrCreate(kv)
+        reloaded <- AdbCrypto.loadOrCreate(kv)
         _ = assertEquals(generated.fingerprintSha256, reloaded.fingerprintSha256)
-        _ = assert(Files.isRegularFile(keyPath))
-        _ = assert(Files.isRegularFile(Path.of(keyPath.toString + ".pub")))
+        savedPem <- kv.get(AdbCrypto.KeyEntry)
+        _ = assert(savedPem.exists(_.contains("BEGIN PRIVATE KEY")))
 
         // Verify SHA-1 DigestInfo PKCS#1 v1.5 signature matches standard JCA SHA1withRSA
         msg = "adb-token-verification-payload".getBytes(UTF_8)
@@ -426,9 +426,9 @@ class AdbSuite extends CatsEffectSuite:
 
   test("End-to-end native ADB wire protocol: explicit target enforcement, auth, shell, screen, keyevent safety, sync push/pull/ls/stat (>4KiB fragmentation), screencap, install & reconnect") {
     tempDir.use { dir =>
-      val keyFile = dir.resolve("adb/adbkey")
+      val kv = groot.kv.KvService.forHome(dir)
       for
-        keyMat <- AdbCrypto.loadOrCreate(dir, keyFile.toString)
+        keyMat <- AdbCrypto.loadOrCreate(kv)
         fsStoreRef <- Ref.of[IO, Map[String, Array[Byte]]](Map("/data/local/tmp/hello.txt" -> "Hello ADB".getBytes(UTF_8)))
         commandsRef <- Ref.of[IO, Vector[String]](Vector.empty)
         screenOnRef <- Ref.of[IO, Boolean](false)
@@ -444,11 +444,10 @@ class AdbSuite extends CatsEffectSuite:
         ).use { port =>
           val adbCfg = AdbConfig(
             targets = Map("xiaomitv" -> s"127.0.0.1:$port"),
-            keyFile = keyFile.toString,
             connectTimeout = "3s",
             commandTimeout = "5s"
           )
-          AdbService.resource(dir, IO.pure(adbCfg)).use { svc =>
+          AdbService.resource(kv, IO.pure(adbCfg)).use { svc =>
             val localPayload = dir.resolve("big.bin")
             val pulledFile = dir.resolve("pulled.bin")
             val capFile = dir.resolve("tv.png")
@@ -577,7 +576,7 @@ class AdbSuite extends CatsEffectSuite:
       case Some(liveTarget) =>
         tempDir.use { dir =>
           val cfg = AdbConfig(targets = Map("xiaomitv" -> liveTarget), connectTimeout = "5s", commandTimeout = "15s")
-          AdbService.resource(dir, IO.pure(cfg)).use { svc =>
+          AdbService.resource(groot.kv.KvService.forHome(dir), IO.pure(cfg)).use { svc =>
             val localTmp = dir.resolve("live-probe.txt")
             val remoteTmp = "/data/local/tmp/.groot_adb_live_test.txt"
             val payload = s"groot-native-adb-${System.currentTimeMillis()}"
@@ -607,9 +606,9 @@ class AdbSuite extends CatsEffectSuite:
 
   test("Untrusted key sends AUTH_RSAPUBLICKEY and supports both rejection (401) and on-screen approval") {
     tempDir.use { dir =>
-      val keyFile = dir.resolve("adb/adbkey")
+      val kv = groot.kv.KvService.forHome(dir)
       for
-        _ <- AdbCrypto.loadOrCreate(dir, keyFile.toString)
+        _ <- AdbCrypto.loadOrCreate(kv)
         fsStoreRef <- Ref.of[IO, Map[String, Array[Byte]]](Map.empty)
         commandsRef <- Ref.of[IO, Vector[String]](Vector.empty)
         screenOnRef <- Ref.of[IO, Boolean](true)
@@ -625,8 +624,8 @@ class AdbSuite extends CatsEffectSuite:
           seenPubKeyRef = seenPubKeyRef,
           serverSocketsRef = socketsRef
         ).use { port =>
-          val cfg = AdbConfig(keyFile = keyFile.toString, connectTimeout = "2s", authTimeout = "1s")
-          AdbService.resource(dir, IO.pure(cfg)).use { svc =>
+          val cfg = AdbConfig(connectTimeout = "2s", authTimeout = "1s")
+          AdbService.resource(kv, IO.pure(cfg)).use { svc =>
             for
               err <- svc.info(s"127.0.0.1:$port").attempt
               _ = assert(err.left.exists(_.asInstanceOf[AdbFailure].code == "adb_unauthorized"))
@@ -645,8 +644,8 @@ class AdbSuite extends CatsEffectSuite:
           seenPubKeyRef = seenPubKeyRef,
           serverSocketsRef = socketsRef
         ).use { port =>
-          val cfg = AdbConfig(keyFile = keyFile.toString, connectTimeout = "2s", authTimeout = "3s")
-          AdbService.resource(dir, IO.pure(cfg)).use { svc =>
+          val cfg = AdbConfig(connectTimeout = "2s", authTimeout = "3s")
+          AdbService.resource(kv, IO.pure(cfg)).use { svc =>
             for
               ok <- svc.info(s"127.0.0.1:$port")
               _ = assertEquals(ok.model, Some("MiTV-ANTL0"))

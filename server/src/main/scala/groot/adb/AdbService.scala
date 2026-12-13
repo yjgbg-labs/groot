@@ -5,6 +5,7 @@ import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
 import fs2.Stream
+import groot.kv.KvService
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
@@ -14,7 +15,7 @@ import scala.concurrent.duration.*
 import scodec.bits.ByteVector
 
 final class AdbService private (
-    grootHome: Path,
+    kv: KvService,
     config: IO[AdbConfig],
     poolLock: Semaphore[IO],
     poolRef: Ref[IO, Map[String, AdbConnection]]
@@ -52,7 +53,7 @@ final class AdbService private (
       cfg <- config
       (address, alias) <- resolveEndpoint(rawTarget, cfg)
       (host, port) <- IO.fromEither(AdbValidation.parseHostPort(address).left.map(err => AdbFailure("invalid_adb", err)))
-      key <- AdbCrypto.loadOrCreate(grootHome, cfg.keyFile)
+      key <- AdbCrypto.loadOrCreate(kv)
       connTimeout = Contracts.parseDuration(cfg.connectTimeout)
       authTimeout = Contracts.parseDuration(cfg.authTimeout)
       conn <- poolLock.permit.use { _ =>
@@ -112,7 +113,7 @@ final class AdbService private (
   def devices: IO[AdbDevicesResult] =
     for
       cfg <- config
-      key <- AdbCrypto.loadOrCreate(grootHome, cfg.keyFile)
+      key <- AdbCrypto.loadOrCreate(kv)
       pooled <- poolRef.get
       alivePairs <- pooled.toVector.traverse { (addr, conn) =>
         for
@@ -146,7 +147,6 @@ final class AdbService private (
             )
       }
     yield AdbDevicesResult(
-      keyPath = key.keyPath.toString,
       publicKeyFingerprint = key.fingerprintSha256,
       devices = items
     )
@@ -665,7 +665,7 @@ object AdbService:
     else None
 
   def resource(
-      grootHome: Path = groot.schedule.Store.defaultHome,
+      kv: KvService,
       config: IO[AdbConfig] = IO.pure(AdbConfig()),
       reaperInterval: FiniteDuration = 5.seconds
   ): Resource[IO, AdbService] =
@@ -673,7 +673,7 @@ object AdbService:
       lock <- Resource.eval(Semaphore[IO](1))
       poolRef <- Resource.eval(Ref.of[IO, Map[String, AdbConnection]](Map.empty))
       svc <- Resource.make(
-        IO.pure(new AdbService(grootHome.toAbsolutePath.normalize(), config, lock, poolRef))
+        IO.pure(new AdbService(kv, config, lock, poolRef))
       )(_.shutdownAll)
       _ <- Stream.awakeEvery[IO](reaperInterval).evalMap(_ => svc.evictIdleConnections.attempt.void).compile.drain.background
     yield svc

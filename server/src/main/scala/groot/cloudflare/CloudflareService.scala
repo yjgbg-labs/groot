@@ -4,16 +4,15 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.validation.Contracts
+import groot.kv.KvService
 import io.circe.Json
-import io.circe.parser.decode
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
-import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.{Files, Path}
 import java.util.Locale
 
 final class CloudflareService private (
-    stateFile: Path,
+    kv: KvService,
     stateRef: Ref[IO, StoredCloudflareState],
     mutex: Mutex[IO],
     client: CloudflareClient,
@@ -34,7 +33,7 @@ final class CloudflareService private (
       for
         cur <- stateRef.get
         next = f(cur)
-        _ <- writeDisk(stateFile, next) *> stateRef.set(next)
+        _ <- kv.putJson(StateKey, next) *> stateRef.set(next)
       yield next
     }
 
@@ -91,7 +90,7 @@ final class CloudflareService private (
         prev <- stateRef.get
         now <- IO.realTimeInstant
         cleared = StoredCloudflareState(updatedAt = Some(now.toString))
-        _ <- writeDisk(stateFile, cleared) *> stateRef.set(cleared)
+        _ <- kv.putJson(StateKey, cleared) *> stateRef.set(cleared)
       yield LogoutResult(
         loggedOut = prev.apiToken.exists(_.nonEmpty),
         userEmail = prev.userEmail,
@@ -723,25 +722,21 @@ final class CloudflareService private (
     yield ()
 
 object CloudflareService:
+  val StateKey = "cloudflare:state"
   private val hex32Pattern = "^[0-9a-fA-F]{32}$".r
   private val uuidPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$".r
   private val workerNamePattern = "^[a-z0-9_][a-z0-9-_]{0,63}$".r
 
   def resource(
-      home: Path,
+      kv: KvService,
       config: IO[CloudflareConfig] = IO.pure(CloudflareConfig())
   ): Resource[IO, CloudflareService] =
     CloudflareClient.resource(config).evalMap { client =>
-      val stateFile = home.resolve("cloudflare").resolve("state.json")
       for
-        init <- IO.blocking {
-          if Files.isRegularFile(stateFile) then
-            decode[StoredCloudflareState](Files.readString(stateFile, UTF_8)).getOrElse(StoredCloudflareState())
-          else StoredCloudflareState()
-        }
+        init <- kv.getJsonOr[StoredCloudflareState](StateKey, StoredCloudflareState())
         ref <- Ref.of[IO, StoredCloudflareState](init)
         mutex <- Mutex[IO]
-      yield new CloudflareService(stateFile, ref, mutex, client, config)
+      yield new CloudflareService(kv, ref, mutex, client, config)
     }
 
   private def buildWhoami(
@@ -935,23 +930,3 @@ object CloudflareService:
       numTables = c.get[Int]("num_tables").toOption,
       createdAt = c.get[String]("created_at").toOption
     )
-
-  private def writeDisk(target: Path, state: StoredCloudflareState): IO[Unit] = IO.blocking {
-    val dir = target.getParent
-    if !Files.exists(dir) then
-      Files.createDirectories(dir)
-      setPerms(dir, "rwx------")
-    val tmp = Files.createTempFile(dir, ".state-", ".tmp")
-    try
-      setPerms(tmp, "rw-------")
-      Files.writeString(tmp, state.asJson.spaces2 + "\n", UTF_8, StandardOpenOption.TRUNCATE_EXISTING)
-      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-      setPerms(target, "rw-------")
-    finally
-      Files.deleteIfExists(tmp)
-      ()
-  }
-
-  private def setPerms(p: Path, perms: String): Unit =
-    try Files.setPosixFilePermissions(p, PosixFilePermissions.fromString(perms))
-    catch case _: UnsupportedOperationException => ()
