@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.model.JsonModel
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
+import groot.config.ConfigLoader
 import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.InetSocketAddress
@@ -44,8 +44,8 @@ class ChromeSuite extends CatsEffectSuite:
         |  defaultTimeoutMs = 45000
         |}
         |""".stripMargin
-    val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
-    assertEquals(loaded.chrome.copy(versionsUrl = "https://example.com/v.json"),
+    val loaded = ConfigLoader.parseSection(hocon, ChromeModule.config).fold(e => fail(e), identity)
+    assertEquals(loaded.copy(versionsUrl = "https://example.com/v.json"),
       ChromeConfig("~/custom-chrome", "/usr/bin/chromium", ":1", "wayland-1", "https://example.com/v.json", 45000))
     assert(Validator[ChromeConfig].validate(ChromeConfig(home = "   ")).isLeft)
     assert(Validator[ChromeConfig].validate(ChromeConfig(display = "bad\u0000display")).isLeft)

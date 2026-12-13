@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
+import groot.config.ConfigLoader
 import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
 import io.circe.Json
 import io.circe.parser.parse
@@ -75,11 +75,11 @@ class CloudflareSuite extends CatsEffectSuite:
         |  maxUploadBytes = 16MiB
         |}
         |""".stripMargin
-    val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
+    val parsed = ConfigLoader.parseSection(hocon, CloudflareModule.config)
     assert(parsed.isRight, s"Expected Right, got $parsed")
-    assertEquals(parsed.toOption.get.cloudflare.timeout, "45s")
-    assertEquals(parsed.toOption.get.cloudflare.maxJsonBytes, 8 * 1024 * 1024)
-    assertEquals(parsed.toOption.get.cloudflare.maxUploadBytes, 16 * 1024 * 1024)
+    assertEquals(parsed.toOption.get.timeout, "45s")
+    assertEquals(parsed.toOption.get.maxJsonBytes, 8 * 1024 * 1024)
+    assertEquals(parsed.toOption.get.maxUploadBytes, 16 * 1024 * 1024)
   }
 
   test("OpenAPI contract validates cleanly and hides login/logout from codemode and graaljs") {

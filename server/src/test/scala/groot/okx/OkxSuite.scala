@@ -6,7 +6,7 @@ import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
 import fs2.{Pipe, Stream}
-import groot.config.{ApplicationConfig, ConfigLoader}
+import groot.config.ConfigLoader
 import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
 import io.circe.Json
 import io.circe.parser.parse
@@ -90,9 +90,9 @@ class OkxSuite extends CatsEffectSuite:
         |  tradePolicy = "live"
         |}
         |""".stripMargin
-    val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
+    val parsed = ConfigLoader.parseSection(hocon, OkxModule.config)
     assert(parsed.isRight, s"Expected Right, got $parsed")
-    val okxCfg = parsed.toOption.get.okx
+    val okxCfg = parsed.toOption.get
     assertEquals(okxCfg.apiBase, "https://www.okx.com")
     assertEquals(okxCfg.timeout, "20s")
     assertEquals(okxCfg.maxJsonBytes, 8 * 1024 * 1024)

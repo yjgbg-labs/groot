@@ -3,123 +3,78 @@ package groot
 import cats.effect.{Deferred, IO, IOApp, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import framework.runtime.{DynamicServer, Logging}
+import framework.runtime.DynamicServer
 import framework.validation.Contracts
-import groot.config.{ApplicationConfig, ConfigLoader}
-import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager}
-import groot.log.{LogRoutes, LogService}
-import groot.schedule.{Scheduler, ScheduleRoutes, Store}
-import groot.sqlite.{SqliteRoutes, SqliteService}
-import groot.http.{HttpRoutes, HttpService}
-import groot.fs.{FsRoutes, FsService}
-import groot.shell.{ShellRoutes, ShellService}
-import groot.widget.{WidgetRoutes, WidgetService}
-import groot.kv.{KvRoutes, KvService}
-import groot.chrome.{ChromeRoutes, ChromeService}
-import groot.notify.{NotifyRoutes, NotifyService, NotifyTriggerManager}
-import groot.mihomo.{MihomoRoutes, MihomoService}
-import groot.github.{GitHubRoutes, GitHubService}
-import groot.fxtwitter.{FxTwitterRoutes, FxTwitterService}
-import groot.telegram.{TelegramRoutes, TelegramService}
-import groot.adb.{AdbRoutes, AdbService}
-import groot.autobot.{AutobotRoutes, AutobotService}
-import groot.cloudflare.{CloudflareRoutes, CloudflareService}
-import groot.okx.{OkxRoutes, OkxService}
-import groot.mijia.{MijiaRoutes, MijiaService}
-import groot.kube.{KubeRoutes, KubeService}
+import groot.config.{ApplicationConfig, ConfigLoader, ConfigSection}
+import groot.graaljs.{GraalCommandSdk, GraalJsModule, GraalManager}
+import groot.kv.{KvModule, KvService}
+import groot.schedule.Store
+import groot.shell.{ShellModule, ShellService}
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
+  val modules: Vector[GrootModule] = ModuleMacros.discover[GrootModule]
+  val configSections: Vector[ConfigSection[?]] =
+    ApplicationConfig.ServerSection +: modules.flatMap(_.configSections)
+
+  private def runBackgroundAll(tasks: Vector[IO[Unit]]): Resource[IO, Unit] =
+    tasks.filterNot(_ eq IO.unit).traverse_(_.background)
+
   def run: IO[Unit] = (for
     home <- Resource.eval(IO(Store.defaultHome))
-    cfgSignal <- ConfigLoader.resource[ApplicationConfig](
+    configs <- ConfigLoader.sectionsResource(
       resolvePath = IO(ApplicationConfig.resolveConfigFile(home)),
-      default = ApplicationConfig(),
-      pollInterval = 500.millis,
-      onChange = (prev, next) =>
-        if prev.log.level != next.log.level then Logging.applyLevel(next.log.level) else IO.unit
+      sections = configSections,
+      pollInterval = 500.millis
     )
-    readCfg = cfgSignal.get
-    initCfg <- Resource.eval(readCfg)
-    _ <- Resource.eval(Logging.applyLevel(initCfg.log.level))
+    _ <- Resource.eval(modules.traverse_(_.onConfigReady(configs)))
+    serverSignal = configs.signal(ApplicationConfig.ServerSection)
+    initServerCfg <- Resource.eval(serverSignal.get)
     commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
-    kv <- KvService.resource(home, config = readCfg.map(_.kv))
-    sqlite <- SqliteService.resource(home.resolve("sqlite"), config = readCfg.map(_.sqlite), kv = Some(kv))
-    http <- HttpService.resource(readCfg.map(_.http))
-    widget <- WidgetService.resource(home.resolve("widget"), config = readCfg.map(_.widget))
-    shell <- ShellService.resource(home.resolve("shell"), config = readCfg.map(_.shell), kv = Some(kv))
-    mihomo <- MihomoService.resource(shell, readCfg.map(_.mihomo), readCfg.map(_.shell))
-    github <- GitHubService.resource(kv, config = readCfg.map(_.github))
-    fxTwitter <- FxTwitterService.resource(config = readCfg.map(_.fxTwitter))
-    telegram <- TelegramService.resource(kv, config = readCfg.map(_.telegram))
-    adb <- AdbService.resource(kv, config = readCfg.map(_.adb))
-    cloudflare <- CloudflareService.resource(kv, config = readCfg.map(_.cloudflare))
-    okx <- OkxService.resource(kv, config = readCfg.map(_.okx))
-    mijia <- MijiaService.resource(kv, config = readCfg.map(_.mijia))
-    autobot <- AutobotService.resource(config = readCfg.map(_.autobot))
-    kube <- KubeService.resource(config = readCfg.map(_.kube))
-    chrome <- ChromeService.resource(config = readCfg.map(_.chrome), grootHome = home)
-    notify <- NotifyService.resource(config = readCfg.map(_.notifications))
-    graaljs <- GraalManager.resource(home.resolve("graaljs"), commands = commands.get, config = cfgSignal.map(_.graaljs))
-    notifyTriggers <- NotifyTriggerManager.resource(notify, graaljs, home = home, startLoop = false, config = readCfg.map(_.notifications))
-    scheduler <- Scheduler.resource(graaljs, home = home, startLoop = false, kv = Some(kv))
-  yield (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, kube, chrome, notify, notifyTriggers, graaljs, commands)).use {
-    (initCfg, cfgSignal, readCfg, scheduler, sqlite, http, widget, kv, shell, mihomo, github, fxTwitter, telegram, adb, cloudflare, okx, mijia, autobot, kube, chrome, notify, notifyTriggers, graaljs, commands) =>
-      val app = httpApp {
-        server {
-          host(initCfg.server.host.trim)
-          port(initCfg.server.port)
-          maxBodyBytes(initCfg.server.maxBodyBytes)
-          if initCfg.server.accessLog then accessLog()
-          cors {
-            val origins = initCfg.server.cors.allowOrigins.split(",").map(_.trim).filter(_.nonEmpty).toVector
-            allowOrigins(origins.headOption.getOrElse("*"), origins.drop(1)*)
-            allowMethods("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-            allowHeaders("*")
-            exposeHeaders("ETag", "Allow")
-            allowCredentials(false)
-            maxAge(Contracts.parseDuration(initCfg.server.cors.maxAge))
-          }
-        }
-
-        openapi {
-          endpoint("/openapi.json")
-          info {
-            title("Groot")
-            version("1.0.0")
-          }
-        }
-
-        ScheduleRoutes.register(scheduler)
-        GraalJsRoutes.register(graaljs)
-        LogRoutes.register(new LogService(readCfg.map(_.log)))
-        SqliteRoutes.register(sqlite)
-        HttpRoutes.register(http)
-        FsRoutes.register(new FsService(readCfg.map(_.fs)))
-        ShellRoutes.register(shell)
-        MihomoRoutes.register(mihomo)
-        GitHubRoutes.register(github)
-        FxTwitterRoutes.register(fxTwitter)
-        TelegramRoutes.register(telegram)
-        AdbRoutes.register(adb)
-        CloudflareRoutes.register(cloudflare)
-        OkxRoutes.register(okx)
-        MijiaRoutes.register(mijia)
-        AutobotRoutes.register(autobot)
-        KubeRoutes.register(kube)
-        WidgetRoutes.register(widget)
-        KvRoutes.register(kv)
-        ChromeRoutes.register(chrome)
-        NotifyRoutes.register(notify, Some(notifyTriggers))
-        command[PlainText]("health") {
-          logSkip()
-          handle { IO.pure(PlainText("ok")) }
+    kv <- KvService.resource(home, config = configs.get(KvModule.config))
+    shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellModule.config), kv = Some(kv))
+    graaljs <- GraalManager.resource(
+      home.resolve("graaljs"),
+      commands = commands.get,
+      config = configs.signal(GraalJsModule.config)
+    )
+    ctx = ServerContext(home, configs, kv, shell, graaljs)
+    mounted <- modules.traverse(_.mount(ctx))
+  yield (initServerCfg, serverSignal, commands, mounted)).use { (initServerCfg, serverSignal, commands, mounted) =>
+    val app = httpApp {
+      server {
+        host(initServerCfg.host.trim)
+        port(initServerCfg.port)
+        maxBodyBytes(initServerCfg.maxBodyBytes)
+        if initServerCfg.accessLog then accessLog()
+        cors {
+          val origins = initServerCfg.cors.allowOrigins.split(",").map(_.trim).filter(_.nonEmpty).toVector
+          allowOrigins(origins.headOption.getOrElse("*"), origins.drop(1)*)
+          allowMethods("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+          allowHeaders("*")
+          exposeHeaders("ETag", "Allow")
+          allowCredentials(false)
+          maxAge(Contracts.parseDuration(initServerCfg.cors.maxAge))
         }
       }
-      commands.complete(GraalCommandSdk(app, readCfg.map(_.server.toSettings))) *>
-        scheduler.loop.background.use(_ =>
-          notifyTriggers.loop.background.use(_ =>
-            DynamicServer.serve(app, cfgSignal.map(_.server.toSettings))
-          )
-        )
+
+      openapi {
+        endpoint("/openapi.json")
+        info {
+          title("Groot")
+          version("1.0.0")
+        }
+      }
+
+      mounted.foreach(_.register)
+
+      command[PlainText]("health") {
+        logSkip()
+        handle { IO.pure(PlainText("ok")) }
+      }
+    }
+    commands.complete(GraalCommandSdk(app, serverSignal.get.map(_.toSettings))) *>
+      runBackgroundAll(mounted.map(_.background)).use(_ =>
+        DynamicServer.serve(app, serverSignal.map(_.toSettings))
+      )
   }

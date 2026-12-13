@@ -6,7 +6,7 @@ import com.comcast.ip4s.{Host, Port, SocketAddress}
 import framework.rpcDsl.*
 import fs2.Stream
 import fs2.io.net.{Network, Socket}
-import groot.config.{ApplicationConfig, ConfigLoader}
+import groot.config.ConfigLoader
 import java.io.ByteArrayOutputStream
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.{US_ASCII, UTF_8}
@@ -400,7 +400,7 @@ class AdbSuite extends CatsEffectSuite:
   }
 
   test("AdbConfig parses HOCON aliases and rejects invalid endpoints") {
-    val valid = ConfigLoader.parseHocon[ApplicationConfig](
+    val valid = ConfigLoader.parseSection(
       """adb {
         |  targets {
         |    xiaomitv = "10.0.0.209:5555"
@@ -410,16 +410,16 @@ class AdbSuite extends CatsEffectSuite:
         |  maxOutputBytes = 8MiB
         |}
         |""".stripMargin,
-      ApplicationConfig()
+      AdbModule.config
     )
     assert(valid.isRight, s"Expected Right, got $valid")
-    val cfg = valid.toOption.get.adb
+    val cfg = valid.toOption.get
     assertEquals(cfg.targets("xiaomitv"), "10.0.0.209:5555")
     assertEquals(cfg.maxOutputBytes, 8 * 1024 * 1024)
 
-    val invalidPort = ConfigLoader.parseHocon[ApplicationConfig](
+    val invalidPort = ConfigLoader.parseSection(
       """adb.targets.xiaomitv = "10.0.0.209:99999" """,
-      ApplicationConfig()
+      AdbModule.config
     )
     assert(invalidPort.isLeft)
   }

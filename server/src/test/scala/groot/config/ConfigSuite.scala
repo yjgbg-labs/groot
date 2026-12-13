@@ -1,14 +1,22 @@
 package groot.config
 
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
+import framework.http.ServerConfig
 import framework.model.JsonModel
 import framework.rpc.PlainText
 import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.*
-import groot.fs.{FsLimit, FsService, WriteResult}
-import groot.kv.KvService
+import groot.Main
+import groot.fs.{FsConfig, FsLimit, FsModule, FsService, WriteResult}
+import groot.fxtwitter.FxTwitterModule
+import groot.graaljs.GraalJsModule
+import groot.http.HttpModule
+import groot.kv.{KvModule, KvService}
+import groot.notify.NotifyModule
+import groot.sqlite.SqliteModule
+import groot.telegram.TelegramModule
 import java.net.{InetAddress, ServerSocket}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption}
@@ -47,6 +55,60 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
+  test("ModuleMacros.discover finds all 21 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 21)
+    val keys = Main.configSections.map(_.key)
+    assertEquals(keys.distinct.size, keys.size)
+    assert(keys.contains("server"))
+    assert(keys.contains("log"))
+    assert(keys.contains("fxTwitter"))
+    assert(keys.contains("notifications"))
+    assert(keys.contains("okx"))
+
+    tempDir.use { dir =>
+      (for
+        configs <- ConfigLoader.sectionsResource(
+          resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
+          sections = Main.configSections
+        )
+        commands <- Resource.eval(cats.effect.Deferred[IO, groot.graaljs.GraalCommandSdk])
+        kv <- KvService.resource(dir, config = configs.get(KvModule.config))
+        shell <- groot.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
+        graaljs <- groot.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
+        ctx = groot.ServerContext(dir, configs, kv, shell, graaljs)
+        mounted <- Main.modules.traverse(_.mount(ctx))
+      yield (configs, commands, mounted)).use { (configs, commands, mounted) =>
+        val app = httpApp {
+          openapi {
+            endpoint("/openapi.json")
+            info {
+              title("Groot")
+              version("1.0.0")
+            }
+          }
+          mounted.foreach(_.register)
+          command[PlainText]("health") {
+            handle { IO.pure(PlainText("ok")) }
+          }
+        }
+        val sdk = groot.graaljs.GraalCommandSdk(app, configs.get(ApplicationConfig.ServerSection).map(_.toSettings))
+        val http = DynamicServer.httpApp(app, configs.signal(ApplicationConfig.ServerSection).map(_.toSettings))
+        for
+          _ <- commands.complete(sdk)
+          req = Request[IO](Method.GET, Uri.unsafeFromString("/openapi.json"))
+          specText <- http.run(req).flatMap(_.bodyText.compile.string)
+          parsed = new io.swagger.v3.parser.OpenAPIV3Parser().readContents(specText, null, null)
+          _ = assert(parsed.getOpenAPI != null, s"OpenAPI parse errors: ${parsed.getMessages}")
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/okx/profile/list"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/schedule/list"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/notify/send"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/fxTwitter/status"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
+        yield ()
+      }
+    }
+  }
+
   test("@contract and subclass annotations (@min, @max, custom extends contract[Int]) validate fields and class invariants") {
     assertEquals(Validator[SampleQuota].validate(SampleQuota(2, 10, Vector("a"))), Right(SampleQuota(2, 10, Vector("a"))))
 
@@ -60,7 +122,7 @@ class ConfigSuite extends CatsEffectSuite:
     assert(crossField.head.message.contains("minItems must not exceed maxItems"))
   }
 
-  test("parseHocon merges partial HOCON overrides, byte units, and comments") {
+  test("parseSections merges partial HOCON overrides, byte units, and comments across discovered module sections") {
     val hocon =
       """# Groot HOCON config
         |server.host = "127.0.0.1"
@@ -95,114 +157,139 @@ class ConfigSuite extends CatsEffectSuite:
         |}
         |""".stripMargin
 
-    val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
+    val parsed = ConfigLoader.parseSections(hocon, Main.configSections)
     assert(parsed.isRight, s"Expected Right, got $parsed")
-    val cfg = parsed.toOption.get
-    assert(ApplicationConfig().server.accessLog)
-    assertEquals(cfg.server.host, "127.0.0.1")
-    assertEquals(cfg.server.port, 19090)
-    assertEquals(cfg.server.maxBodyBytes, 4L * 1024 * 1024)
-    assertEquals(cfg.server.accessLog, false)
-    assertEquals(cfg.server.toSettings.accessLog, false)
-    assertEquals(cfg.graaljs.engineBytes, 128L * 1024 * 1024)
-    assertEquals(cfg.graaljs.maxConcurrent, 24)
-    assertEquals(cfg.graaljs.taskBytes, 8L * 1024 * 1024)
-    assertEquals(cfg.graaljs.isolateBytes, (128L + 24L * 8L) * 1024 * 1024)
-    assertEquals(cfg.graaljs.resources, Map("adb" -> 2d, "cpu" -> 150.5d))
-    assertEquals(cfg.http.timeout, "45s")
-    assertEquals(cfg.http.maxBytes, 2 * 1024 * 1024)
-    assertEquals(cfg.notifications.deliveryTimeout, "10s")
-    assertEquals(cfg.notifications.maxActiveTriggers, 128)
-    assertEquals(cfg.kv.file, "data/custom-kv.jsonl")
-    assertEquals(cfg.sqlite.maxRows, 10000)
-    assertEquals(cfg.fxTwitter.baseUrl, "https://api.fxtwitter.com")
-    assertEquals(cfg.telegram.apiBase, "https://api.telegram.org")
+    val snap = parsed.toOption.get
+    assert(ServerConfig().accessLog)
+    val serverCfg = snap(ApplicationConfig.ServerSection)
+    val graalCfg = snap(GraalJsModule.config)
+    val httpCfg = snap(HttpModule.config)
+    val notifyCfg = snap(NotifyModule.config)
+    val kvCfg = snap(KvModule.config)
+    assertEquals(serverCfg.host, "127.0.0.1")
+    assertEquals(serverCfg.port, 19090)
+    assertEquals(serverCfg.maxBodyBytes, 4L * 1024 * 1024)
+    assertEquals(serverCfg.accessLog, false)
+    assertEquals(serverCfg.toSettings.accessLog, false)
+    assertEquals(graalCfg.engineBytes, 128L * 1024 * 1024)
+    assertEquals(graalCfg.maxConcurrent, 24)
+    assertEquals(graalCfg.taskBytes, 8L * 1024 * 1024)
+    assertEquals(graalCfg.isolateBytes, (128L + 24L * 8L) * 1024 * 1024)
+    assertEquals(graalCfg.resources, Map("adb" -> 2d, "cpu" -> 150.5d))
+    assertEquals(httpCfg.timeout, "45s")
+    assertEquals(httpCfg.maxBytes, 2 * 1024 * 1024)
+    assertEquals(notifyCfg.deliveryTimeout, "10s")
+    assertEquals(notifyCfg.maxActiveTriggers, 128)
+    assertEquals(kvCfg.file, "data/custom-kv.jsonl")
+    assertEquals(snap(SqliteModule.config).maxRows, 10000)
+    assertEquals(snap(FxTwitterModule.config).baseUrl, "https://api.fxtwitter.com")
+    assertEquals(snap(TelegramModule.config).apiBase, "https://api.telegram.org")
   }
 
-  test("parseHocon rejects unknown fields and annotation contract violations with full paths") {
-    val unknown = ConfigLoader.parseHocon[ApplicationConfig]("http.noSuchOption = 42", ApplicationConfig())
+  test("parseSections rejects unknown top-level/nested fields and aggregates annotation contract violations across sections") {
+    val unknownTop = ConfigLoader.parseSections("noSuchSection.option = 1", Main.configSections)
+    assert(unknownTop.isLeft)
+    assert(unknownTop.swap.toOption.get.contains("Unknown config field 'noSuchSection'"))
+
+    val unknown = ConfigLoader.parseSections("http.noSuchOption = 42", Main.configSections)
     assert(unknown.isLeft)
     assert(unknown.swap.toOption.get.contains("Unknown config field 'http.noSuchOption'"))
 
-    val badMulti = ConfigLoader.parseHocon[ApplicationConfig](
+    val badMulti = ConfigLoader.parseSections(
       """server.port = 70000
         |notifications.deliveryRetry.backoff = 0.5
         |""".stripMargin,
-      ApplicationConfig()
+      Main.configSections
     )
     assert(badMulti.isLeft)
     val msg = badMulti.swap.toOption.get
     assert(msg.contains("server.port"), msg)
     assert(msg.contains("notifications.deliveryRetry.backoff"), msg)
 
-    val badBudget = ConfigLoader.parseHocon[ApplicationConfig](
+    val badBudget = ConfigLoader.parseSections(
       s"graaljs { engineBytes = 64MiB, maxConcurrent = 1024, taskBytes = ${Long.MaxValue / 512} }",
-      ApplicationConfig()
+      Main.configSections
     )
     assert(badBudget.isLeft)
     assert(badBudget.swap.toOption.get.contains("engineBytes + maxConcurrent * taskBytes"))
 
-    val badResources = ConfigLoader.parseHocon[ApplicationConfig](
+    val badResources = ConfigLoader.parseSections(
       "graaljs.resources.adb = -1",
-      ApplicationConfig()
+      Main.configSections
     )
     assert(badResources.isLeft)
     assert(badResources.swap.toOption.get.contains("graaljs.resources"))
 
-    val badKv = ConfigLoader.parseHocon[ApplicationConfig](
+    val badKv = ConfigLoader.parseSections(
       """kv.file = "   " """,
-      ApplicationConfig()
+      Main.configSections
     )
     assert(badKv.isLeft)
     assert(badKv.swap.toOption.get.contains("kv.file"))
   }
 
-  test("500ms metadata polling hot-reloads via IO[FsConfig] and keeps Last-Known-Good on invalid edits") {
+  test("sectionsResource hot-reloads per-section Signal[IO, C] without spurious emissions on unrelated section changes") {
     tempDir.use { dir =>
       val confPath = dir.resolve("application.conf")
       val extraPath = dir.resolve("extra.conf")
       IO.blocking(Files.writeString(extraPath, "fs.maxEntries = 42\n", UTF_8)) *>
-        ConfigLoader.resource[ApplicationConfig](
+        ConfigLoader.sectionsResource(
           resolvePath = IO.pure(confPath),
-          default = ApplicationConfig(),
+          sections = Main.configSections,
           pollInterval = 100.millis
-        ).use { sig =>
-          val fsSvc = new FsService(sig.get.map(_.fs))
+        ).use { registry =>
+          val fsSignal = registry.signal(FsModule.config)
+          val httpSignal = registry.signal(HttpModule.config)
+          val fsSvc = new FsService(fsSignal.get)
           val sampleFile = dir.resolve("payload.txt")
-          for
-            init <- sig.get
-            _ = assertEquals(init, ApplicationConfig())
+          Ref.of[IO, Vector[FsConfig]](Vector.empty).flatMap { fsEventsRef =>
+            fsSignal.discrete.evalMap(c => fsEventsRef.update(_ :+ c)).compile.drain.background.use { _ =>
+              for
+                init <- fsSignal.get
+                _ = assertEquals(init, FsConfig())
+                _ <- waitUntil(fsEventsRef.get.map(_.size == 1))
 
-            _ <- IO.blocking(
-              Files.writeString(
-                confPath,
-                """include "extra.conf"
-                  |fs.maxBytes = 16
-                  |""".stripMargin,
-                UTF_8
-              )
-            )
-            _ <- waitUntil(sig.get.map(c => c.fs.maxBytes == 16 && c.fs.maxEntries == 42))
-            tooBig <- fsSvc.write(sampleFile.toString, "0123456789abcdef_overflow").attempt
-            _ = assert(tooBig.left.exists(_.isInstanceOf[FsLimit]))
+                // Unrelated section change (`http.timeout`) must NOT trigger `fsSignal.discrete`
+                _ <- IO.blocking(Files.writeString(confPath, "http.timeout = 22s\n", UTF_8))
+                _ <- waitUntil(httpSignal.get.map(_.timeout == "22s"))
+                _ <- IO.sleep(150.millis)
+                eventsAfterHttp <- fsEventsRef.get
+                _ = assertEquals(eventsAfterHttp.size, 1)
 
-            _ <- IO.blocking(Files.writeString(confPath, "fs { maxBytes = -5 }", UTF_8))
-            _ <- IO.sleep(250.millis)
-            afterInvalid <- sig.get
-            _ = assertEquals(afterInvalid.fs.maxBytes, 16)
+                _ <- IO.blocking(
+                  Files.writeString(
+                    confPath,
+                    """include "extra.conf"
+                      |http.timeout = 22s
+                      |fs.maxBytes = 16
+                      |""".stripMargin,
+                    UTF_8
+                  )
+                )
+                _ <- waitUntil(fsSignal.get.map(c => c.maxBytes == 16 && c.maxEntries == 42))
+                _ <- waitUntil(fsEventsRef.get.map(_.size == 2))
+                tooBig <- fsSvc.write(sampleFile.toString, "0123456789abcdef_overflow").attempt
+                _ = assert(tooBig.left.exists(_.isInstanceOf[FsLimit]))
 
-            tmp = dir.resolve("application.conf.tmp")
-            _ <- IO.blocking {
-              Files.writeString(tmp, "fs.maxBytes = 1KiB\n", UTF_8)
-              Files.move(tmp, confPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                _ <- IO.blocking(Files.writeString(confPath, "fs { maxBytes = -5 }", UTF_8))
+                _ <- IO.sleep(250.millis)
+                afterInvalid <- fsSignal.get
+                _ = assertEquals(afterInvalid.maxBytes, 16)
+
+                tmp = dir.resolve("application.conf.tmp")
+                _ <- IO.blocking {
+                  Files.writeString(tmp, "fs.maxBytes = 1KiB\n", UTF_8)
+                  Files.move(tmp, confPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                }
+                _ <- waitUntil(fsSignal.get.map(_.maxBytes == 1024))
+                okWrite <- fsSvc.write(sampleFile.toString, "0123456789abcdef_overflow")
+                _ = assertEquals(okWrite, WriteResult(25))
+
+                _ <- IO.blocking(Files.deleteIfExists(confPath))
+                _ <- waitUntil(fsSignal.get.map(_ == FsConfig()))
+              yield ()
             }
-            _ <- waitUntil(sig.get.map(_.fs.maxBytes == 1024))
-            okWrite <- fsSvc.write(sampleFile.toString, "0123456789abcdef_overflow")
-            _ = assertEquals(okWrite, WriteResult(25))
-
-            _ <- IO.blocking(Files.deleteIfExists(confPath))
-            _ <- waitUntil(sig.get.map(_ == ApplicationConfig()))
-          yield ()
+          }
         }
     }
   }
@@ -226,17 +313,18 @@ class ConfigSuite extends CatsEffectSuite:
         )
       ) *>
         (for
-          sig <- ConfigLoader.resource[ApplicationConfig](
+          registry <- ConfigLoader.sectionsResource(
             resolvePath = IO.pure(confPath),
-            default = ApplicationConfig(),
+            sections = Main.configSections,
             pollInterval = 100.millis
           )
-          initCfg <- Resource.eval(sig.get)
+          serverSig = registry.signal(ApplicationConfig.ServerSection)
+          initServer <- Resource.eval(serverSig.get)
           app = httpApp {
             server {
-              host(initCfg.server.host)
-              port(initCfg.server.port)
-              maxBodyBytes(initCfg.server.maxBodyBytes)
+              host(initServer.host)
+              port(initServer.port)
+              maxBodyBytes(initServer.maxBodyBytes)
             }
             command[PlainText]("health") {
               handle { IO.pure(PlainText("ok")) }
@@ -246,7 +334,7 @@ class ConfigSuite extends CatsEffectSuite:
               handle { IO.pure(PlainText(text.value)) }
             }
           }
-          addrSig <- DynamicServer.resource(app, sig.map(_.server.toSettings))
+          addrSig <- DynamicServer.resource(app, serverSig.map(_.toSettings))
           client <- EmberClientBuilder.default[IO].withTimeout(3.seconds).build
         yield (addrSig, client)).use { (addrSig, client) =>
           def getHealth(port: Int, origin: String): IO[(Int, Option[String], String)] =
@@ -307,23 +395,24 @@ class ConfigSuite extends CatsEffectSuite:
     tempDir.use { dir =>
       val confPath = dir.resolve("application.conf")
       val customPath = dir.resolve("custom/store.jsonl")
-      ConfigLoader.resource[ApplicationConfig](
+      ConfigLoader.sectionsResource(
         resolvePath = IO.pure(confPath),
-        default = ApplicationConfig(),
+        sections = Main.configSections,
         pollInterval = 100.millis
-      ).use { sig =>
-        KvService.resource(dir, sig.get.map(_.kv)).use { kv =>
+      ).use { registry =>
+        val kvSig = registry.signal(KvModule.config)
+        KvService.resource(dir, kvSig.get).use { kv =>
           for
             _ <- kv.set("k", "from-default")
             _ = assert(Files.isRegularFile(dir.resolve("kv.jsonl")))
             _ <- IO.blocking(Files.writeString(confPath, s"""kv.file = "${customPath.toString}"\n""", UTF_8))
-            _ <- waitUntil(sig.get.map(_.kv.file == customPath.toString))
+            _ <- waitUntil(kvSig.get.map(_.file == customPath.toString))
             missingInCustom <- kv.get("k")
             _ = assertEquals(missingInCustom, None)
             _ <- kv.set("k", "from-custom")
             _ = assert(Files.isRegularFile(customPath))
             _ <- IO.blocking(Files.deleteIfExists(confPath))
-            _ <- waitUntil(sig.get.map(_.kv.file.isEmpty))
+            _ <- waitUntil(kvSig.get.map(_.file.isEmpty))
             backToDefault <- kv.get("k")
             _ = assertEquals(backToDefault, Some("from-default"))
           yield ()

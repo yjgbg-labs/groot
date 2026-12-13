@@ -14,10 +14,10 @@ import com.typesafe.config.{
   ConfigValueType
 }
 import framework.model.{JsonModel, SchemaNode}
-import framework.validation.Validator
+import framework.validation.{ValidationIssue, Validator}
 import fs2.Stream
 import fs2.concurrent.SignallingRef
-import io.circe.{Json, JsonObject}
+import io.circe.{CursorOp, Json, JsonObject}
 import java.nio.file.{Files, NoSuchFileException, Path}
 import java.nio.file.attribute.BasicFileAttributes
 import scala.concurrent.duration.*
@@ -42,6 +42,96 @@ object ConfigLoader:
         catch case e: ConfigException => Left(s"HOCON parse error: ${e.getMessage}")
       decodeJson(parsedJson, model.schema.node())
 
+  /** Parse a single module's `ConfigSection[A]` from a root HOCON string (rejecting unknown top-level or nested keys). */
+  def parseSection[A](
+      rawText: String,
+      section: ConfigSection[A],
+      origin: String = "inline.conf"
+  ): Either[String, A] =
+    parseSections(rawText, Vector(section), origin).map(_(section))
+
+  /** Parse and validate a root HOCON string across an arbitrary collection of module-owned `ConfigSection`s. */
+  def parseSections(
+      rawText: String,
+      sections: Seq[ConfigSection[?]],
+      origin: String = "inline.conf"
+  ): Either[String, ConfigSnapshot] =
+    ensureUniqueSections(sections).flatMap { ordered =>
+      if rawText.trim.isEmpty then defaultSnapshot(ordered)
+      else
+        val parsedJson =
+          try
+            val opts = ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setOriginDescription(origin)
+            val cfg = ConfigFactory.parseString(rawText, opts).resolve(ConfigResolveOptions.defaults())
+            Right(configValueToJson(cfg.root()))
+          catch case e: ConfigException => Left(s"HOCON parse error: ${e.getMessage}")
+        decodeSectionsJson(parsedJson, ordered)
+    }
+
+  private def parseSectionsFile(
+      path: Path,
+      ordered: Vector[ConfigSection[?]]
+  ): Either[String, ConfigSnapshot] =
+    val parsedJson =
+      try
+        val opts = ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setAllowMissing(false)
+        val cfg = ConfigFactory.parseFile(path.toFile, opts).resolve(ConfigResolveOptions.defaults())
+        Right(configValueToJson(cfg.root()))
+      catch case e: ConfigException => Left(s"HOCON parse error: ${e.getMessage}")
+    decodeSectionsJson(parsedJson, ordered)
+
+  private def ensureUniqueSections(sections: Seq[ConfigSection[?]]): Either[String, Vector[ConfigSection[?]]] =
+    val vec = sections.toVector
+    val dupes = vec.groupBy(_.key).collect { case (k, vs) if vs.size > 1 => k }.toVector.sorted
+    if dupes.nonEmpty then Left(s"Duplicate config section keys: ${dupes.mkString(", ")}")
+    else Right(vec)
+
+  private def validateSectionValue[A](section: ConfigSection[A], value: A): Vector[ValidationIssue] =
+    section.validator.validateIssues(value, section.key)
+
+  private def defaultSnapshot(ordered: Vector[ConfigSection[?]]): Either[String, ConfigSnapshot] =
+    val issues = ordered.flatMap(sec => validateSectionValue(sec, sec.default))
+    if issues.nonEmpty then Left(issues.map(_.render).mkString("; "))
+    else Right(ConfigSnapshot(ordered.map(sec => sec.key -> (sec.default: Any)).toMap))
+
+  private def decodeOneSection[A](
+      section: ConfigSection[A],
+      rawValueOpt: Option[Json]
+  ): Either[String, (String, Any, Vector[ValidationIssue])] =
+    rawValueOpt match
+      case None =>
+        Right((section.key, section.default: Any, validateSectionValue(section, section.default)))
+      case Some(rawSub) =>
+        val schemaRoot = section.model.schema.node()
+        val normalized = normalizeForSchema(if rawSub.isNull then Json.obj() else rawSub, schemaRoot)
+        for
+          _ <- checkUnknownKeys(normalized, schemaRoot, section.key)
+          decoded <- section.model.decoder
+            .decodeJson(normalized)
+            .left
+            .map(e => s"Config decode error${formatSectionCursor(section.key, e.history)}: ${e.message}")
+        yield (section.key, decoded: Any, validateSectionValue(section, decoded))
+
+  private def decodeSectionsJson(
+      parsedJson: Either[String, Json],
+      ordered: Vector[ConfigSection[?]]
+  ): Either[String, ConfigSnapshot] =
+    parsedJson.flatMap { raw =>
+      val normalizedRoot = if raw.isNull then Json.obj() else raw
+      normalizedRoot.asObject match
+        case None => Left("Config decode error: root configuration must be an object")
+        case Some(rootObj) =>
+          val knownKeys = ordered.map(_.key).toSet
+          rootObj.keys.find(k => !knownKeys.contains(k)) match
+            case Some(unknownTop) => Left(s"Unknown config field '$unknownTop'")
+            case None =>
+              ordered.traverse(sec => decodeOneSection(sec, rootObj(sec.key))).flatMap { results =>
+                val allIssues = results.flatMap(_._3)
+                if allIssues.nonEmpty then Left(allIssues.map(_.render).mkString("; "))
+                else Right(ConfigSnapshot(results.map((k, v, _) => k -> v).toMap))
+              }
+    }
+
   private def parseHoconFile[A](
       path: Path
   )(using model: JsonModel[A], validator: Validator[A]): Either[String, A] =
@@ -65,6 +155,75 @@ object ConfigLoader:
       validated <- validator.validateMessage(decoded)
     yield validated
 
+  private def statFile(path: Path): IO[FileStamp] = IO.blocking {
+    try
+      val attrs = Files.readAttributes(path, classOf[BasicFileAttributes])
+      val inst = attrs.lastModifiedTime().toInstant
+      val nanos = inst.getEpochSecond * 1_000_000_000L + inst.getNano.toLong
+      FileStamp(path, exists = true, lastModifiedNanos = nanos, size = attrs.size(), fileKey = Option(attrs.fileKey()))
+    catch case _: NoSuchFileException =>
+      FileStamp(path, exists = false, lastModifiedNanos = 0L, size = 0L, fileKey = None)
+  }
+
+  /** Load modular `ConfigSection`s from HOCON with 500ms metadata polling and dedicated per-section reactive `Signal`s. */
+  def sectionsResource(
+      resolvePath: IO[Path],
+      sections: Seq[ConfigSection[?]],
+      pollInterval: FiniteDuration = 500.millis
+  ): Resource[IO, ConfigRegistry] =
+    for
+      ordered <- Resource.eval(
+        IO.fromEither(ensureUniqueSections(sections).left.map(msg => ConfigFailure("invalid_config", msg)))
+      )
+      readAndDecode = (stamp: FileStamp) =>
+        if !stamp.exists then IO(defaultSnapshot(ordered))
+        else
+          IO.blocking(parseSectionsFile(stamp.path, ordered)).attempt.map {
+            case Left(ioErr) => Left(s"Cannot read ${stamp.path}: ${Option(ioErr.getMessage).getOrElse(ioErr.getClass.getSimpleName)}")
+            case Right(res)  => res
+          }
+      initialPath <- Resource.eval(resolvePath)
+      initialStamp <- Resource.eval(statFile(initialPath))
+      initialSnap <- Resource.eval(readAndDecode(initialStamp).flatMap {
+        case Right(v)  => IO.pure(v)
+        case Left(err) => IO.raiseError(ConfigFailure("invalid_config", s"Invalid startup config at $initialPath: $err"))
+      })
+      snapRef <- Resource.eval(SignallingRef[IO, ConfigSnapshot](initialSnap))
+      sectionRefs <- Resource.eval(
+        ordered.traverse { sec =>
+          SignallingRef[IO, Any](initialSnap(sec)).map(sec.key -> _)
+        }.map(_.toMap)
+      )
+      stampRef <- Resource.eval(Ref.of[IO, FileStamp](initialStamp))
+      applyStamp = (nextStamp: FileStamp) =>
+        readAndDecode(nextStamp).flatMap {
+          case Right(nextSnap) =>
+            for
+              prevSnap <- snapRef.getAndSet(nextSnap)
+              changed = prevSnap != nextSnap
+              _ <- if changed then
+                ordered.traverse_ { sec =>
+                  val prevVal = prevSnap(sec)
+                  val nextVal = nextSnap(sec)
+                  if prevVal != nextVal then sectionRefs(sec.key).set(nextVal) else IO.unit
+                }
+              else IO.unit
+              _ <- stampRef.set(nextStamp)
+              _ <- if changed then IO(scribe.info(s"Configuration reloaded from ${nextStamp.path} (exists=${nextStamp.exists})")) else IO.unit
+            yield ()
+          case Left(err) =>
+            stampRef.set(nextStamp) *>
+              IO(scribe.error(s"Configuration reload failed for ${nextStamp.path}; keeping last valid config: $err"))
+        }
+      pollStep = for
+        p <- resolvePath
+        curStamp <- statFile(p)
+        prevStamp <- stampRef.get
+        _ <- if curStamp != prevStamp then applyStamp(curStamp) else IO.unit
+      yield ()
+      _ <- Stream.awakeEvery[IO](pollInterval).evalMap(_ => pollStep.handleErrorWith(e => IO(scribe.warn("Config metadata poll error", e)))).compile.drain.background
+    yield new ConfigRegistry(snapRef, sectionRefs)
+
   /** Load HOCON into a `SignallingRef[IO, A]` and poll file metadata every `pollInterval` (default 500ms) for hot reload. */
   def resource[A](
       resolvePath: IO[Path],
@@ -72,16 +231,6 @@ object ConfigLoader:
       pollInterval: FiniteDuration = 500.millis,
       onChange: (A, A) => IO[Unit] = (_: A, _: A) => IO.unit
   )(using model: JsonModel[A], validator: Validator[A]): Resource[IO, SignallingRef[IO, A]] =
-    def stat(path: Path): IO[FileStamp] = IO.blocking {
-      try
-        val attrs = Files.readAttributes(path, classOf[BasicFileAttributes])
-        val inst = attrs.lastModifiedTime().toInstant
-        val nanos = inst.getEpochSecond * 1_000_000_000L + inst.getNano.toLong
-        FileStamp(path, exists = true, lastModifiedNanos = nanos, size = attrs.size(), fileKey = Option(attrs.fileKey()))
-      catch case _: NoSuchFileException =>
-        FileStamp(path, exists = false, lastModifiedNanos = 0L, size = 0L, fileKey = None)
-    }
-
     def readAndDecode(stamp: FileStamp): IO[Either[String, A]] =
       if !stamp.exists then IO(validator.validateMessage(default))
       else
@@ -92,7 +241,7 @@ object ConfigLoader:
 
     for
       initialPath <- Resource.eval(resolvePath)
-      initialStamp <- Resource.eval(stat(initialPath))
+      initialStamp <- Resource.eval(statFile(initialPath))
       initialValue <- Resource.eval(readAndDecode(initialStamp).flatMap {
         case Right(v)  => IO.pure(v)
         case Left(err) => IO.raiseError(ConfigFailure("invalid_config", s"Invalid startup config at $initialPath: $err"))
@@ -115,7 +264,7 @@ object ConfigLoader:
         }
       pollStep = for
         p <- resolvePath
-        curStamp <- stat(p)
+        curStamp <- statFile(p)
         prevStamp <- stampRef.get
         _ <- if curStamp != prevStamp then applyStamp(curStamp) else IO.unit
       yield ()
@@ -199,6 +348,10 @@ object ConfigLoader:
       if json.isNull then Right(()) else checkUnknownKeys(json, inner(), prefix)
     case _ => Right(())
 
-  private def formatCursor(ops: List[io.circe.CursorOp]): String =
-    val parts = ops.reverse.collect { case io.circe.CursorOp.DownField(k) => k }
+  private def formatCursor(ops: List[CursorOp]): String =
+    val parts = ops.reverse.collect { case CursorOp.DownField(k) => k }
     if parts.isEmpty then "" else s" at '${parts.mkString(".")}'"
+
+  private def formatSectionCursor(sectionKey: String, ops: List[CursorOp]): String =
+    val parts = sectionKey :: ops.reverse.collect { case CursorOp.DownField(k) => k }
+    s" at '${parts.mkString(".")}'"

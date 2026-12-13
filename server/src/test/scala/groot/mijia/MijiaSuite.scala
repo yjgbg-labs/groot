@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.config.{ApplicationConfig, ConfigLoader}
+import groot.config.ConfigLoader
 import groot.graaljs.{GraalCommandSdk, GraalJsRoutes, GraalManager, JavaScript}
 import io.circe.Json
 import io.circe.parser.parse
@@ -113,11 +113,11 @@ class MijiaSuite extends CatsEffectSuite:
         |  maxJsonBytes = 8MiB
         |}
         |""".stripMargin
-    val parsed = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig())
+    val parsed = ConfigLoader.parseSection(hocon, MijiaModule.config)
     assert(parsed.isRight, s"Expected Right, got $parsed")
-    assertEquals(parsed.toOption.get.mijia.controlPolicy, "readonly")
-    assertEquals(parsed.toOption.get.mijia.timeout, "40s")
-    assertEquals(parsed.toOption.get.mijia.maxJsonBytes, 8 * 1024 * 1024)
+    assertEquals(parsed.toOption.get.controlPolicy, "readonly")
+    assertEquals(parsed.toOption.get.timeout, "40s")
+    assertEquals(parsed.toOption.get.maxJsonBytes, 8 * 1024 * 1024)
   }
 
   test("MijiaCrypto RC4-drop1024 round-trips payloads and renders QR PNG into UTF-8 blocks") {
