@@ -9,9 +9,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object FxTwitterModule extends GrootModule.Configured("fxTwitter", FxTwitterConfig()):
-  type Service = FxTwitterService
-
+object FxTwitterModule extends GrootModule[FxTwitterService, FxTwitterConfig]("fxTwitter", FxTwitterConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FxTwitterConfig]): Resource[IO, FxTwitterService] =
     FxTwitterService.resource(config = cfg.get)
 

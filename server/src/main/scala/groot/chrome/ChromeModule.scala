@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object ChromeModule extends GrootModule.Configured("chrome", ChromeConfig()):
-  type Service = ChromeService
-
+object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", ChromeConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, ChromeConfig]): Resource[IO, ChromeService] =
     ChromeService.resource(config = cfg.get, grootHome = ctx.home)
 

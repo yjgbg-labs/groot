@@ -10,9 +10,7 @@ import io.circe.Json
 import java.nio.charset.CharacterCodingException
 import java.nio.file.*
 
-object FsModule extends GrootModule.Configured("fs", FsConfig()):
-  type Service = FsService
-
+object FsModule extends GrootModule[FsService, FsConfig]("fs", FsConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FsConfig]): Resource[IO, FsService] =
     Resource.pure(new FsService(cfg.get))
 

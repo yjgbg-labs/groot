@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import org.sqlite.SQLiteException
 
-object SqliteModule extends GrootModule.Configured("sqlite", SqliteConfig()):
-  type Service = SqliteService
-
+object SqliteModule extends GrootModule[SqliteService, SqliteConfig]("sqlite", SqliteConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, SqliteConfig]): Resource[IO, SqliteService] =
     SqliteService.resource(ctx.home.resolve("sqlite"), config = cfg.get, kv = Some(ctx.kv))
 

@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.core.graaljs.*
 import groot.{GrootModule, ServerContext}
 
-object GraalJsModule extends GrootModule.Configured(GraalJsConfig.Section):
-  type Service = GraalManager
-
+object GraalJsModule extends GrootModule[GraalManager, GraalJsConfig](GraalJsConfig.Section):
   override def service(ctx: ServerContext, cfg: Signal[IO, GraalJsConfig]): Resource[IO, GraalManager] =
     Resource.pure(ctx.graaljs)
 

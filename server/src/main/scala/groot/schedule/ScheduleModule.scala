@@ -4,12 +4,11 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object ScheduleModule extends GrootModule:
-  type Service = Scheduler
-
-  override def service(ctx: ServerContext): Resource[IO, Scheduler] =
+object ScheduleModule extends GrootModule[Scheduler, Unit]:
+  override def service(ctx: ServerContext, cfg: Signal[IO, Unit]): Resource[IO, Scheduler] =
     Scheduler.resource(ctx.graaljs, home = ctx.home, kv = Some(ctx.kv))
 
   override def routes(scheduler: Scheduler): CommandsScope ?=> Unit = commands("schedule") {

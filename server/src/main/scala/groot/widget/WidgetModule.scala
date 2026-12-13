@@ -7,9 +7,7 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object WidgetModule extends GrootModule.Configured("widget", WidgetConfig()):
-  type Service = WidgetService
-
+object WidgetModule extends GrootModule[WidgetService, WidgetConfig]("widget", WidgetConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, WidgetConfig]): Resource[IO, WidgetService] =
     WidgetService.resource(ctx.home.resolve("widget"), config = cfg.get)
 

@@ -7,16 +7,14 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object NotifyModule extends GrootModule.Configured("notifications", NotifyConfig()):
-  type Service = (NotifyService, NotifyTriggerManager)
-
-  override def service(ctx: ServerContext, cfg: Signal[IO, NotifyConfig]): Resource[IO, Service] =
+object NotifyModule extends GrootModule[(NotifyService, NotifyTriggerManager), NotifyConfig]("notifications", NotifyConfig()):
+  override def service(ctx: ServerContext, cfg: Signal[IO, NotifyConfig]): Resource[IO, (NotifyService, NotifyTriggerManager)] =
     for
       notify <- NotifyService.resource(config = cfg.get)
       triggers <- NotifyTriggerManager.resource(notify, ctx.graaljs, home = ctx.home, config = cfg.get)
     yield (notify, triggers)
 
-  override def routes(svc: Service): CommandsScope ?=> Unit =
+  override def routes(svc: (NotifyService, NotifyTriggerManager)): CommandsScope ?=> Unit =
     val (service, manager) = svc
     commands("notify") {
       description("Session notification triggers (notify.when / notify.at) and direct server-side delivery to OpenCode and Antigravity sessions")

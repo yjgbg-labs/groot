@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object CloudflareModule extends GrootModule.Configured("cloudflare", CloudflareConfig()):
-  type Service = CloudflareService
-
+object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]("cloudflare", CloudflareConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, CloudflareConfig]): Resource[IO, CloudflareService] =
     CloudflareService.resource(ctx.kv, config = cfg.get)
 

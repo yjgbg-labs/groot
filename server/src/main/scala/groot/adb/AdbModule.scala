@@ -9,9 +9,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object AdbModule extends GrootModule.Configured("adb", AdbConfig()):
-  type Service = AdbService
-
+object AdbModule extends GrootModule[AdbService, AdbConfig]("adb", AdbConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, AdbConfig]): Resource[IO, AdbService] =
     AdbService.resource(ctx.kv, config = cfg.get)
 

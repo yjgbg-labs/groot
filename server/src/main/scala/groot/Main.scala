@@ -12,7 +12,7 @@ import groot.core.shell.{ShellConfig, ShellService}
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
-  val modules: Vector[GrootModule] = ModuleMacros.discover[GrootModule]
+  val modules: Vector[GrootModule[?, ?]] = ModuleMacros.discover[GrootModule[?, ?]]
   val configSections: Vector[ConfigSection[?]] =
     ApplicationConfig.ServerSection +: modules.flatMap(_.configSection)
 

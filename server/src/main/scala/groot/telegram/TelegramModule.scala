@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object TelegramModule extends GrootModule.Configured("telegram", TelegramConfig()):
-  type Service = TelegramService
-
+object TelegramModule extends GrootModule[TelegramService, TelegramConfig]("telegram", TelegramConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, TelegramConfig]): Resource[IO, TelegramService] =
     TelegramService.resource(ctx.kv, config = cfg.get)
 

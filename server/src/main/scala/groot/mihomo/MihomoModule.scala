@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.core.shell.ShellConfig
 import groot.{GrootModule, ServerContext}
 
-object MihomoModule extends GrootModule.Configured("mihomo", MihomoConfig()):
-  type Service = MihomoService
-
+object MihomoModule extends GrootModule[MihomoService, MihomoConfig]("mihomo", MihomoConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, MihomoConfig]): Resource[IO, MihomoService] =
     MihomoService.resource(ctx.shell, cfg.get, ctx.config(ShellConfig.Section))
 

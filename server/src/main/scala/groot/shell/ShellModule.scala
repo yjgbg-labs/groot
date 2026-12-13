@@ -8,9 +8,7 @@ import fs2.concurrent.Signal
 import groot.core.shell.*
 import groot.{GrootModule, ServerContext}
 
-object ShellModule extends GrootModule.Configured(ShellConfig.Section):
-  type Service = ShellService
-
+object ShellModule extends GrootModule[ShellService, ShellConfig](ShellConfig.Section):
   override def service(ctx: ServerContext, cfg: Signal[IO, ShellConfig]): Resource[IO, ShellService] =
     Resource.pure(ctx.shell)
 

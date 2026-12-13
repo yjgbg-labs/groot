@@ -6,9 +6,7 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object HttpModule extends GrootModule.Configured("http", HttpConfig()):
-  type Service = HttpService
-
+object HttpModule extends GrootModule[HttpService, HttpConfig]("http", HttpConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, HttpConfig]): Resource[IO, HttpService] =
     HttpService.resource(cfg.get)
 

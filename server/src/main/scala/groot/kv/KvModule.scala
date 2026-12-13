@@ -10,9 +10,7 @@ import groot.{GrootModule, ServerContext}
 import java.io.IOException
 import java.nio.file.InvalidPathException
 
-object KvModule extends GrootModule.Configured(KvConfig.Section):
-  type Service = KvService
-
+object KvModule extends GrootModule[KvService, KvConfig](KvConfig.Section):
   override def service(ctx: ServerContext, cfg: Signal[IO, KvConfig]): Resource[IO, KvService] =
     Resource.pure(ctx.kv)
 

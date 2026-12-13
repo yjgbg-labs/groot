@@ -7,9 +7,7 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object MijiaModule extends GrootModule.Configured("mijia", MijiaConfig()):
-  type Service = MijiaService
-
+object MijiaModule extends GrootModule[MijiaService, MijiaConfig]("mijia", MijiaConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, MijiaConfig]): Resource[IO, MijiaService] =
     MijiaService.resource(ctx.kv, config = cfg.get)
 

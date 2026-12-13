@@ -9,9 +9,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object GitHubModule extends GrootModule.Configured("github", GitHubConfig()):
-  type Service = GitHubService
-
+object GitHubModule extends GrootModule[GitHubService, GitHubConfig]("github", GitHubConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, GitHubConfig]): Resource[IO, GitHubService] =
     GitHubService.resource(ctx.kv, config = cfg.get)
 

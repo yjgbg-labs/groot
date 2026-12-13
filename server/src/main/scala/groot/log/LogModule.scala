@@ -10,9 +10,7 @@ import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 import io.circe.Json
 
-object LogModule extends GrootModule.Configured("log", LogConfig()):
-  type Service = LogService
-
+object LogModule extends GrootModule[LogService, LogConfig]("log", LogConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, LogConfig]): Resource[IO, LogService] =
     for
       init <- Resource.eval(cfg.get)

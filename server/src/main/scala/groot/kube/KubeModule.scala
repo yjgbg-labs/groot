@@ -7,9 +7,7 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object KubeModule extends GrootModule.Configured("kube", KubeConfig()):
-  type Service = KubeService
-
+object KubeModule extends GrootModule[KubeService, KubeConfig]("kube", KubeConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, KubeConfig]): Resource[IO, KubeService] =
     KubeService.resource(config = cfg.get)
 

@@ -7,9 +7,7 @@ import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
-object AutobotModule extends GrootModule.Configured("autobot", AutobotConfig()):
-  type Service = AutobotService
-
+object AutobotModule extends GrootModule[AutobotService, AutobotConfig]("autobot", AutobotConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, AutobotConfig]): Resource[IO, AutobotService] =
     AutobotService.resource(config = cfg.get)
 
