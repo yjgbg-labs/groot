@@ -252,8 +252,7 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 实现集中在 `groot.shell`：`ShellService` 管理环境，单一 `ShellExecutor` 统一进程、SSH 连接、输出、超时与取消；
 `ShellScripts` 仅封装各 Shell 的启动语法、传输编码和清理脚本。
 
-环境注册表持久保存在 `$GROOT_HOME/shell/environments.json`，通过 API 管理；并发修改串行化，写入使用原子替换。
-首次启动导入四个默认环境，之后以持久化注册表为准；删除的默认环境不会因重启被重新创建。
+环境注册表持久保存在 `$GROOT_HOME/shell/environments.json`，完全通过 `shell.env` API 管理；并发修改串行化，写入使用原子替换。
 
 | 环境 | Shell | 执行位置 | 旧调用迁移 |
 | --- | --- | --- | --- |
@@ -331,7 +330,7 @@ return result.stdout;
   使用请求专属标记及 PID 创建时间定位进程；远程网络已断开时记录清理失败。
 - OpenSSH `ControlMaster` 复用同一传输连接，每次调用创建独立会话和 PowerShell 进程；并发调用互不共享变量。
   空闲 **5 分钟**自动关闭，下次调用重连；服务正常关闭时释放自己持有的 master。
-- 首次初始化注册表时创建默认 `windows` 环境（目标 `windows`、空闲 `5m`），后续通过 `shell.env` 命令管理。
+- 环境目标与空闲时长通过 `shell.env` 命令管理并持久化在 `environments.json` 中。
   SSH 配置和凭据属于运行服务的本机用户；命令不会在连接故障后自动重跑远程脚本。
 
 #### macOS Zsh（`mac`）
@@ -355,8 +354,7 @@ return result.stdout;
 - OpenSSH `ControlMaster` 复用连接，空闲 **5 分钟**释放，下次调用重连；服务正常关闭时释放所属 master。
 - 超时、取消或输出超限时，清理本次远程进程组（包括通常继承该组的子进程），清理最多等待 5 秒。
   使用请求标记、进程启动时间和进程组身份校验；远程网络断开时记录清理失败。主动脱离进程组的守护进程自行管理。
-- 首次初始化注册表时创建默认 `mac` 环境（目标 `weichenglong@100.64.0.5`、空闲 `5m`），后续通过 `shell.env` 命令管理。
-  使用服务用户的 SSH 密钥及 known_hosts，严格校验主机密钥；执行故障不自动重跑脚本。
+- 环境目标与空闲时长通过 `shell.env` 命令管理；使用服务用户的 SSH 密钥及 known_hosts，严格校验主机密钥；执行故障不自动重跑脚本。
 
 #### R6S Bash（`r6s`）
 
@@ -378,7 +376,7 @@ return result.stdout;
 - UTF-8 脚本及每路输出各限 64 KiB，脚本通过 stdin 按字节数传输，执行时 stdin 为 `/dev/null`。
 - OpenSSH ControlMaster 复用连接，空闲 **5 分钟**自动释放。每次调用独立 shell 和进程组；超时、取消、输出超限会清理本次进程组，清理最多等待 5 秒。
   主动脱离进程组的守护进程自行管理，网络断开时记录远程清理失败；连接故障不自动重跑脚本。
-- 首次初始化注册表时创建默认 `r6s` 环境（目标 `router@100.64.0.7`、空闲 `5m`），后续通过 `shell.env` 命令管理，使用服务用户的 SSH 密钥及 known_hosts。
+- 环境目标与空闲时长通过 `shell.env` 命令管理，使用服务用户的 SSH 密钥及 known_hosts。
 - 路由器已安装官方 Tailscale 1.104.4，服务开机自启，加入 `https://headscale.yjgbg.com:28443` 的 `emma` 网络。
   节点名 `r6s`，地址 `100.64.0.7` / `fd7a:115c:a1e0::7`；关闭接管 DNS、接受子网路由、出口节点及 Tailscale SSH，使用现有 OpenSSH。
   `netfilter-mode=off` 配合 nftables 的 `tailscale0` 入站规则；systemd drop-in 在防火墙启动和 reload 后补回该规则。

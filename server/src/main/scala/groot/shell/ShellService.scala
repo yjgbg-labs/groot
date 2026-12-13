@@ -141,17 +141,9 @@ object ShellService:
     duration(request.timeout)
     ()
 
-  /** Seed default environments when environments.json does not exist yet. Persisted changes, including deletions, win on later starts. */
-  def defaults: Vector[ShellEnvironment] = Vector(
-    ShellEnvironment("local"),
-    ShellEnvironment("windows", ShellKind.powershell, Some("windows"), "5m"),
-    ShellEnvironment("mac", ShellKind.zsh, Some("weichenglong@100.64.0.5"), "5m"),
-    ShellEnvironment("r6s", ShellKind.bash, Some("router@100.64.0.7"), "5m")
-  )
-
   def resource(
       home: Path = groot.schedule.Store.defaultHome.resolve("shell"),
-      initial: Vector[ShellEnvironment] = defaults,
+      initial: Vector[ShellEnvironment] = Vector.empty,
       ssh: String = "/usr/bin/ssh",
       config: IO[ShellConfig] = IO.pure(ShellConfig())
   ): Resource[IO, ShellService] = for
