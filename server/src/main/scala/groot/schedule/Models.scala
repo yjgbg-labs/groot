@@ -3,26 +3,36 @@ package groot.schedule
 import io.circe.{Decoder, DecodingFailure}
 import framework.model.JsonModel
 import framework.validation.*
-import groot.core.graaljs.{TaskError, InvalidGraalTask, Validation as GraalValidation}
+import groot.core.graaljs.TaskError
 import java.time.Instant
 import java.nio.file.{Path, InvalidPathException}
 
+@contract[RetryPolicy](
+  r => Contracts.parseDuration(r.maxDelay) >= Contracts.parseNonNegativeDuration(r.delay),
+  "retry.maxDelay must be at least retry.delay"
+)
 case class RetryPolicy(
     @min(0) @max(100) maxRetries: Int = 3,
-    @duration delay: String = "1s",
+    @nonNegativeDuration delay: String = "1s",
     @minDouble(1.0) backoff: Double = 2,
     @duration maxDelay: String = "30s"
 ) derives JsonModel, Validator
 
 case class ScheduleJob(
+    @contract[String](Validation.isScheduleDuration, "must be a non-negative duration fitting in JS safe integer milliseconds")
     every: String,
+    @contract[String](Validation.isAbsoluteScript, "script must be an absolute server-side JavaScript file path")
     script: String,
-    cpu: String = "1s",
-    timeout: String = "30s",
+    @duration cpu: String = "1s",
+    @duration timeout: String = "30s",
     retry: RetryPolicy = RetryPolicy(),
+    @contract[Map[String, Double]](
+      _.forall { case (k, v) => k.nonEmpty && v.isFinite && v >= 0d },
+      "Resources must be an object of non-negative finite numbers with non-empty names"
+    )
     resource: Map[String, Double] = Map.empty,
     enabled: Boolean = true
-)
+) derives Validator
 
 object ScheduleJob:
   private val derived = JsonModel.derived[ScheduleJob]
@@ -38,12 +48,16 @@ object ScheduleJob:
       else derived.decoder(cursor)
     }
 
+@contract[ScheduleConfig](
+  _.jobs.keys.forall(Validation.isValidName),
+  "Job name must be non-blank, without NUL bytes, and at most 200 characters"
+)
 case class ScheduleConfig(
     jobs: Map[String, ScheduleJob]
-) derives JsonModel
+) derives JsonModel, Validator
 
 object ScheduleConfig:
-    val empty: ScheduleConfig = ScheduleConfig(Map.empty)
+  val empty: ScheduleConfig = ScheduleConfig(Map.empty)
 
 case class JobState(
     lastRunAt: Option[String] = None,
@@ -83,46 +97,29 @@ case class InvalidSchedule(message: String) extends RuntimeException(message)
 case class MissingJob(name: String) extends RuntimeException(s"No schedule job named $name")
 
 object Validation:
-  private val duration = "^(\\d+)(ms|s|m|h|d)$".r
-  private val units = Map("ms" -> 1L, "s" -> 1000L, "m" -> 60000L, "h" -> 3600000L, "d" -> 86400000L)
+  private val maxJsSafeMillis = 9007199254740991L
 
-  def durationMs(value: String): Long = value match
-    case duration(amount, unit) =>
-      val millis = BigInt(amount) * units(unit)
-      if millis > BigInt("9007199254740991") then throw InvalidSchedule(s"Duration is too large: $value")
-      millis.toLong
-    case _ => throw InvalidSchedule(s"Invalid duration: $value (expected an integer followed by ms, s, m, h or d)")
+  def isValidName(value: String): Boolean =
+    value != null && value.trim.nonEmpty && !value.contains('\u0000') && value.codePointCount(0, value.length) <= 200
+
+  def isAbsoluteScript(value: String): Boolean =
+    try value != null && value.trim.nonEmpty && !value.contains('\u0000') && Path.of(value).isAbsolute
+    catch case _: InvalidPathException => false
+
+  def isScheduleDuration(value: String): Boolean =
+    Contracts.isNonNegativeDuration(value) && Contracts.parseNonNegativeDuration(value).toMillis <= maxJsSafeMillis
 
   def name(value: String): Unit =
-    if value.trim.isEmpty || value.contains('\u0000') || value.codePointCount(0, value.length) > 200 then
+    if !isValidName(value) then
       throw InvalidSchedule("Job name must be non-blank, without NUL bytes, and at most 200 characters")
 
-  def resources(values: Map[String, Double]): Unit =
-    if values.exists { case (key, value) => key.isEmpty || !value.isFinite || value < 0 } then
-      throw InvalidSchedule("Resources must be an object of non-negative finite numbers with non-empty names")
-
-  def script(value: String): Unit =
-    try
-      if value.trim.isEmpty || !Path.of(value).isAbsolute then
-        throw InvalidSchedule("script must be an absolute server-side JavaScript file path")
-    catch case error: InvalidPathException => throw InvalidSchedule(s"Invalid script path: ${error.getMessage}")
+  def durationMs(value: String): Long =
+    if !isScheduleDuration(value) then
+      throw InvalidSchedule(s"Invalid duration: $value (expected an integer followed by ms, s, m, h or d)")
+    Contracts.parseNonNegativeDuration(value).toMillis
 
   def config(value: ScheduleConfig): Unit =
-    value.jobs.foreach { case (key, job) =>
-      name(key)
-      durationMs(job.every)
-      try
-        script(job.script)
-        GraalValidation.durationMs("cpu", job.cpu)
-        GraalValidation.durationMs("timeout", job.timeout)
-      catch case error: InvalidGraalTask => throw InvalidSchedule(error.getMessage)
-      val retry = job.retry
-      if retry.maxRetries < 0 || retry.maxRetries > 100 then throw InvalidSchedule("retry.maxRetries must be between 0 and 100")
-      val delay = durationMs(retry.delay)
-      if durationMs(retry.maxDelay) < delay then throw InvalidSchedule("retry.maxDelay must be at least retry.delay")
-      if !retry.backoff.isFinite || retry.backoff < 1 then throw InvalidSchedule("retry.backoff must be finite and at least 1")
-      resources(job.resource)
-    }
+    Validator[ScheduleConfig].validateMessage(value).left.foreach(msg => throw InvalidSchedule(msg))
 
   def nextRun(everyMs: Long, firstRunAt: Option[Instant], state: JobState): Option[Instant] =
     state.nextRetryAt.map(Instant.parse)

@@ -113,10 +113,10 @@ final case class DeviceInfo(
 ) derives JsonModel
 
 final case class ExecRequest(
-    target: String,
-    command: String,
-    timeout: Option[String] = None
-) derives JsonModel
+    @nonBlank target: String,
+    @nonBlank command: String,
+    @duration timeout: Option[String] = None
+) derives JsonModel, Validator
 
 final case class ExecResult(
     address: String,

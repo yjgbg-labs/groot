@@ -1,6 +1,7 @@
 package frameworktests
 
 import framework.model.JsonModel
+import framework.validation.*
 
 case class User(id: Long, name: String, nickname: Option[String] = None) derives JsonModel
 case class CreateUser(name: String, active: Boolean = true, nickname: Option[String] = None) derives JsonModel
@@ -18,3 +19,11 @@ enum Event derives JsonModel:
 
 case class Defaults(count: Int = 3, label: String = "default") derives JsonModel
 case class Interval(start: Int, end: Int) derives JsonModel
+
+@contract[AnnotatedPayload](p => p.min <= p.max, "min must not exceed max")
+case class AnnotatedPayload(
+    @nonBlank name: String,
+    @range(1, 100) min: Int = 1,
+    @range(1, 100) max: Int = 10,
+    @duration timeout: Option[String] = None
+) derives JsonModel, Validator

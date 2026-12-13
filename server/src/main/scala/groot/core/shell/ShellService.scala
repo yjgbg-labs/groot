@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.model.JsonModel
-import groot.core.graaljs.{InvalidGraalTask, Validation}
+import framework.validation.{Contracts, Validator}
 import groot.core.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
@@ -118,27 +118,13 @@ object ShellService:
   private type Run = ShellRequest => IO[ShellResult]
   private val maxBytes = ShellExecutor.maxBytes
 
-  private def duration(value: String): Long =
-    try Validation.durationMs("timeout", value)
-    catch case error: InvalidGraalTask => throw ShellFailure("invalid_shell", error.getMessage)
-
   private def validateEnvironment(environment: ShellEnvironment): Unit =
-    if environment.name.trim.isEmpty || environment.name.contains('\u0000') || environment.name.codePointCount(0, environment.name.length) > 128 then
-      throw ShellFailure("invalid_shell", "Environment name must be nonblank, without NUL bytes, and at most 128 characters")
-    environment.target.foreach { target =>
-      if target.isEmpty || target.startsWith("-") || target.exists(c => c.isWhitespace || c == '\u0000') then
-        throw ShellFailure("invalid_shell", "Invalid SSH target")
-    }
-    if environment.target.isEmpty && environment.shell != ShellKind.bash then
-      throw ShellFailure("invalid_shell", "Local environments use Bash; Zsh and PowerShell require an SSH target")
-    if duration(environment.idle) < 1000 then throw ShellFailure("invalid_shell", "SSH idle timeout must be at least one second")
+    Validator[ShellEnvironment].validateMessage(environment).left.foreach(msg => throw ShellFailure("invalid_shell", msg))
 
   private def validateScript(request: ShellRequest, maxScript: Int = maxBytes): Unit =
-    if request.script.stripPrefix("\uFEFF").trim.isEmpty || request.script.contains('\u0000') then
-      throw ShellFailure("invalid_shell", "script must be nonblank and contain no NUL")
-    if request.script.getBytes(UTF_8).length > maxScript then throw ShellFailure("shell_limit", s"Shell script exceeds ${maxScript / 1024} KiB")
-    duration(request.timeout)
-    ()
+    if request.script.getBytes(UTF_8).length > maxScript then
+      throw ShellFailure("shell_limit", s"Shell script exceeds ${maxScript / 1024} KiB")
+    Validator[ShellRequest].validateMessage(request).left.foreach(msg => throw ShellFailure("invalid_shell", msg))
 
   def resource(
       home: Path = groot.core.config.ApplicationConfig.defaultHome.resolve("shell"),

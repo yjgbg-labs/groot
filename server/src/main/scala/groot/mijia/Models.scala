@@ -47,11 +47,11 @@ final case class StoredMijiaState(
 ) derives Codec.AsObject, JsonModel
 
 final case class LoginTokenRequest(
-    userId: String,
-    passToken: String,
+    @nonBlank userId: String,
+    @nonBlank passToken: String,
     cUserId: Option[String] = None,
     region: Option[String] = None
-) derives JsonModel
+) derives JsonModel, Validator
 
 final case class WhoamiResult(
     authenticated: Boolean,

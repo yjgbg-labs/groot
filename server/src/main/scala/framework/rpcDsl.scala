@@ -4,6 +4,7 @@ import cats.effect.IO
 import framework.http.{AppScope, DescriptionScope, EndpointScope, ResponseScope, RoutesScope}
 import framework.rpc.{Command, CommandGroup, CommandScope, CommandsScope, Metadata}
 import framework.runtime.Application
+import framework.validation.BodyValidator
 
 object rpcDsl:
   export framework.Client
@@ -52,8 +53,8 @@ object rpcDsl:
     httpDsl.query[A](using codec, scope.http)(name) { httpDsl.description(description) }
 
   object body:
-    def apply[A](using model: JsonModel[A], scope: CommandsScope)(description: String): Input[A] =
-      httpDsl.body.json[A](using model, scope.http).apply { httpDsl.description(description) }
+    def apply[A](using model: JsonModel[A], bv: BodyValidator[A], scope: CommandsScope)(description: String): Input[A] =
+      httpDsl.body.json[A](using model, bv, scope.http).apply { httpDsl.description(description) }
 
     def text(description: String)(using scope: CommandsScope): Input[String] =
       httpDsl.body.text(using scope.http).apply { httpDsl.description(description) }

@@ -110,13 +110,13 @@ final case class StoredOkxState(
 ) derives Codec.AsObject, JsonModel
 
 final case class LoginKeyRequest(
-    profile: String,
-    apiKey: String,
-    secretKey: String,
-    passphrase: String,
+    @nonBlank profile: String,
+    @nonBlank apiKey: String,
+    @nonBlank secretKey: String,
+    @nonBlank passphrase: String,
     simulated: Boolean = false,
     label: Option[String] = None
-) derives JsonModel
+) derives JsonModel, Validator
 
 final case class ProfileSummary(
     name: String,

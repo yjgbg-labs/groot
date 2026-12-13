@@ -105,7 +105,7 @@ class HttpSuite extends CatsEffectSuite:
     val app = httpApp {
       routes {
         post("/users") {
-          val input = body.json[CreateUser](using counted, summon[framework.http.EndpointScope])
+          val input = body.json[CreateUser](using counted, summon, summon)
           val created = response.json[User](201) {}
           handle { IO.pure(created(User(1L, input.value.name, input.value.nickname))) }
         }

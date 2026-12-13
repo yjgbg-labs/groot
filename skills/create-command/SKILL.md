@@ -15,6 +15,7 @@ description: 新增groot子命令或调整子命令骨架时使用
   - 需要配置段的模块：`object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig())`，配置类派生 `JsonModel, Validator` 且所有字段必须携带默认值（禁止读取 `sys.env` 兜底）。`service(ctx, cfg)` 接收只读的 `Signal[IO, FooConfig]`（单次读取用 `cfg.get`，监听变更流用 `cfg.discrete`）。
   - 无需配置段的模块：`object FooModule extends GrootModule[FooService, Unit]`。
 - **持久化边界**：所有跨重启状态统一通过 `ctx.kv`（`KvService`，键名加 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）持久化，禁止新增散落的自定义 JSON 或独立 SQLite 状态库。
+- **参数与统一校验**：优先使用 `param[...]`（标量、Scala 3 `enum`、`Option[...]`、`List[...]` / `Vector[...]` 均原生支持，直接在块内写 `default`、`minimum`/`maximum`、`minLength`/`maxLength`、`pattern`、`constraint`），仅在载荷较大（脚本、文件内容、Markdown 正文、K8s 清单、任意嵌套 JSON）或需通过 CLI stdin 传入敏感凭据时才使用 `body[A]` / `body.text`。`body[A]` 会自动运行 `Validator[A]` 注解校验（`@nonBlank`、`@range`、`@duration`、`@nonNegativeDuration`、`@contract` 等，支持 `Option` 与集合元素），禁止在模块内重复手写静态字段或时长正则校验（仅保留依赖运行时动态状态的校验、解析转换器或 `413` 容量保护）。
 - **HTTP 与错误映射**：外部 HTTP 调用统一复用 `ctx.http`（`ServerContext` 全局共享的虚拟线程 `HttpClient`）及 `groot.core.http.JdkHttp` 辅助方法；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
 
 ## 标准模块骨架

@@ -14,12 +14,6 @@ object FsModule extends GrootModule[FsService, FsConfig]("fs", FsConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FsConfig]): Resource[IO, FsService] =
     Resource.pure(new FsService(cfg.get))
 
-  private def enumCodec[A: JsonModel]: ParamCodec[A] = ParamCodec.scalar { value =>
-    JsonModel[A].decoder.decodeJson(Json.fromString(value)).left.map(_.message)
-  }
-  private given ParamCodec[FileEncoding] = enumCodec[FileEncoding]
-  private given ParamCodec[WriteMode] = enumCodec[WriteMode]
-
   override def routes(service: FsService): CommandsScope ?=> Unit = commands("fs") {
     description("Read and manage files on the server using absolute paths")
     exposeOn(graaljs)

@@ -106,14 +106,36 @@ object TelegramModule extends GrootModule[TelegramService, TelegramConfig]("tele
 
     command[TelegramMessage]("photo") {
       description("Send a photo from a local file path, HTTPS URL or Telegram file_id")
-      val input = body[MediaSendRequest]("Local file path / URL / file_id, optional chatId, caption and parseMode")
-      handle { service.sendPhoto(input.value) }
+      val source = param[String]("source", "Local file path, HTTPS URL or Telegram file_id") { minLength(1) }
+      val chatId = param[Option[String]]("chatId", "Optional target chatId")
+      val caption = param[Option[String]]("caption", "Optional caption (up to 1024 characters)")
+      val parseMode = param[ParseMode]("parseMode", "Caption parse mode: plain, markdown, markdownv2 or html") { default(ParseMode.plain) }
+      val filename = param[Option[String]]("filename", "Optional custom upload filename")
+      val replyToMessageId = param[Option[Long]]("replyToMessageId", "Optional message_id to reply to")
+      val messageThreadId = param[Option[Long]]("messageThreadId", "Optional forum topic thread ID")
+      val disableNotification = param[Boolean]("disableNotification", "Send silently without notification sound") { default(false) }
+      handle {
+        service.sendPhoto(
+          MediaSendRequest(source.value, chatId.value, caption.value, parseMode.value, filename.value, replyToMessageId.value, messageThreadId.value, disableNotification.value)
+        )
+      }
     }
 
     command[TelegramMessage]("document") {
       description("Send a document or arbitrary file from a local file path, HTTPS URL or Telegram file_id")
-      val input = body[MediaSendRequest]("Local file path / URL / file_id, optional chatId, caption, custom filename and parseMode")
-      handle { service.sendDocument(input.value) }
+      val source = param[String]("source", "Local file path, HTTPS URL or Telegram file_id") { minLength(1) }
+      val chatId = param[Option[String]]("chatId", "Optional target chatId")
+      val caption = param[Option[String]]("caption", "Optional caption (up to 1024 characters)")
+      val parseMode = param[ParseMode]("parseMode", "Caption parse mode: plain, markdown, markdownv2 or html") { default(ParseMode.plain) }
+      val filename = param[Option[String]]("filename", "Optional custom upload filename")
+      val replyToMessageId = param[Option[Long]]("replyToMessageId", "Optional message_id to reply to")
+      val messageThreadId = param[Option[Long]]("messageThreadId", "Optional forum topic thread ID")
+      val disableNotification = param[Boolean]("disableNotification", "Send silently without notification sound") { default(false) }
+      handle {
+        service.sendDocument(
+          MediaSendRequest(source.value, chatId.value, caption.value, parseMode.value, filename.value, replyToMessageId.value, messageThreadId.value, disableNotification.value)
+        )
+      }
     }
 
     command[FileDownloadResult]("download") {

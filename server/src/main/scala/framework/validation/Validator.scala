@@ -22,6 +22,7 @@ final class maxDouble(value: Double) extends contract[Double](v => v.isFinite &&
 final class nonBlank extends contract[String](Contracts.nonBlank, "must not be blank")
 final class pattern(regex: String) extends contract[String](s => s != null && s.matches(regex), s"must match /$regex/")
 final class duration extends contract[String](Contracts.isDuration, "must be a positive duration (e.g. 500ms, 30s, 1h)")
+final class nonNegativeDuration extends contract[String](Contracts.isNonNegativeDuration, "must be a non-negative duration (e.g. 0ms, 500ms, 30s, 1h)")
 final class hostAddress extends contract[String](Contracts.isHost, "must be a valid IP or hostname")
 final class httpUrl extends contract[String](Contracts.isHttpUrl, "must be an absolute http(s) URL")
 
@@ -124,3 +125,15 @@ object Validator:
       private lazy val resolved = branches.map(_())
       def validateIssues(value: A, path: String): Vector[ValidationIssue] =
         resolved(mirror.ordinal(value)).validateIssues(value, path)
+
+/** Resolves an explicit `Validator[A]`, auto-derives one for product/sum types, or falls back to `Validator.noop`. */
+final class BodyValidator[A](val validator: Validator[A])
+
+object BodyValidator:
+  inline given [A]: BodyValidator[A] = BodyValidator(
+    scala.compiletime.summonFrom {
+      case v: Validator[A] => v
+      case m: Mirror.Of[A] => Validator.derived[A](using m)
+      case _               => Validator.noop[A]
+    }
+  )

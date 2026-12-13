@@ -92,8 +92,18 @@ object KubeModule extends GrootModule[KubeService, KubeConfig]("kube", KubeConfi
 
       command[PortForwardInfo]("start") {
         description("Start a managed Kubernetes port-forward to a pod, service or deployment and return the bound localPort")
-        val input = body[PortForwardStartRequest]("Target resource (e.g. svc/radicale, pod/redis-0), remotePort, optional namespace, localPort, address, context and name")
-        handle { service.portForwardStart(input.value) }
+        val target = param[String]("target", "Target resource (e.g. svc/radicale, pod/redis-0, deploy/web)") { minLength(1) }
+        val remotePort = param[Int]("remotePort", "Target remote port (1..65535)") { minimum(1); maximum(65535) }
+        val namespace = param[String]("namespace", "Kubernetes namespace") { default("default"); minLength(1) }
+        val localPort = param[Option[Int]]("localPort", "Optional local port to bind (0 or omitted picks a free port)")
+        val address = param[String]("address", "Local bind address") { default("127.0.0.1"); minLength(1) }
+        val context = param[Option[String]]("context", "Optional kubeconfig context override")
+        val name = param[Option[String]]("name", "Optional friendly tunnel name")
+        handle {
+          service.portForwardStart(
+            PortForwardStartRequest(target.value, remotePort.value, namespace.value, localPort.value, address.value, context.value, name.value)
+          )
+        }
       }
 
       command[Vector[PortForwardInfo]]("list") {

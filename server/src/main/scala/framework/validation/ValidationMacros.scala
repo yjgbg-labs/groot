@@ -94,6 +94,24 @@ private[validation] object ValidationMacros:
                   else
                     fieldTpe match
                       case AppliedType(_, List(elemTpe))
+                          if (fieldTpe <:< TypeRepr.of[Option[Any]]) && (elemTpe <:< c.fTpe) =>
+                        '{
+                          val inst = $instExpr
+                          (v: ft, fPath: String) =>
+                            v.asInstanceOf[Option[f]].iterator.flatMap { item =>
+                              Validator.evalContract[f](inst, item, fPath, $srcExpr)
+                            }.toVector
+                        }
+                      case AppliedType(_, List(elemTpe))
+                          if (fieldTpe <:< TypeRepr.of[Option[Any]]) && (elemTpe =:= intTpe) && (c.fTpe =:= longTpe) =>
+                        '{
+                          val inst = $instExpr.asInstanceOf[contract[Long]]
+                          (v: ft, fPath: String) =>
+                            v.asInstanceOf[Option[Int]].iterator.flatMap { item =>
+                              Validator.evalContract[Long](inst, item.toLong, fPath, $srcExpr)
+                            }.toVector
+                        }
+                      case AppliedType(_, List(elemTpe))
                           if (fieldTpe <:< TypeRepr.of[Iterable[Any]]) && (elemTpe <:< c.fTpe) =>
                         '{
                           val inst = $instExpr

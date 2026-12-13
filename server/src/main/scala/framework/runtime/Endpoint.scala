@@ -21,5 +21,6 @@ object Endpoint:
       name: String,
       location: InputLocation,
       schema: SchemaNode,
-      bodyMediaType: Option[String]
+      bodyMediaType: Option[String],
+      required: Boolean = true
   )

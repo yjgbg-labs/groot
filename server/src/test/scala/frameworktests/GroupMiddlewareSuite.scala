@@ -85,7 +85,7 @@ class GroupMiddlewareSuite extends CatsEffectSuite:
         original.decoder(cursor)
       }
     val app = httpApp { commands("users") {
-      val input = body[CreateUser](using counted, summon[CommandsScope])("User payload")
+      val input = body[CreateUser](using counted, summon, summon)("User payload")
       middleware { next =>
         IO { assert(input.value.active); seen.incrementAndGet() } *> next
       }

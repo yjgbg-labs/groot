@@ -4,7 +4,7 @@ import cats.effect.{IO, Resource}
 import cats.effect.kernel.Resource.ExitCase
 import cats.effect.std.Mutex
 import cats.syntax.all.*
-import groot.core.graaljs.{InvalidGraalTask, Validation}
+import framework.validation.Contracts
 import java.io.{ByteArrayOutputStream, InputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, InvalidPathException, Path}
@@ -86,8 +86,8 @@ private[shell] object ShellExecutor:
   val maxBytes = 64 * 1024
 
   def duration(value: String): FiniteDuration =
-    try Validation.durationMs("timeout", value).millis
-    catch case error: InvalidGraalTask => throw ShellFailure("invalid_shell", error.getMessage)
+    try Contracts.parseDuration(value)
+    catch case error: IllegalArgumentException => throw ShellFailure("invalid_shell", error.getMessage)
 
   private case class Connection(directory: Path, target: String, idleSeconds: Long, executable: String, mutex: Mutex[IO]):
     private val base = Vector(executable, "-T", "-S", directory.resolve("control.sock").toString.replace("%", "%%"),

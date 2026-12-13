@@ -33,9 +33,15 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
         case _ => failed(body)
     }
 
+    def nameParam(paramName: String, desc: String)(using framework.rpc.CommandsScope): Input[String] =
+      param[String](paramName, desc) { pattern(ChromeValidation.NamePattern) }
+
     command[ChromeUpgradeResult]("upgrade") {
       description("Download and atomically activate Google Chrome for Testing under chrome.home/runtime (preferred over system browsers)")
-      val channel = param[String]("channel", "Release channel: Stable, Beta, Dev or Canary") { default("Stable") }
+      val channel = param[String]("channel", "Release channel: Stable, Beta, Dev or Canary") {
+        default("Stable")
+        constraint("Must be Stable, Beta, Dev or Canary")(c => Set("stable", "beta", "dev", "canary")(c.trim.toLowerCase(java.util.Locale.ROOT)))
+      }
       val force = param[Boolean]("force", "Re-download and reinstall even when the target version is already active") { default(false) }
       handle { service.upgrade(channel.value, force.value) }
     }
@@ -43,10 +49,13 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
     commands("instance") {
       command[ChromeInstance]("start") {
         description("Start or reuse a named persistent profile; stop before changing its display mode or extraArgs")
-        val name = param[String]("instanceName", "Persistent instance name")
+        val name = nameParam("instanceName", "Persistent instance name")
         val kiosk = param[Boolean]("kiosk", "Full-screen kiosk window; incompatible with headless") { default(false) }
         val headless = param[Boolean]("headless", "Run without a graphical window") { default(false) }
-        val args = param[List[String]]("extraArgs", "Additional Chrome switches, each --flag or --flag=value; appended after defaults. Profile, debugging and mode flags are managed") { default(List.empty[String]) }
+        val args = param[List[String]]("extraArgs", "Additional Chrome switches, each --flag or --flag=value; appended after defaults. Profile, debugging and mode flags are managed") {
+          default(List.empty[String])
+          constraint("Each extraArgs entry must be an unmanaged --flag or --flag=value (<= 128 args, <= 65536 chars)")(ChromeValidation.isValidExtraArgs)
+        }
         handle { service.start(name.value, kiosk.value, headless.value, args.value.toVector) }
       }
       command[Vector[ChromeInstance]]("list") {
@@ -55,20 +64,20 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
       }
       command[ChromeInstance]("stop") {
         description("Close an instance and its tabs while retaining cookies and profile data")
-        val name = param[String]("instanceName", "Instance name")
+        val name = nameParam("instanceName", "Instance name")
         handle { service.stop(name.value) }
       }
       command[Boolean]("purge") {
         description("Stop an instance and permanently remove its profile and metadata; false if absent")
-        val name = param[String]("instanceName", "Instance name")
+        val name = nameParam("instanceName", "Instance name")
         handle { service.purge(name.value) }
       }
     }
     commands("tab") {
-      val name = param[String]("instanceName", "Running instance name")
+      val name = nameParam("instanceName", "Running instance name")
       command[ChromeTab]("new") {
         description("Create a named tab; names must be unique within the instance")
-        val tab = param[String]("tabName", "New tab name")
+        val tab = nameParam("tabName", "New tab name")
         val url = param[String]("url", "Initial URL") { default("about:blank") }
         handle { service.newTab(name.value, tab.value, url.value) }
       }
@@ -78,37 +87,43 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
       }
       command[Boolean]("delete") {
         description("Close a named tab; false if absent")
-        val tab = param[String]("tabName", "Tab name")
+        val tab = nameParam("tabName", "Tab name")
         handle { service.deleteTab(name.value, tab.value) }
       }
       command[Unit]("activate") {
         description("Bring a named tab to the foreground")
-        val tab = param[String]("tabName", "Tab name")
+        val tab = nameParam("tabName", "Tab name")
         handle { service.page(name.value, tab.value, 10000)(_.activate) }
       }
     }
     command[Vector[ChromeCookie]]("cookies") {
       description("Read cookies, including HttpOnly, for the exact domain and its subdomains")
-      val name = param[String]("instanceName", "Running instance name")
-      val domain = param[String]("domain", "Hostname without scheme, path or port")
+      val name = nameParam("instanceName", "Running instance name")
+      val domain = param[String]("domain", "Hostname without scheme, path or port") { minLength(1); maxLength(255) }
       handle { service.cookies(name.value, domain.value) }
     }
     commands("page") {
-      val name = param[String]("instanceName", "Running instance name")
-      val tab = param[String]("tabName", "Tab name")
+      val name = nameParam("instanceName", "Running instance name")
+      val tab = nameParam("tabName", "Tab name")
       val timeoutMs = param[Int]("timeoutMs", "Total operation timeout, including waiting for the instance") { default(30000); minimum(1); maximum(120000) }
       def onPage[A](f: ChromePage => cats.effect.IO[A])(using RequestContext): cats.effect.IO[A] =
         service.page(name.value, tab.value, timeoutMs.value)(f)
       command[PageInfo]("goto") {
         description("Navigate and wait for commit, domcontentloaded or load")
-        val url = param[String]("url", "Destination URL")
-        val wait = param[String]("waitUntil", "commit, domcontentloaded or load") { default("domcontentloaded") }
+        val url = param[String]("url", "Destination URL") { minLength(1) }
+        val wait = param[String]("waitUntil", "commit, domcontentloaded or load") {
+          default("domcontentloaded")
+          constraint("Must be commit, domcontentloaded or load")(Set("commit", "domcontentloaded", "load").contains)
+        }
         handle { onPage(_.goto(url.value, wait.value)) }
       }
       command[PageSnapshot]("snapshot") {
         description("Read a tree with parent refs, DOM types and click hints; format=text is compact, interactiveOnly filters controls. Each snapshot replaces refs")
         val limit = param[Int]("maxNodes", "Maximum returned nodes") { default(1000); minimum(1); maximum(5000) }
-        val format = param[String]("format", "json returns nodes; text returns a compact tree in text with an empty nodes array") { default("json") }
+        val format = param[String]("format", "json returns nodes; text returns a compact tree in text with an empty nodes array") {
+          default("json")
+          constraint("Must be json or text")(Set("json", "text").contains)
+        }
         val interactive = param[Boolean]("interactiveOnly", "Only controls and elements Chromium identifies as clickable; limits apply after filtering") { default(false) }
         handle { onPage(_.snapshot(limit.value, format.value, interactive.value)) }
       }
@@ -164,7 +179,10 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
         val frame = param[Option[String]]("frameId", "Optional frame ID")
         val text = param[Option[String]]("text", "Text contained in the frame body")
         val url = param[Option[String]]("url", "Exact frame URL")
-        val state = param[String]("state", "visible, hidden, attached or detached") { default("visible") }
+        val state = param[String]("state", "visible, hidden, attached or detached") {
+          default("visible")
+          constraint("Must be visible, hidden, attached or detached")(Set("visible", "hidden", "attached", "detached").contains)
+        }
         handle { onPage(_.waitFor(target.value, frame.value, text.value, url.value, state.value)) }
       }
       command[Json]("evaluate") {
@@ -174,7 +192,10 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
       }
       command[PageInfo]("reload") {
         description("Reload and wait for the new document")
-        val wait = param[String]("waitUntil", "commit, domcontentloaded or load") { default("domcontentloaded") }
+        val wait = param[String]("waitUntil", "commit, domcontentloaded or load") {
+          default("domcontentloaded")
+          constraint("Must be commit, domcontentloaded or load")(Set("commit", "domcontentloaded", "load").contains)
+        }
         handle { onPage(_.reload(wait.value)) }
       }
       for (action, delta) <- Vector("back" -> -1, "forward" -> 1) do command[PageInfo](action) {

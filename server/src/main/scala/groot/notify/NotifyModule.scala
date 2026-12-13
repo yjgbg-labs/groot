@@ -4,6 +4,7 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import framework.validation.Contracts
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
 
@@ -53,8 +54,15 @@ object NotifyModule extends GrootModule[(NotifyService, NotifyTriggerManager), N
       command[NotifyTrigger]("at") {
         description("Schedule a one-shot reminder at an ISO-8601 timestamp or relative duration (e.g. +10m), implemented as a delayed notify.when")
         val sessionId = param[String]("sessionId", "Target session ID (implicitly supplied by session-bound clients)") { minLength(1) }
-        val input = body[NotifyAtRequest]("Target timestamp/relative duration and reminder message")
-        handle { manager.at(sessionId.value, input.value) }
+        val at = param[String]("at", "Target ISO-8601 timestamp or relative duration (e.g. +10m)") {
+          minLength(1)
+          constraint("Must not be blank")(Contracts.nonBlank)
+        }
+        val message = param[String]("message", "Reminder message text") {
+          minLength(1)
+          constraint("Must not be blank")(Contracts.nonBlank)
+        }
+        handle { manager.at(sessionId.value, NotifyAtRequest(at.value, message.value)) }
       }
       command[List[NotifyTrigger]]("list") {
         description("List notify.when / notify.at triggers")

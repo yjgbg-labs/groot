@@ -100,8 +100,17 @@ object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]
       }
       command[CloudflareActionAck]("purgeCache") {
         description("Purge Cloudflare edge cache (purgeEverything or selective files/hosts/prefixes/tags)")
-        val input = body[PurgeCacheRequest]("Target zone (optional) and purgeEverything or selective cache keys")
-        handle { service.zonePurgeCache(input.value) }
+        val zone = param[Option[String]]("zone", "Domain name or zoneId; defaults to active default zone")
+        val purgeEverything = param[Boolean]("purgeEverything", "Purge all cached assets in the zone") { default(false) }
+        val files = param[Vector[String]]("files", "Exact URLs to purge")
+        val hosts = param[Vector[String]]("hosts", "Hostnames to purge")
+        val prefixes = param[Vector[String]]("prefixes", "URL prefixes to purge")
+        val tags = param[Vector[String]]("tags", "Cache-Tag values to purge")
+        handle {
+          service.zonePurgeCache(
+            PurgeCacheRequest(zone.value, purgeEverything.value, files.value, hosts.value, prefixes.value, tags.value)
+          )
+        }
       }
     }
 
@@ -117,18 +126,52 @@ object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]
       }
       command[DnsUpsertResult]("upsert") {
         description("Idempotently create or update a single DNS record matching (name, recordType)")
-        val input = body[DnsMutationRequest]("Record name ('@', relative subdomain or FQDN), recordType, content, proxied, ttl, priority and comment")
-        handle { service.dnsUpsert(input.value) }
+        val name = param[String]("name", "Record name ('@', relative subdomain or FQDN)") { minLength(1) }
+        val recordType = param[String]("recordType", "DNS record type (e.g. A, AAAA, CNAME, TXT, MX)") { minLength(1) }
+        val content = param[String]("content", "DNS record target/content") { minLength(1) }
+        val zone = param[Option[String]]("zone", "Optional domain name or zoneId")
+        val proxied = param[Boolean]("proxied", "Proxy traffic through Cloudflare") { default(false) }
+        val ttl = param[Int]("ttl", "TTL in seconds (1 = automatic)") { default(1); minimum(1) }
+        val priority = param[Option[Int]]("priority", "Optional priority for MX/SRV records")
+        val comment = param[Option[String]]("comment", "Optional record comment")
+        handle {
+          service.dnsUpsert(
+            DnsMutationRequest(name.value, recordType.value, content.value, zone.value, proxied.value, ttl.value, priority.value, comment.value)
+          )
+        }
       }
       command[DnsRecord]("create") {
         description("Create a new DNS record (allows multiple records sharing the same name and type)")
-        val input = body[DnsMutationRequest]("Record name ('@', relative subdomain or FQDN), recordType, content, proxied, ttl, priority and comment")
-        handle { service.dnsCreate(input.value) }
+        val name = param[String]("name", "Record name ('@', relative subdomain or FQDN)") { minLength(1) }
+        val recordType = param[String]("recordType", "DNS record type (e.g. A, AAAA, CNAME, TXT, MX)") { minLength(1) }
+        val content = param[String]("content", "DNS record target/content") { minLength(1) }
+        val zone = param[Option[String]]("zone", "Optional domain name or zoneId")
+        val proxied = param[Boolean]("proxied", "Proxy traffic through Cloudflare") { default(false) }
+        val ttl = param[Int]("ttl", "TTL in seconds (1 = automatic)") { default(1); minimum(1) }
+        val priority = param[Option[Int]]("priority", "Optional priority for MX/SRV records")
+        val comment = param[Option[String]]("comment", "Optional record comment")
+        handle {
+          service.dnsCreate(
+            DnsMutationRequest(name.value, recordType.value, content.value, zone.value, proxied.value, ttl.value, priority.value, comment.value)
+          )
+        }
       }
       command[DnsRecord]("update") {
         description("Update an existing DNS record by recordId")
-        val input = body[DnsUpdateRequest]("Target recordId and updated DNS record fields")
-        handle { service.dnsUpdate(input.value) }
+        val recordId = param[String]("recordId", "Target DNS record ID") { minLength(1) }
+        val name = param[String]("name", "Record name ('@', relative subdomain or FQDN)") { minLength(1) }
+        val recordType = param[String]("recordType", "DNS record type (e.g. A, AAAA, CNAME, TXT, MX)") { minLength(1) }
+        val content = param[String]("content", "DNS record target/content") { minLength(1) }
+        val zone = param[Option[String]]("zone", "Optional domain name or zoneId")
+        val proxied = param[Boolean]("proxied", "Proxy traffic through Cloudflare") { default(false) }
+        val ttl = param[Int]("ttl", "TTL in seconds (1 = automatic)") { default(1); minimum(1) }
+        val priority = param[Option[Int]]("priority", "Optional priority for MX/SRV records")
+        val comment = param[Option[String]]("comment", "Optional record comment")
+        handle {
+          service.dnsUpdate(
+            DnsUpdateRequest(recordId.value, name.value, recordType.value, content.value, zone.value, proxied.value, ttl.value, priority.value, comment.value)
+          )
+        }
       }
       command[CloudflareActionAck]("delete") {
         description("Delete a DNS record by recordId or unique (name, recordType)")

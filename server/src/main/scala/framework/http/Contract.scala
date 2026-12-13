@@ -3,6 +3,7 @@ package framework.http
 import cats.effect.IO
 import framework.Client
 import framework.model.Schema
+import framework.validation.Validator
 import io.circe.Json
 
 enum InputLocation:
@@ -32,14 +33,25 @@ private[framework] final case class InputSpec[A](
     constraints: Vector[Constraint[A]],
     decodeRaw: RawInput => Either[String, A],
     bodyMediaType: Option[String] = None,
-    logSkip: Boolean = false
+    logSkip: Boolean = false,
+    validator: Validator[A] = Validator.noop[A]
 ):
-  def decode(raw: RawInput): Either[FieldError, A] =
-    decodeRaw(raw).flatMap { value =>
-      constraints.find(rule => !rule.accepts(value)) match
-        case Some(rule) => Left(rule.message)
-        case None       => Right(value)
-    }.left.map(message => FieldError(location.toString.toLowerCase, name, message))
+  def decode(raw: RawInput): Either[List[FieldError], A] =
+    val loc = location.toString.toLowerCase
+    decodeRaw(raw).left.map(message => List(FieldError(loc, name, message))).flatMap { value =>
+      val issueErrors = validator.validateIssues(value).map { issue =>
+        val fieldName =
+          if location == InputLocation.Body then (if issue.path.isEmpty then name else issue.path)
+          else if issue.path.isEmpty then name
+          else s"$name.${issue.path}"
+        FieldError(loc, fieldName, issue.message)
+      }.toList
+      if issueErrors.nonEmpty then Left(issueErrors)
+      else
+        constraints.find(rule => !rule.accepts(value)) match
+          case Some(rule) => Left(List(FieldError(loc, name, rule.message)))
+          case None       => Right(value)
+    }
 
 private[framework] final case class ResponseSpec(
     key: ResponseKey[?],

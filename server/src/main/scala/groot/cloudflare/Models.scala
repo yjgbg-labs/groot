@@ -246,11 +246,11 @@ final case class WorkerDeployResult(
 ) derives JsonModel
 
 final case class WorkerSecretPutRequest(
-    workerName: String,
-    secretName: String,
-    secretValue: String,
+    @nonBlank workerName: String,
+    @nonBlank secretName: String,
+    @nonBlank secretValue: String,
     accountId: Option[String] = None
-) derives JsonModel
+) derives JsonModel, Validator
 
 final case class D1DatabaseSummary(
     uuid: String,
@@ -262,11 +262,11 @@ final case class D1DatabaseSummary(
 ) derives JsonModel
 
 final case class D1QueryRequest(
-    database: String,
-    sql: String,
+    @nonBlank database: String,
+    @nonBlank sql: String,
     params: Vector[Json] = Vector.empty,
     accountId: Option[String] = None
-) derives JsonModel
+) derives JsonModel, Validator
 
 final case class D1StatementResult(
     results: Vector[Json] = Vector.empty,
