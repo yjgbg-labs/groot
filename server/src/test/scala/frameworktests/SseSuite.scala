@@ -7,7 +7,7 @@ import fs2.Stream
 import io.circe.Json
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.http4s.headers.`Content-Type`
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.{typeCheckErrors, typeChecks}
@@ -83,7 +83,7 @@ class SseSuite extends CatsEffectSuite:
         server { port(0) }
         command[SSE[PlainText]]("events") { handle { IO.pure(SSE(source)) } }
       }
-      (app.resource, EmberClientBuilder.default[IO].build).tupled.use { (server, client) =>
+      (app.resource, JdkHttp.http4sClientResource()).tupled.use { (server, client) =>
         val uri = Uri.unsafeFromString(s"http://127.0.0.1:${server.address.getPort}/events")
         // Close rather than draining an infinite response for connection reuse.
         val req = Request[IO](Method.GET, uri).putHeaders(Header.Raw(CIString("Connection"), "close"))

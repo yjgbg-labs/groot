@@ -1,7 +1,6 @@
 package groot.chrome
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -14,24 +13,15 @@ object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", C
 
   override def routes(service: ChromeService): CommandsScope ?=> Unit = commands("chrome") {
     description("Manage named Linux Chromium instances, tabs and pages through persistent CDP connections")
-    val invalid = response.json[ErrorBody](400) { description("Invalid Chrome arguments") }
-    val missing = response.json[ErrorBody](404) { description("Unknown instance, tab or frame") }
-    val conflict = response.json[ErrorBody](409) { description("Stopped instance, duplicate name, stale reference or incompatible state") }
-    val large = response.json[ErrorBody](413) { description("Browser result exceeds its limit") }
-    val failed = response.json[ErrorBody](502) { description("Chrome protocol, navigation, script or action failed") }
-    val unavailable = response.json[ErrorBody](503) { description("Chrome executable or display unavailable") }
-    val timeout = response.json[ErrorBody](504) { description("Browser operation timed out") }
-    recover { case e: ChromeFailure =>
-      val body = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_chrome" => invalid(body)
-        case "chrome_not_found" => missing(body)
-        case "chrome_conflict" | "chrome_stopped" | "chrome_stale_ref" => conflict(body)
-        case "chrome_limit" => large(body)
-        case "chrome_unavailable" => unavailable(body)
-        case "chrome_timeout" => timeout(body)
-        case _ => failed(body)
-    }
+    errorResponses(
+      400 -> "Invalid Chrome arguments",
+      404 -> "Unknown instance, tab or frame",
+      409 -> "Stopped instance, duplicate name, stale reference or incompatible state",
+      413 -> "Browser result exceeds its limit",
+      502 -> "Chrome protocol, navigation, script or action failed",
+      503 -> "Chrome executable or display unavailable",
+      504 -> "Browser operation timed out"
+    ) { case e: ChromeFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[ChromeUpgradeResult]("upgrade") {
       description("Download and atomically activate Google Chrome for Testing under chrome.home/runtime (preferred over system browsers)")

@@ -1,7 +1,6 @@
 package groot.telegram
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -16,29 +15,17 @@ object TelegramModule extends GrootModule[TelegramService, TelegramConfig]("tele
     description("Send, edit, pin and receive Telegram Bot messages, upload/download media, manage known chats and call Bot API methods")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid Telegram parameter, missing target chatId or bad request") }
-    val unauth = response.json[ErrorBody](401) { description("Telegram bot token missing or unauthorized") }
-    val forbidden = response.json[ErrorBody](403) { description("Bot blocked by user or lacks chat permission") }
-    val missing = response.json[ErrorBody](404) { description("Telegram chat, message, file or method not found") }
-    val conflict = response.json[ErrorBody](409) { description("Telegram state conflict (e.g. active webhook blocking getUpdates)") }
-    val large = response.json[ErrorBody](413) { description("Upload file or Telegram response exceeds configured byte limit") }
-    val rateLimited = response.json[ErrorBody](429) { description("Telegram Bot API rate limit exceeded") }
-    val upstream = response.json[ErrorBody](502) { description("Telegram Bot API upstream error") }
-    val timedOut = response.json[ErrorBody](504) { description("Telegram Bot API request timed out") }
-
-    recover { case e: TelegramFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_telegram"         => invalid(b)
-        case "telegram_unauthenticated" => unauth(b)
-        case "telegram_forbidden"       => forbidden(b)
-        case "telegram_not_found"       => missing(b)
-        case "telegram_conflict"        => conflict(b)
-        case "telegram_limit"           => large(b)
-        case "telegram_rate_limited"    => rateLimited(b)
-        case "telegram_timeout"         => timedOut(b)
-        case _                          => upstream(b)
-    }
+    errorResponses(
+      400 -> "Invalid Telegram parameter, missing target chatId or bad request",
+      401 -> "Telegram bot token missing or unauthorized",
+      403 -> "Bot blocked by user or lacks chat permission",
+      404 -> "Telegram chat, message, file or method not found",
+      409 -> "Telegram state conflict (e.g. active webhook blocking getUpdates)",
+      413 -> "Upload file or Telegram response exceeds configured byte limit",
+      429 -> "Telegram Bot API rate limit exceeded",
+      502 -> "Telegram Bot API upstream error",
+      504 -> "Telegram Bot API request timed out"
+    ) { case e: TelegramFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[BotProfile]("login") {
       exposeOn(cli)

@@ -1,10 +1,14 @@
 package groot.notify
 
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Ref, Resource}
+import cats.effect.std.Mutex
 import cats.syntax.all.*
+import framework.model.JsonModel
 import groot.core.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
+import groot.core.kv.{KvLimit, KvService}
 import groot.schedule.{JobState, RetryPolicy, ScheduleBackend, ScheduledItem, Scheduler, Validation => ScheduleValidation}
 import io.circe.Json
+import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -12,9 +16,9 @@ import java.time.{Duration => JDuration, Instant, OffsetDateTime, ZonedDateTime}
 import java.util.{HexFormat, UUID}
 import org.graalvm.polyglot.Source
 
-/** Session trigger manager backed directly by a dedicated `groot.schedule.Scheduler` instance. */
+/** Session trigger manager backed directly by `KvService` (`notify:trigger:<id>`) and a dedicated `Scheduler`. */
 final class NotifyTriggerManager private (
-    store: NotifyTriggerStore,
+    store: NotifyTriggerManager.TriggerStore,
     notifyService: NotifyService,
     graaljs: GraalManager,
     val scheduler: Scheduler,
@@ -51,7 +55,7 @@ final class NotifyTriggerManager private (
       }
       firstRunAt = Option.when(delayMs > 0L)(now.plusMillis(delayMs).toString)
       expiresAt = timeoutText.map(t => now.plusMillis(parsePositiveDurationMs("timeout", t)).toString)
-      stored = StoredTrigger(
+      draft = StoredTrigger(
         id = NotifyTriggerManager.triggerId(),
         sessionId = cleanSession,
         cwd = cleanCwd,
@@ -67,15 +71,15 @@ final class NotifyTriggerManager private (
         expiresAt = expiresAt,
         status = "active"
       )
-      _ <- scheduler.mutate() {
+      stored <- scheduler.mutate() {
         for
           latestCfg <- config
           active <- store.active
           _ <- IO.raiseWhen(active.size >= latestCfg.maxActiveTriggers)(
             NotifyFailure("notify_busy", s"Too many active notify triggers (limit ${latestCfg.maxActiveTriggers})")
           )
-          _ <- store.insert(stored)
-        yield ()
+          saved <- store.insert(draft)
+        yield saved
       }
     yield NotifyTriggerManager.toPublic(stored, running = false, now = now)
 
@@ -115,7 +119,7 @@ final class NotifyTriggerManager private (
         store.get(id).flatMap {
           case None => IO.raiseError(NotifyFailure("notify_not_found", s"No notify trigger named $id"))
           case Some(existing) if existing.status != "active" => IO.pure(existing)
-          case Some(existing) =>
+          case Some(_) =>
             store.update(id)(_.copy(status = "cancelled")).flatMap(IO.fromOption(_)(NotifyFailure("notify_not_found", s"No notify trigger named $id")))
         }
       }
@@ -127,6 +131,7 @@ final class NotifyTriggerManager private (
     catch case e: Exception => throw NotifyFailure("invalid_notify", e.getMessage)
 
 object NotifyTriggerManager:
+  val KeyPrefix = "notify:trigger:"
   val defaultEvery = "15s"
   val defaultDelay = "0ms"
   val defaultCpu = "2s"
@@ -134,12 +139,87 @@ object NotifyTriggerManager:
   val defaultDeliveryRetry: RetryPolicy = RetryPolicy(maxRetries = 3, delay = "500ms", backoff = 2, maxDelay = "5s")
   val maxCodeBytes: Int = 1024 * 1024
   val maxActiveTriggers = 256
+  private val maxTerminalHistory = 200
 
   private val nonNegativeDuration = "^(\\d+)(ms|s|m|h|d)$".r
   private val durationUnits = Map("ms" -> 1L, "s" -> 1000L, "m" -> 60000L, "h" -> 3600000L, "d" -> 86400000L)
   private val relativeDuration = "^\\+(\\d+)(ms|s|m|h|d)$".r
 
   def triggerId(): String = s"ntf_${UUID.randomUUID().toString.replace("-", "")}"
+
+  private[notify] final class TriggerStore(kv: KvService, mutex: Mutex[IO], seqRef: Ref[IO, Long]):
+    private val model = JsonModel[StoredTrigger]
+    private def key(id: String): String = s"$KeyPrefix$id"
+    private def decode(raw: String): StoredTrigger =
+      parse(raw).flatMap(model.decoder.decodeJson).fold(throw _, identity)
+
+    private def put(t: StoredTrigger): IO[Unit] =
+      kv.putJson(key(t.id), t).adaptError {
+        case e: KvLimit => NotifyFailure("notify_limit", e.getMessage)
+      }
+
+    private def allSorted: IO[Vector[StoredTrigger]] =
+      kv.list(KeyPrefix).map { entries =>
+        entries.valuesIterator.map(decode).toVector.sortBy(t => (t.seq, t.createdAt, t.id))
+      }
+
+    def insert(trigger: StoredTrigger): IO[StoredTrigger] = mutex.lock.surround {
+      for
+        seq <- seqRef.modify(s => (s + 1L, s + 1L))
+        withSeq = trigger.copy(seq = seq)
+        _ <- put(withSeq)
+        all <- allSorted
+        terminals = all.filter(_.status != "active")
+        _ <- if terminals.size > maxTerminalHistory then
+          terminals.take(terminals.size - maxTerminalHistory).traverse_(old => kv.clear(key(old.id)))
+        else IO.unit
+      yield withSeq
+    }
+
+    def update(id: String)(f: StoredTrigger => StoredTrigger): IO[Option[StoredTrigger]] = mutex.lock.surround {
+      kv.decodeJson[StoredTrigger](key(id)).flatMap {
+        case Some(Right(current)) =>
+          val next = f(current)
+          put(next).as(Some(next))
+        case Some(Left(err)) =>
+          IO.raiseError(NotifyFailure("invalid_notify", s"Corrupt trigger $id: $err"))
+        case None =>
+          IO.pure(None)
+      }
+    }
+
+    def get(id: String): IO[Option[StoredTrigger]] =
+      kv.decodeJson[StoredTrigger](key(id)).flatMap {
+        case Some(Right(t))  => IO.pure(Some(t))
+        case Some(Left(err)) => IO.raiseError(NotifyFailure("invalid_notify", s"Corrupt trigger $id: $err"))
+        case None            => IO.pure(None)
+      }
+
+    def state(id: String): IO[JobState] = get(id).map(_.fold(JobState())(_.state))
+    def writeState(id: String, state: JobState): IO[Unit] = update(id)(_.copy(state = state)).void
+    def clearInFlightState(id: String): IO[Unit] =
+      update(id)(t => t.copy(state = t.state.copy(inFlight = false, nextRetryAt = None))).void
+
+    def active: IO[List[StoredTrigger]] =
+      allSorted.map(_.filter(_.status == "active").toList)
+
+    def listAll(limit: Int = 200): IO[List[StoredTrigger]] =
+      allSorted.map(_.takeRight(limit).toList)
+
+  private object TriggerStore:
+    def create(kv: KvService): IO[TriggerStore] =
+      for
+        mutex <- Mutex[IO]
+        existing <- kv.list(KeyPrefix)
+        maxSeq <- IO {
+          val model = JsonModel[StoredTrigger]
+          existing.valuesIterator.zipWithIndex.foldLeft(0L) { case (acc, (raw, idx)) =>
+            val s = parse(raw).flatMap(model.decoder.decodeJson).map(_.seq).getOrElse(0L)
+            math.max(acc, math.max(s, idx.toLong + 1L))
+          }
+        }
+        seqRef <- Ref.of[IO, Long](maxSeq)
+      yield new TriggerStore(kv, mutex, seqRef)
 
   private def definitionHash(t: StoredTrigger): String =
     val resText = t.resource.toVector.sortBy(_._1).map((k, v) => s"$k=$v").mkString(",")
@@ -194,7 +274,7 @@ object NotifyTriggerManager:
     )
 
   private final class NotifyBackend(
-      store: NotifyTriggerStore,
+      store: TriggerStore,
       notifyService: NotifyService,
       config: IO[NotifyConfig]
   ) extends ScheduleBackend:
@@ -271,10 +351,12 @@ object NotifyTriggerManager:
       graaljs: GraalManager,
       home: Path = groot.core.config.ApplicationConfig.defaultHome,
       startLoop: Boolean = true,
-      config: IO[NotifyConfig] = IO.pure(NotifyConfig())
+      config: IO[NotifyConfig] = IO.pure(NotifyConfig()),
+      kv: Option[KvService] = None
   ): Resource[IO, NotifyTriggerManager] =
+    val kvStore = kv.getOrElse(KvService.forHome(home))
     for
-      store <- NotifyTriggerStore.resource(home)
+      store <- Resource.eval(TriggerStore.create(kvStore))
       backend = new NotifyBackend(store, notifyService, config)
       scheduler <- Scheduler.withBackend(graaljs, backend, startLoop = startLoop)
     yield new NotifyTriggerManager(store, notifyService, graaljs, scheduler, config)

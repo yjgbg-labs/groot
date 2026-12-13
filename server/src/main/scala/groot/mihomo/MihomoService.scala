@@ -10,8 +10,8 @@ import java.io.{BufferedReader, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import groot.core.http.JdkHttp
 import org.http4s.client.Client
-import org.http4s.ember.client.EmberClientBuilder
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
@@ -398,7 +398,7 @@ object MihomoService:
     shellCfg: IO[groot.core.shell.ShellConfig] = IO.pure(groot.core.shell.ShellConfig())
   ): Resource[IO, MihomoService] =
     for
-      httpClient <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build
+      httpClient <- JdkHttp.http4sClientResource(requestTimeout = Some(java.time.Duration.ofSeconds(30)))
       mutex <- Resource.eval(Mutex[IO])
       cache <- Resource.eval(Ref.of[IO, Option[ApiEndpoint]](None))
     yield new MihomoService(

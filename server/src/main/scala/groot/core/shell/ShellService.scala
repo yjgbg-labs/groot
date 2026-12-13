@@ -149,17 +149,10 @@ object ShellService:
   ): Resource[IO, ShellService] = for
     directory <- Resource.eval(IO(home.toAbsolutePath.normalize()))
     kvStore = kv.getOrElse(KvService.forHome(directory))
-    _ <- Resource.make(IO.blocking {
-      Files.createDirectories(directory)
-      val channel = FileChannel.open(directory.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-      try
-        if channel.tryLock() == null then throw new IllegalStateException(s"A shell service already owns $directory")
-        channel
-      catch
-        case error: Throwable =>
-          channel.close()
-          throw error
-    })(channel => IO.blocking(channel.close()))
+    _ <- groot.core.config.FileLock.exclusive(
+      directory.resolve("serve.lock"),
+      new IllegalStateException(s"A shell service already owns $directory")
+    )
     mutex <- Resource.eval(Mutex[IO])
     service <- Resource.make(IO(new ShellService(directory, kvStore, ssh, mutex, config)))(_.close)
     _ <- Resource.eval(service.initialize(initial))

@@ -1,7 +1,6 @@
 package groot.mihomo
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -16,24 +15,14 @@ object MihomoModule extends GrootModule[MihomoService, MihomoConfig]("mihomo", M
     description("Manage the router Mihomo service, YAML configuration, static DNS hosts and runtime proxies")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid Mihomo arguments or configuration failed validation") }
-    val missing = response.json[ErrorBody](404) { description("Proxy group, backup or shell environment not found") }
-    val conflict = response.json[ErrorBody](409) { description("Non-Selector proxy group or protected external-dns host entry") }
-    val large = response.json[ErrorBody](413) { description("Configuration or controller payload exceeds size limits") }
-    val upstream = response.json[ErrorBody](502) { description("Router SSH command or Mihomo External Controller call failed") }
-    val timedOut = response.json[ErrorBody](504) { description("Router SSH command or Mihomo External Controller timed out") }
-
-    recover {
-      case error: MihomoFailure =>
-        val body = ErrorBody(error.code, error.getMessage)
-        error.code match
-          case "invalid_mihomo" | "mihomo_config_invalid" => invalid(body)
-          case "mihomo_not_found" => missing(body)
-          case "mihomo_conflict" => conflict(body)
-          case "mihomo_limit" => large(body)
-          case "mihomo_timeout" => timedOut(body)
-          case _ => upstream(body)
-    }
+    errorResponses(
+      400 -> "Invalid Mihomo arguments or configuration failed validation",
+      404 -> "Proxy group, backup or shell environment not found",
+      409 -> "Non-Selector proxy group or protected external-dns host entry",
+      413 -> "Configuration or controller payload exceeds size limits",
+      502 -> "Router SSH command or Mihomo External Controller call failed",
+      504 -> "Router SSH command or Mihomo External Controller timed out"
+    ) { case e: MihomoFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[MihomoStatus]("status") {
       description("Read systemd unit state, PID, memory usage and live Mihomo version")

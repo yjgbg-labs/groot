@@ -1,7 +1,6 @@
 package groot.github
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
@@ -21,31 +20,18 @@ object GitHubModule extends GrootModule[GitHubService, GitHubConfig]("github", G
     description("Access GitHub repositories, pull requests, issues, Actions runs, releases, notifications, search and raw REST/GraphQL APIs")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid GitHub parameters or uninferrable repository") }
-    val unauth = response.json[ErrorBody](401) { description("Not logged in to GitHub or invalid token") }
-    val forbidden = response.json[ErrorBody](403) { description("Insufficient token scopes or access denied") }
-    val missing = response.json[ErrorBody](404) { description("GitHub resource not found") }
-    val conflict = response.json[ErrorBody](409) { description("GitHub state conflict") }
-    val large = response.json[ErrorBody](413) { description("GitHub response exceeds size limit") }
-    val unprocessable = response.json[ErrorBody](422) { description("GitHub validation failed") }
-    val rateLimited = response.json[ErrorBody](429) { description("GitHub API rate limit exceeded") }
-    val upstream = response.json[ErrorBody](502) { description("GitHub API or GraphQL call failed") }
-    val timedOut = response.json[ErrorBody](504) { description("GitHub API call or device authorization timed out") }
-
-    recover { case e: GitHubFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_github" => invalid(b)
-        case "github_unauthenticated" => unauth(b)
-        case "github_forbidden" => forbidden(b)
-        case "github_not_found" => missing(b)
-        case "github_conflict" => conflict(b)
-        case "github_limit" => large(b)
-        case "github_validation" => unprocessable(b)
-        case "github_rate_limited" => rateLimited(b)
-        case "github_timeout" => timedOut(b)
-        case _ => upstream(b)
-    }
+    errorResponses(
+      400 -> "Invalid GitHub parameters or uninferrable repository",
+      401 -> "Not logged in to GitHub or invalid token",
+      403 -> "Insufficient token scopes or access denied",
+      404 -> "GitHub resource not found",
+      409 -> "GitHub state conflict",
+      413 -> "GitHub response exceeds size limit",
+      422 -> "GitHub validation failed",
+      429 -> "GitHub API rate limit exceeded",
+      502 -> "GitHub API or GraphQL call failed",
+      504 -> "GitHub API call or device authorization timed out"
+    ) { case e: GitHubFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)

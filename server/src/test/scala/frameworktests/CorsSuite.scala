@@ -9,7 +9,7 @@ import io.circe.Json
 import java.util.concurrent.atomic.AtomicInteger
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Response, Status, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
@@ -239,7 +239,7 @@ class CorsSuite extends CatsEffectSuite:
         handle { IO.pure(ok("healthy")) }
       } }
     }
-    (app.resource, EmberClientBuilder.default[IO].build).tupled.use { (server, client) =>
+    (app.resource, JdkHttp.http4sClientResource()).tupled.use { (server, client) =>
       val url = s"http://127.0.0.1:${server.address.getPort}/health"
       client.run(preflight(url, method = "GET")).use { response => IO {
         assertEquals(response.status, Status.Ok)

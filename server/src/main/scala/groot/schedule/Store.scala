@@ -50,16 +50,7 @@ class Store(val home: Path, kv: Option[KvService] = None):
     kvStore.clear(Store.stateKey(name)).void
 
   def ownership: Resource[IO, Unit] =
-    Resource.make(IO.blocking {
-      Files.createDirectories(directory)
-      val channel = FileChannel.open(directory.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-      try
-        val lock = channel.tryLock()
-        if lock == null then throw InvalidSchedule(s"A scheduler already owns $home")
-        channel
-      catch
-        case error: Throwable => channel.close(); throw error
-    })(channel => IO.blocking(channel.close())).void
+    groot.core.config.FileLock.exclusive(directory.resolve("serve.lock"), InvalidSchedule(s"A scheduler already owns $home"))
 
 object Store:
   val ConfigKey = "schedule:config"

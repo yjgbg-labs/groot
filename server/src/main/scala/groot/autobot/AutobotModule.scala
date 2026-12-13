@@ -1,7 +1,6 @@
 package groot.autobot
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -15,23 +14,14 @@ object AutobotModule extends GrootModule[AutobotService, AutobotConfig]("autobot
     description("Create, inspect, message, read transcripts of, archive and delete local Antigravity conversations (autobots) via Connect-RPC")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid autobot conversation ID, filter or request parameter") }
-    val missing = response.json[ErrorBody](404) { description("Target autobot conversation or transcript not found") }
-    val offline = response.json[ErrorBody](409) { description("Antigravity language_server daemon is offline or unreachable") }
-    val large = response.json[ErrorBody](413) { description("Prompt, message or upstream response exceeds byte limit") }
-    val upstream = response.json[ErrorBody](502) { description("Antigravity Language Server Connect-RPC error") }
-    val timedOut = response.json[ErrorBody](504) { description("Antigravity Language Server RPC timed out") }
-
-    recover { case e: AutobotFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_autobot"   => invalid(b)
-        case "autobot_not_found" => missing(b)
-        case "autobot_offline"   => offline(b)
-        case "autobot_limit"     => large(b)
-        case "autobot_timeout"   => timedOut(b)
-        case _                   => upstream(b)
-    }
+    errorResponses(
+      400 -> "Invalid autobot conversation ID, filter or request parameter",
+      404 -> "Target autobot conversation or transcript not found",
+      409 -> "Antigravity language_server daemon is offline or unreachable",
+      413 -> "Prompt, message or upstream response exceeds byte limit",
+      502 -> "Antigravity Language Server Connect-RPC error",
+      504 -> "Antigravity Language Server RPC timed out"
+    ) { case e: AutobotFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[AutobotStatusResult]("status") {
       description("Inspect live Antigravity language_server daemon discovery status, active PID/port and default project/model settings")

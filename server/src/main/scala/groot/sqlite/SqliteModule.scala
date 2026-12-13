@@ -1,7 +1,6 @@
 package groot.sqlite
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -15,23 +14,25 @@ object SqliteModule extends GrootModule[SqliteService, SqliteConfig]("sqlite", S
   override def routes(service: SqliteService): CommandsScope ?=> Unit = commands("sqlite") {
     description("Manage named SQLite databases and execute SQL on the server")
     exposeOn(cli, codemode, graaljs)
-    val invalid = response.json[ErrorBody](400) { description("Invalid environment, database file or SQL") }
-    val missing = response.json[ErrorBody](404) { description("Environment not found") }
-    val conflict = response.json[ErrorBody](409) { description("Environment already exists or SQL constraint failed") }
-    val large = response.json[ErrorBody](413) { description("SQL result exceeds the response limits") }
-    val busy = response.json[ErrorBody](503) { description("Database is busy or locked") }
-    recover {
-      case error: InvalidSqlite => invalid(ErrorBody("invalid_sqlite", error.getMessage))
-      case error: MissingEnvironment => missing(ErrorBody("not_found", error.getMessage))
-      case error: EnvironmentExists => conflict(ErrorBody("environment_exists", error.getMessage))
-      case error: SqliteResultLimit => large(ErrorBody("result_limit", error.getMessage))
-      case error: SQLiteException => (error.getResultCode.code & 0xff) match
-        case 5 | 6 => busy(ErrorBody("sqlite_busy", error.getMessage))
-        case 19 => conflict(ErrorBody("sqlite_constraint", error.getMessage))
-        case 18 => large(ErrorBody("result_limit", error.getMessage))
-        case _ => invalid(ErrorBody("sqlite_error", error.getMessage))
-      case error: java.nio.file.InvalidPathException => invalid(ErrorBody("invalid_path", error.getMessage))
-      case error: java.io.IOException => invalid(ErrorBody("database_io", error.getMessage))
+    errorResponses(
+      400 -> "Invalid environment, database file or SQL",
+      404 -> "Environment not found",
+      409 -> "Environment already exists or SQL constraint failed",
+      413 -> "SQL result exceeds the response limits",
+      503 -> "Database is busy or locked"
+    ) {
+      case e: InvalidSqlite      => (400, "invalid_sqlite", e.getMessage)
+      case e: MissingEnvironment => (404, "not_found", e.getMessage)
+      case e: EnvironmentExists  => (409, "environment_exists", e.getMessage)
+      case e: SqliteResultLimit  => (413, "result_limit", e.getMessage)
+      case e: SQLiteException =>
+        (e.getResultCode.code & 0xff) match
+          case 5 | 6 => (503, "sqlite_busy", e.getMessage)
+          case 19    => (409, "sqlite_constraint", e.getMessage)
+          case 18    => (413, "result_limit", e.getMessage)
+          case _     => (400, "sqlite_error", e.getMessage)
+      case e: java.nio.file.InvalidPathException => (400, "invalid_path", e.getMessage)
+      case e: java.io.IOException                => (400, "database_io", e.getMessage)
     }
 
     commands("env") {

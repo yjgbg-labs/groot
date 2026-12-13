@@ -1,7 +1,6 @@
 package groot.okx
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -15,29 +14,17 @@ object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
     description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow or V5 API Key profiles")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid OKX parameter, missing explicit profile, sizing error or rejected business request") }
-    val unauth = response.json[ErrorBody](401) { description("OKX profile not found, OAuth token invalid/expired, or invalid V5 API Key/signature/passphrase") }
-    val forbidden = response.json[ErrorBody](403) { description("OKX authorization denied, insufficient scope/permission, regional restriction, or blocked by local tradePolicy") }
-    val missing = response.json[ErrorBody](404) { description("OKX instrument, order or resource not found") }
-    val conflict = response.json[ErrorBody](409) { description("OKX duplicate clOrdId/clientId or state conflict") }
-    val large = response.json[ErrorBody](413) { description("OKX response or WebSocket frame exceeds maxJsonBytes") }
-    val rateLimited = response.json[ErrorBody](429) { description("OKX API rate limit exceeded") }
-    val upstream = response.json[ErrorBody](502) { description("OKX REST, OAuth or WebSocket upstream error") }
-    val timedOut = response.json[ErrorBody](504) { description("OKX request or device code authorization timed out") }
-
-    recover { case e: OkxFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_okx"         => invalid(b)
-        case "okx_unauthenticated" => unauth(b)
-        case "okx_forbidden"       => forbidden(b)
-        case "okx_not_found"       => missing(b)
-        case "okx_conflict"        => conflict(b)
-        case "okx_limit"           => large(b)
-        case "okx_rate_limited"    => rateLimited(b)
-        case "okx_timeout"         => timedOut(b)
-        case _                     => upstream(b)
-    }
+    errorResponses(
+      400 -> "Invalid OKX parameter, missing explicit profile, sizing error or rejected business request",
+      401 -> "OKX profile not found, OAuth token invalid/expired, or invalid V5 API Key/signature/passphrase",
+      403 -> "OKX authorization denied, insufficient scope/permission, regional restriction, or blocked by local tradePolicy",
+      404 -> "OKX instrument, order or resource not found",
+      409 -> "OKX duplicate clOrdId/clientId or state conflict",
+      413 -> "OKX response or WebSocket frame exceeds maxJsonBytes",
+      429 -> "OKX API rate limit exceeded",
+      502 -> "OKX REST, OAuth or WebSocket upstream error",
+      504 -> "OKX request or device code authorization timed out"
+    ) { case e: OkxFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[SSE[PlainText]]("login") {
       exposeOn(cli)

@@ -11,8 +11,8 @@ import java.nio.charset.{CharacterCodingException, CodingErrorAction}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import java.util.Base64
+import groot.core.http.JdkHttp
 import org.http4s.Uri
-import org.http4s.ember.client.EmberClientBuilder
 import scala.concurrent.duration.*
 
 final class GitHubService(val auth: GitHubAuth, val client: GitHubClient):
@@ -370,7 +370,7 @@ object GitHubService:
       config: IO[GitHubConfig] = IO.pure(GitHubConfig())
   ): Resource[IO, GitHubService] =
     for
-      http <- EmberClientBuilder.default[IO].withTimeout(Duration.Inf).withMaxResponseHeaderSize(64 * 1024).build
+      http <- JdkHttp.http4sClientResource()
       ghClient = new GitHubClient(http, apiBase, oauthBase, 30.seconds, config)
       auth <- GitHubAuth.resource(kv, ghClient, config = config)
     yield new GitHubService(auth, ghClient)

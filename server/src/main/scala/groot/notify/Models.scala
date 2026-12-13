@@ -79,7 +79,8 @@ private[notify] case class StoredTrigger(
     checkCount: Int = 0,
     triggerCount: Int = 0,
     status: String = "active",
-    state: JobState = JobState()
+    state: JobState = JobState(),
+    seq: Long = 0L
 ) derives JsonModel
 
 private[notify] case class NotifyFailure(code: String, message: String) extends RuntimeException(message)

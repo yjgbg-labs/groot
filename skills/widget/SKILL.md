@@ -17,7 +17,7 @@ description: 修改或排查Groot桌面原生悬浮窗及状态项时使用
 
 ## 源码位置与视觉约束
 
-- **服务端实现**：`server/src/main/scala/groot/widget/`（路由、校验、SQLite 存储与快照广播）。
+- **服务端实现**：`server/src/main/scala/groot/widget/`（`WidgetModule` 路由、校验、KV 键 `widget:state` 持久化与快照广播）。
 - **桌面客户端**：`widget/windows/`（C# / DirectWrite 渲染、无边框置顶窗体、托盘与 SSE 同步）、`widget/macos/`（Swift / AppKit 客户端）及各自测试目录。
 - **视觉与交互底线**：
   - 延续深色背景、等宽/对齐键值行与紧凑排版的视觉风格，未经要求不擅自做全面重设计。

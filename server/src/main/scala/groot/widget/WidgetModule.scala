@@ -1,7 +1,6 @@
 package groot.widget
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -9,15 +8,16 @@ import groot.{GrootModule, ServerContext}
 
 object WidgetModule extends GrootModule[WidgetService, WidgetConfig]("widget", WidgetConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, WidgetConfig]): Resource[IO, WidgetService] =
-    WidgetService.resource(ctx.home.resolve("widget"), config = cfg.get)
+    WidgetService.resource(ctx.home, config = cfg.get, kv = Some(ctx.kv))
 
   override def routes(service: WidgetService): CommandsScope ?=> Unit = commands("widget") {
     description("Manage persistent widget items and window settings; subscribe to complete live snapshots")
-    val invalid = response.json[ErrorBody](400) { description("Invalid widget item or settings") }
-    val large = response.json[ErrorBody](413) { description("Widget exceeds its item or snapshot limit") }
-    recover {
-      case error: InvalidWidget => invalid(ErrorBody("invalid_widget", error.getMessage))
-      case error: WidgetLimit => large(ErrorBody("widget_limit", error.getMessage))
+    errorResponses(
+      400 -> "Invalid widget item or settings",
+      413 -> "Widget exceeds its item or snapshot limit"
+    ) {
+      case e: InvalidWidget => (400, "invalid_widget", e.getMessage)
+      case e: WidgetLimit   => (413, "widget_limit", e.getMessage)
     }
     command[Vector[WidgetItem]]("show") {
       description("Read all items sorted by order and key")

@@ -1,7 +1,6 @@
 package groot.notify
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -11,32 +10,22 @@ object NotifyModule extends GrootModule[(NotifyService, NotifyTriggerManager), N
   override def service(ctx: ServerContext, cfg: Signal[IO, NotifyConfig]): Resource[IO, (NotifyService, NotifyTriggerManager)] =
     for
       notify <- NotifyService.resource(config = cfg.get)
-      triggers <- NotifyTriggerManager.resource(notify, ctx.graaljs, home = ctx.home, config = cfg.get)
+      triggers <- NotifyTriggerManager.resource(notify, ctx.graaljs, home = ctx.home, config = cfg.get, kv = Some(ctx.kv))
     yield (notify, triggers)
 
   override def routes(svc: (NotifyService, NotifyTriggerManager)): CommandsScope ?=> Unit =
     val (service, manager) = svc
     commands("notify") {
       description("Session notification triggers (notify.when / notify.at) and direct server-side delivery to OpenCode and Antigravity sessions")
-      val invalid = response.json[ErrorBody](400) { description("Invalid or unsupported session ID, trigger definition, or notification") }
-      val notFound = response.json[ErrorBody](404) { description("Notify trigger or target session not found") }
-      val offline = response.json[ErrorBody](409) { description("Target session runtime (OpenCode or Antigravity) is offline") }
-      val large = response.json[ErrorBody](413) { description("Notification or script exceeds its UTF-8 size limit") }
-      val busy = response.json[ErrorBody](429) { description("Active trigger capacity is full") }
-      val badGateway = response.json[ErrorBody](502) { description("Upstream client runtime failed to accept notification") }
-      val closed = response.json[ErrorBody](503) { description("Notification service is shutting down") }
-      recover {
-        case error: NotifyFailure =>
-          val output = error.code match
-            case "notify_not_found" => notFound
-            case "notify_offline"   => offline
-            case "notify_limit"     => large
-            case "notify_busy"      => busy
-            case "delivery_error"   => badGateway
-            case "notify_closed"    => closed
-            case _                  => invalid
-          output(ErrorBody(error.code, error.getMessage))
-      }
+      errorResponses(
+        400 -> "Invalid or unsupported session ID, trigger definition, or notification",
+        404 -> "Notify trigger or target session not found",
+        409 -> "Target session runtime (OpenCode or Antigravity) is offline",
+        413 -> "Notification or script exceeds its UTF-8 size limit",
+        429 -> "Active trigger capacity is full",
+        502 -> "Upstream client runtime failed to accept notification",
+        503 -> "Notification service is shutting down"
+      ) { case e: NotifyFailure => (statusByCode(e.code, 400), e.code, e.getMessage) }
       command[NotifyReceipt]("send") {
         exposeOn(cli)
         description("Deliver a message directly to an OpenCode session (ses...) or Antigravity conversation (UUID) via PartialFunction routing")

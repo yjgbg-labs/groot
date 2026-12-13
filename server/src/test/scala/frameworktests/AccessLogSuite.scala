@@ -11,7 +11,7 @@ import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.typeCheckErrors
 
@@ -464,7 +464,7 @@ class AccessLogSuite extends CatsEffectSuite:
         handle { IO.pure(token.value) }
       }
     }
-    capture((app.resource, EmberClientBuilder.default[IO].build).tupled.use { (server, client) =>
+    capture((app.resource, JdkHttp.http4sClientResource()).tupled.use { (server, client) =>
       client.expect[String](s"http://127.0.0.1:${server.address.getPort}/read?token=network-secret")
     }).map { (body, logs) =>
       assert(body.contains("network-secret"))

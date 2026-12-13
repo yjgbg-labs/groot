@@ -6,7 +6,7 @@ import io.circe.{Decoder, Json}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Response, Status, Uri}
 import org.http4s.circe.*
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import framework.http.ErrorBody
 import framework.model.Schema
@@ -255,7 +255,7 @@ class HttpSuite extends CatsEffectSuite:
         }
       }
     }
-    (app.resource, EmberClientBuilder.default[IO].build).tupled.use { (server, client) =>
+    (app.resource, JdkHttp.http4sClientResource()).tupled.use { (server, client) =>
       assert(server.address.getAddress.isAnyLocalAddress)
       val uri = Uri.unsafeFromString(s"http://127.0.0.1:${server.address.getPort}/health")
       client.expect[String](uri).map(value => assertEquals(value, "healthy"))

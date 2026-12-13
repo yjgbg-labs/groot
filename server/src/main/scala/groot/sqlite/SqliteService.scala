@@ -106,15 +106,8 @@ object SqliteService:
     val home = directory.toAbsolutePath.normalize()
     val kvStore = kv.getOrElse(KvService.forHome(home))
     for
-      _ <- Resource.make(IO.blocking {
-        Files.createDirectories(home.resolve("databases"))
-        val channel = FileChannel.open(home.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-        try
-          if channel.tryLock() == null then throw new IllegalStateException(s"A SQLite service already owns $home")
-          channel
-        catch
-          case error: Throwable => channel.close(); throw error
-      })(channel => IO.blocking(channel.close()))
+      _ <- Resource.eval(IO.blocking(Files.createDirectories(home.resolve("databases"))))
+      _ <- groot.core.config.FileLock.exclusive(home.resolve("serve.lock"), new IllegalStateException(s"A SQLite service already owns $home"))
       initial <- Resource.eval {
         kvStore.decodeJson[Vector[SqliteEnvironment]](RegistryKey).flatMap {
           case None => IO.pure(Map.empty[String, SqliteEnvironment])

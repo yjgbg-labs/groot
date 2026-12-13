@@ -104,18 +104,15 @@ private[chrome] object ChromeStore:
       case None                         => grootHome.resolve("chrome").toAbsolutePath.normalize()
 
   def defaultHome: Path = resolveHome()
-  def resource(home: Path): Resource[IO, ChromeStore] = Resource.make(IO.blocking {
-    Files.createDirectories(home.resolve("instances"))
-    Files.createDirectories(home.resolve("screenshots"))
-    Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"))
-    val channel = FileChannel.open(home.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-    try
-      if channel.tryLock() == null then throw ChromeFailure("chrome_conflict", s"Another Chrome service owns $home")
-      channel
-    catch case error: Throwable =>
-      channel.close()
-      throw error
-  })(channel => IO.blocking(channel.close())).as(new ChromeStore(home))
+  def resource(home: Path): Resource[IO, ChromeStore] =
+    Resource.eval(IO.blocking {
+      Files.createDirectories(home.resolve("instances"))
+      Files.createDirectories(home.resolve("screenshots"))
+      Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"))
+    }) *> groot.core.config.FileLock.exclusive(
+      home.resolve("serve.lock"),
+      ChromeFailure("chrome_conflict", s"Another Chrome service owns $home")
+    ).as(new ChromeStore(home))
 
   def binary: String =
     Vector("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser")

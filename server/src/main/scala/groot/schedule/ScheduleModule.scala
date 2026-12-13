@@ -1,7 +1,6 @@
 package groot.schedule
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -14,11 +13,12 @@ object ScheduleModule extends GrootModule[Scheduler, Unit]:
   override def routes(scheduler: Scheduler): CommandsScope ?=> Unit = commands("schedule") {
     description("Event-driven scheduling of isolated GraalJS tasks with persistent retries")
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid schedule configuration") }
-    val missing = response.json[ErrorBody](404) { description("Job not found") }
-    recover {
-      case error: InvalidSchedule => invalid(ErrorBody("invalid_schedule", error.getMessage))
-      case error: MissingJob => missing(ErrorBody("not_found", error.getMessage))
+    errorResponses(
+      400 -> "Invalid schedule configuration",
+      404 -> "Job not found"
+    ) {
+      case e: InvalidSchedule => (400, "invalid_schedule", e.getMessage)
+      case e: MissingJob      => (404, "not_found", e.getMessage)
     }
 
     command[List[ScheduleEntry]]("list") {

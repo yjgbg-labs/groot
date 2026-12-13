@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Headers, Method, Request, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -336,7 +336,7 @@ class ConfigSuite extends CatsEffectSuite:
             }
           }
           addrSig <- DynamicServer.resource(app, serverSig.map(_.toSettings))
-          client <- EmberClientBuilder.default[IO].withTimeout(3.seconds).build
+          client <- JdkHttp.http4sClientResource(requestTimeout = Some(java.time.Duration.ofSeconds(3)))
         yield (addrSig, client)).use { (addrSig, client) =>
           def getHealth(port: Int, origin: String): IO[(Int, Option[String], String)] =
             val req = Request[IO](

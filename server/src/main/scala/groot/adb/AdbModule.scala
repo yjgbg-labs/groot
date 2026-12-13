@@ -1,7 +1,6 @@
 package groot.adb
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
@@ -23,25 +22,15 @@ object AdbModule extends GrootModule[AdbService, AdbConfig]("adb", AdbConfig()):
     description("Control Android and Android TV devices over native ADB TCP wire protocol without external adb binaries or local shells")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid ADB target, keycode, path or request parameter") }
-    val unauth = response.json[ErrorBody](401) { description("Device has not authorized Groot's ADB RSA key yet") }
-    val forbidden = response.json[ErrorBody](403) { description("Remote device permission denied or read-only target") }
-    val missing = response.json[ErrorBody](404) { description("Local or remote file path not found") }
-    val large = response.json[ErrorBody](413) { description("Command output or file transfer exceeds configured byte limit") }
-    val upstream = response.json[ErrorBody](502) { description("ADB daemon unreachable, protocol error or remote command failure") }
-    val timedOut = response.json[ErrorBody](504) { description("ADB TCP connection, authorization or stream timed out") }
-
-    recover { case e: AdbFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_adb" | "invalid_adb_key" => invalid(b)
-        case "adb_unauthorized"                => unauth(b)
-        case "adb_forbidden"                   => forbidden(b)
-        case "adb_not_found"                   => missing(b)
-        case "adb_limit"                       => large(b)
-        case "adb_timeout"                     => timedOut(b)
-        case _                                 => upstream(b)
-    }
+    errorResponses(
+      400 -> "Invalid ADB target, keycode, path or request parameter",
+      401 -> "Device has not authorized Groot's ADB RSA key yet",
+      403 -> "Remote device permission denied or read-only target",
+      404 -> "Local or remote file path not found",
+      413 -> "Command output or file transfer exceeds configured byte limit",
+      502 -> "ADB daemon unreachable, protocol error or remote command failure",
+      504 -> "ADB TCP connection, authorization or stream timed out"
+    ) { case e: AdbFailure => (statusByCode(e.code), e.code, e.getMessage) }
 
     command[AdbDevicesResult]("devices") {
       description("List configured ADB target aliases, active pooled TCP connections and RSA public key fingerprint")

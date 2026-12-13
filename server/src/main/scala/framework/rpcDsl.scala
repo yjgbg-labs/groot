@@ -10,7 +10,7 @@ object rpcDsl:
   export framework.Client.{cli, codemode, graaljs}
   export framework.model.JsonModel
   export framework.rpc.{PlainText, Shell, SSE, SuccessResponse}
-  export framework.http.{ParamCodec, RequestContext, EndpointResult, Handler, Input, Output}
+  export framework.http.{ErrorBody, ParamCodec, RequestContext, EndpointResult, Handler, Input, Output}
   export httpDsl.{server, host, port, maxBodyBytes, openapi, endpoint, info, title, version,
     cors, allowOrigins, allowMethods, allowHeaders, exposeHeaders, allowCredentials, maxAge, accessLog, logSkip,
     default, constraint, minimum, maximum, minLength, maxLength, pattern, value}
@@ -85,6 +85,38 @@ object rpcDsl:
 
   def recover(handler: RequestContext ?=> PartialFunction[Throwable, EndpointResult])(using scope: CommandsScope): Unit =
     middleware { next => next.recover(handler) }
+
+  def statusByCode(code: String, defaultStatus: Int = 502): Int =
+    if code.startsWith("invalid_") || code.endsWith("_config_invalid") then 400
+    else if code.endsWith("_unauthenticated") || code.endsWith("_unauthorized") then 401
+    else if code.endsWith("_forbidden") then 403
+    else if code.endsWith("_not_found") then 404
+    else if code.endsWith("_conflict") || code.endsWith("_exists") || code.endsWith("_offline") ||
+      code.endsWith("_stopped") || code.endsWith("_stale_ref")
+    then 409
+    else if code.endsWith("_limit") then 413
+    else if code.endsWith("_validation") then 422
+    else if code.endsWith("_rate_limited") || code.endsWith("_busy") then 429
+    else if code == "delivery_error" || code.endsWith("_ssh") then 502
+    else if code.endsWith("_unavailable") || code.endsWith("_closed") then 503
+    else if code.endsWith("_timeout") then 504
+    else defaultStatus
+
+  def errorResponses(specs: (Int, String)*)(
+      pf: PartialFunction[Throwable, (Int, String, String)]
+  )(using scope: CommandsScope): Unit =
+    val outputs = specs.map { (status, desc) =>
+      status -> response.json[ErrorBody](status) { description(desc) }
+    }.toMap
+    recover {
+      case err if pf.isDefinedAt(err) =>
+        val (status, code, msg) = pf(err)
+        val out = outputs.getOrElse(
+          status,
+          throw new IllegalStateException(s"Undeclared HTTP error status $status for code '$code'")
+        )
+        out(ErrorBody(code, msg))
+    }
 
   def handle[A](using scope: CommandScope[A])(logic: RequestContext ?=> IO[A]): Unit =
     httpDsl.handle(using scope.http) { logic.map(value => scope.success(value)) }

@@ -300,14 +300,9 @@ private[graaljs] object GraalStore:
 
   def resource(directory: Path): Resource[IO, GraalStore] =
     for
-      _ <- Resource.make(IO.blocking {
-        Files.createDirectories(directory)
-        val channel = FileChannel.open(directory.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-        try
-          if channel.tryLock() == null then throw new IllegalStateException(s"A GraalJS manager already owns $directory")
-          channel
-        catch
-          case error: Throwable => channel.close(); throw error
-      })(channel => IO.blocking(channel.close()))
+      _ <- groot.core.config.FileLock.exclusive(
+        directory.resolve("serve.lock"),
+        new IllegalStateException(s"A GraalJS manager already owns $directory")
+      )
       connection <- Resource.fromAutoCloseable(IO.blocking(open(directory)))
     yield new GraalStore(directory, connection)

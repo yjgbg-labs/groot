@@ -1,7 +1,6 @@
 package groot.shell
 
 import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
@@ -15,24 +14,17 @@ object ShellModule extends GrootModule[ShellService, ShellConfig](ShellConfig.Se
   override def routes(service: ShellService): CommandsScope ?=> Unit = commands("shell") {
     description("Run scripts in named local Bash or SSH Bash, macOS Zsh and Windows PowerShell environments")
     exposeOn(cli, codemode, graaljs)
-    val invalid = response.json[ErrorBody](400) { description("Invalid environment, script, cwd or timeout") }
-    val missing = response.json[ErrorBody](404) { description("Environment not found") }
-    val conflict = response.json[ErrorBody](409) { description("Environment already exists") }
-    val large = response.json[ErrorBody](413) { description("Script or output exceeds 64 KiB") }
-    val failed = response.json[ErrorBody](500) { description("Could not access the registry or start a local process") }
-    val remote = response.json[ErrorBody](502) { description("Could not establish or operate the SSH connection") }
-    val timedOut = response.json[ErrorBody](504) { description("Shell execution exceeded its deadline") }
-    recover {
-      case error: ShellFailure =>
-        val result = error.code match
-          case "shell_not_found" => missing
-          case "shell_exists" => conflict
-          case "shell_limit" => large
-          case "shell_timeout" => timedOut
-          case "shell_ssh" => remote
-          case _ => invalid
-        result(ErrorBody(error.code, error.getMessage))
-      case error: java.io.IOException => failed(ErrorBody("shell_io", error.getMessage))
+    errorResponses(
+      400 -> "Invalid environment, script, cwd or timeout",
+      404 -> "Environment not found",
+      409 -> "Environment already exists",
+      413 -> "Script or output exceeds 64 KiB",
+      500 -> "Could not access the registry or start a local process",
+      502 -> "Could not establish or operate the SSH connection",
+      504 -> "Shell execution exceeded its deadline"
+    ) {
+      case e: ShellFailure          => (statusByCode(e.code, 400), e.code, e.getMessage)
+      case e: java.io.IOException   => (500, "shell_io", e.getMessage)
     }
     command[ShellResult]("execute") {
       description("Execute a script in a registered environment; return exitCode/stdout/stderr; cancellation cleans up the invocation")
