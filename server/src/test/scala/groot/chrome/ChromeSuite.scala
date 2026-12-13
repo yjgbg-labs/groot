@@ -4,6 +4,8 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.model.JsonModel
+import framework.validation.Validator
+import groot.config.{ApplicationConfig, ConfigLoader}
 import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.InetSocketAddress
@@ -29,6 +31,121 @@ class ChromeSuite extends CatsEffectSuite:
       assert(!ChromeValidation.matchesDomain("example.com.evil.test", "example.com"))
       Vector("../x", ".", "..", "/tmp/x", "a/b", "").foreach(n => intercept[ChromeFailure](ChromeValidation.name(n)))
       Vector("https://example.com", "example.com:80", "example.com/a", "x..com").foreach(n => intercept[ChromeFailure](ChromeValidation.domain(n)))
+    }
+  }
+
+  test("ChromeConfig parses home, binary, display and waylandDisplay from HOCON and initializes configured home") {
+    val hocon =
+      """chrome {
+        |  home = "~/custom-chrome"
+        |  binary = "/usr/bin/chromium"
+        |  display = ":1"
+        |  waylandDisplay = "wayland-1"
+        |  defaultTimeoutMs = 45000
+        |}
+        |""".stripMargin
+    val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
+    assertEquals(loaded.chrome.copy(versionsUrl = "https://example.com/v.json"),
+      ChromeConfig("~/custom-chrome", "/usr/bin/chromium", ":1", "wayland-1", "https://example.com/v.json", 45000))
+    assert(Validator[ChromeConfig].validate(ChromeConfig(home = "   ")).isLeft)
+    assert(Validator[ChromeConfig].validate(ChromeConfig(display = "bad\u0000display")).isLeft)
+    assert(Validator[ChromeConfig].validate(ChromeConfig(versionsUrl = "not-a-url")).isLeft)
+    val customGrootHome = Path.of("/tmp/groot-home-test")
+    assertEquals(ChromeStore.resolveHome(grootHome = customGrootHome), Path.of("/tmp/groot-home-test/chrome"))
+    assertEquals(ChromeStore.resolveHome("custom-rel", customGrootHome), Path.of("/tmp/groot-home-test/custom-rel"))
+    assertEquals(ChromeStore.resolveHome("~/custom-chrome", customGrootHome), Path.of(System.getProperty("user.home"), "custom-chrome").toAbsolutePath.normalize())
+
+    temporary.use { root =>
+      val configuredHome = root.resolve("from-config")
+      ChromeService.resource(executable = () => "/bin/false", config = IO.pure(ChromeConfig(home = configuredHome.toString))).use { service =>
+        for
+          _ <- service.start("fail-fast", false, true).attempt
+          _ = assert(Files.isDirectory(configuredHome.resolve("instances/fail-fast/profile")))
+        yield ()
+      }
+    }
+  }
+
+  test("chrome.upgrade downloads Chrome for Testing archive, flips current symlink atomically, short-circuits and prunes old versions") {
+    def makeZip(entries: (String, Array[Byte])*): Array[Byte] =
+      val out = new java.io.ByteArrayOutputStream()
+      Using.resource(new java.util.zip.ZipOutputStream(out)) { zos =>
+        entries.foreach { (name, data) =>
+          zos.putNextEntry(new java.util.zip.ZipEntry(name))
+          zos.write(data)
+          zos.closeEntry()
+        }
+      }
+      out.toByteArray
+
+    @volatile var currentVer = "159.0.8154.59"
+    @volatile var zipDownloads = 0
+    val (_, prefix, exeRel) = ChromeStore.detectCftPlatformOpt.getOrElse(("linux64", "chrome-linux64", "chrome"))
+    val cftFixture = Resource.make(IO.blocking {
+      val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+      lazy val baseUrl: String = s"http://127.0.0.1:${server.getAddress.getPort}"
+      server.createContext("/versions.json", ex => {
+        val plat = ChromeStore.detectCftPlatformOpt.map(_._1).getOrElse("linux64")
+        val body =
+          s"""{"channels":{"Stable":{"version":"$currentVer","downloads":{"chrome":[{"platform":"$plat","url":"$baseUrl/chrome.zip"}]}}}}"""
+            .getBytes(UTF_8)
+        ex.getResponseHeaders.add("Content-Type", "application/json")
+        ex.sendResponseHeaders(200, body.length)
+        Using.resource(ex.getResponseBody)(_.write(body))
+        ex.close()
+      })
+      server.createContext("/chrome.zip", ex => {
+        zipDownloads += 1
+        val zipBytes = makeZip(
+          s"$prefix/$exeRel" -> "#!/bin/sh\nexit 0\n".getBytes(UTF_8),
+          s"$prefix/helper" -> Array[Byte](0x7f, 'E', 'L', 'F', 1, 2),
+          s"$prefix/resources.pak" -> "pak-data".getBytes(UTF_8)
+        )
+        ex.getResponseHeaders.add("Content-Type", "application/zip")
+        ex.sendResponseHeaders(200, zipBytes.length)
+        Using.resource(ex.getResponseBody)(_.write(zipBytes))
+        ex.close()
+      })
+      server.start()
+      (server, baseUrl)
+    }) { (server, _) => IO.blocking(server.stop(0)) }
+
+    (temporary, cftFixture).tupled.use { case (home, (_, baseUrl)) =>
+      val cfg = ChromeConfig(home = home.toString, versionsUrl = s"$baseUrl/versions.json")
+      ChromeService.resource(config = IO.pure(cfg)).use { service =>
+        val sdk = GraalCommandSdk(httpApp { ChromeRoutes.register(service) })
+        for
+          bad <- sdk.call("chrome.upgrade", Json.obj("channel" -> Json.fromString("nightly")))
+          _ = assertEquals(bad.hcursor.get[Int]("status"), Right(400))
+
+          r1 <- sdk.call("chrome.upgrade", Json.obj())
+          _ = assertEquals(r1.hcursor.get[Int]("status"), Right(200), r1.noSpaces)
+          u1 <- IO.fromEither(r1.hcursor.downField("body").as[ChromeUpgradeResult](using JsonModel[ChromeUpgradeResult].decoder))
+          _ = assertEquals(u1.version, "159.0.8154.59")
+          _ = assertEquals(u1.previousVersion, None)
+          _ = assert(u1.upgraded)
+          _ = assertEquals(zipDownloads, 1)
+          _ = assert(Files.isExecutable(Path.of(u1.binaryPath)))
+          _ = assert(Files.isExecutable(home.resolve("runtime/current/helper")))
+          _ = assert(!Files.isExecutable(home.resolve("runtime/current/resources.pak")))
+
+          // Same version without force short-circuits without re-downloading
+          u2 <- service.upgrade("stable", force = false)
+          _ = assert(!u2.upgraded)
+          _ = assertEquals(u2.previousVersion, Some("159.0.8154.59"))
+          _ = assertEquals(zipDownloads, 1)
+
+          // Upstream bump downloads new version, switches symlink and prunes inactive old version
+          _ <- IO { currentVer = "159.0.8154.60" }
+          u3 <- service.upgrade("Stable", force = false)
+          _ = assert(u3.upgraded)
+          _ = assertEquals(u3.version, "159.0.8154.60")
+          _ = assertEquals(u3.previousVersion, Some("159.0.8154.59"))
+          _ = assertEquals(zipDownloads, 2)
+          _ = assert(Files.isDirectory(home.resolve("runtime/versions/159.0.8154.60")))
+          _ = assert(!Files.exists(home.resolve("runtime/versions/159.0.8154.59")))
+        yield ()
+      }
     }
   }
   test("ordinary generated SDK commands expose lists without tab/body arguments and reject invalid modes") {

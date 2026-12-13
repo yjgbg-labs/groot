@@ -59,7 +59,7 @@ object Main extends IOApp.Simple:
     mijia <- MijiaService.resource(home, config = readCfg.map(_.mijia))
     autobot <- AutobotService.resource(config = readCfg.map(_.autobot))
     kube <- KubeService.resource(config = readCfg.map(_.kube))
-    chrome <- ChromeService.resource(config = readCfg.map(_.chrome))
+    chrome <- ChromeService.resource(config = readCfg.map(_.chrome), grootHome = home)
     notify <- NotifyService.resource(config = readCfg.map(_.notifications))
     graaljs <- GraalManager.resource(home.resolve("graaljs"), commands = commands.get, config = cfgSignal.map(_.graaljs))
     notifyTriggers <- NotifyTriggerManager.resource(notify, graaljs, home = home, startLoop = false, config = readCfg.map(_.notifications))

@@ -141,17 +141,9 @@ object ShellService:
     duration(request.timeout)
     ()
 
-  /** Import the previous deployment targets once. Persisted changes, including deletions, win on later starts. */
-  def defaults: Vector[ShellEnvironment] = Vector(
-    ShellEnvironment("local"),
-    ShellEnvironment("windows", ShellKind.powershell, Some(sys.env.getOrElse("POWERSHELL_SSH_TARGET", "windows")), sys.env.getOrElse("POWERSHELL_SSH_IDLE", "5m")),
-    ShellEnvironment("mac", ShellKind.zsh, Some(sys.env.getOrElse("ZSH_ON_MAC_SSH_TARGET", "weichenglong@100.64.0.5")), sys.env.getOrElse("ZSH_ON_MAC_SSH_IDLE", "5m")),
-    ShellEnvironment("r6s", ShellKind.bash, Some(sys.env.getOrElse("BASH_ON_R6S_SSH_TARGET", "router@100.64.0.7")), sys.env.getOrElse("BASH_ON_R6S_SSH_IDLE", "5m"))
-  )
-
   def resource(
       home: Path = groot.schedule.Store.defaultHome.resolve("shell"),
-      initial: Vector[ShellEnvironment] = defaults,
+      initial: Vector[ShellEnvironment] = Vector.empty,
       ssh: String = "/usr/bin/ssh",
       config: IO[ShellConfig] = IO.pure(ShellConfig())
   ): Resource[IO, ShellService] = for
