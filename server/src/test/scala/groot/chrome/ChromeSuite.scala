@@ -4,6 +4,8 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
 import framework.model.JsonModel
+import framework.validation.Validator
+import groot.config.{ApplicationConfig, ConfigLoader}
 import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.InetSocketAddress
@@ -29,6 +31,34 @@ class ChromeSuite extends CatsEffectSuite:
       assert(!ChromeValidation.matchesDomain("example.com.evil.test", "example.com"))
       Vector("../x", ".", "..", "/tmp/x", "a/b", "").foreach(n => intercept[ChromeFailure](ChromeValidation.name(n)))
       Vector("https://example.com", "example.com:80", "example.com/a", "x..com").foreach(n => intercept[ChromeFailure](ChromeValidation.domain(n)))
+    }
+  }
+
+  test("ChromeConfig parses home, binary, display and waylandDisplay from HOCON and initializes configured home") {
+    val hocon =
+      """chrome {
+        |  home = "~/custom-chrome"
+        |  binary = "/usr/bin/chromium"
+        |  display = ":1"
+        |  waylandDisplay = "wayland-1"
+        |  defaultTimeoutMs = 45000
+        |}
+        |""".stripMargin
+    val loaded = ConfigLoader.parseHocon[ApplicationConfig](hocon, ApplicationConfig()).fold(e => fail(e), identity)
+    assertEquals(loaded.chrome, ChromeConfig("~/custom-chrome", "/usr/bin/chromium", ":1", "wayland-1", 45000))
+    assert(Validator[ChromeConfig].validate(ChromeConfig(home = "   ")).isLeft)
+    assert(Validator[ChromeConfig].validate(ChromeConfig(display = "bad\u0000display")).isLeft)
+    assertEquals(ChromeStore.resolveHome(), Path.of(System.getProperty("user.home"), "groot-chrome").toAbsolutePath.normalize())
+    assertEquals(ChromeStore.resolveHome("~/custom-chrome"), Path.of(System.getProperty("user.home"), "custom-chrome").toAbsolutePath.normalize())
+
+    temporary.use { root =>
+      val configuredHome = root.resolve("from-config")
+      ChromeService.resource(executable = () => "/bin/false", config = IO.pure(ChromeConfig(home = configuredHome.toString))).use { service =>
+        for
+          _ <- service.start("fail-fast", false, true).attempt
+          _ = assert(Files.isDirectory(configuredHome.resolve("instances/fail-fast/profile")))
+        yield ()
+      }
     }
   }
   test("ordinary generated SDK commands expose lists without tab/body arguments and reject invalid modes") {

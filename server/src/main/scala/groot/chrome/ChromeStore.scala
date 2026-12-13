@@ -80,7 +80,16 @@ private[chrome] final class ChromeStore(val home: Path):
   yield process
 
 private[chrome] object ChromeStore:
-  def defaultHome: Path = Path.of(sys.env.getOrElse("CHROME_HOME", s"${System.getProperty("user.home")}/groot-chrome")).toAbsolutePath.normalize()
+  def resolveHome(configured: String = ""): Path =
+    val userHome = System.getProperty("user.home")
+    val raw = Option(configured).map(_.trim).filter(_.nonEmpty) match
+      case Some("~")                    => userHome
+      case Some(p) if p.startsWith("~/") => s"$userHome/${p.drop(2)}"
+      case Some(p)                      => p
+      case None                         => s"$userHome/groot-chrome"
+    Path.of(raw).toAbsolutePath.normalize()
+
+  def defaultHome: Path = resolveHome()
   def resource(home: Path): Resource[IO, ChromeStore] = Resource.make(IO.blocking {
     Files.createDirectories(home.resolve("instances"))
     Files.createDirectories(home.resolve("screenshots"))
@@ -94,12 +103,12 @@ private[chrome] object ChromeStore:
       throw error
   })(channel => IO.blocking(channel.close())).as(new ChromeStore(home))
 
-  def binary: String = sys.env.get("CHROME_BINARY").filter(_.nonEmpty).getOrElse {
+  def binary: String =
     Vector("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser")
-      .find(path => Files.isExecutable(Path.of(path))).getOrElse(throw ChromeFailure("chrome_unavailable", "Install Chromium or set CHROME_BINARY"))
-  }
+      .find(path => Files.isExecutable(Path.of(path)))
+      .getOrElse(throw ChromeFailure("chrome_unavailable", "Install Chromium or configure chrome.binary in application.conf"))
 
-  def launch(executable: String, store: ChromeStore, state: SavedInstance): IO[ProcessHandle] = IO.blocking {
+  def launch(executable: String, store: ChromeStore, state: SavedInstance, cfg: ChromeConfig = ChromeConfig()): IO[ProcessHandle] = IO.blocking {
     ChromeValidation.extraArgs(state.extraArgs)
     val profile = store.profile(state.instanceName)
     Files.deleteIfExists(profile.resolve("DevToolsActivePort"))
@@ -111,14 +120,15 @@ private[chrome] object ChromeStore:
       .redirectOutput(ProcessBuilder.Redirect.appendTo(store.directory(state.instanceName).resolve("chrome.log").toFile))
     if !state.headless then
       val env = builder.environment()
-      def option(key: String, platform: String) = sys.env.get(key).filter(_.nonEmpty).map(platform -> _)
-      val chosen = option("CHROME_WAYLAND_DISPLAY", "wayland").orElse(option("CHROME_DISPLAY", "x11"))
-        .orElse(option("DISPLAY", "x11")).orElse(option("WAYLAND_DISPLAY", "wayland"))
+      def cfgOption(value: String, platform: String) = Option(value).map(_.trim).filter(_.nonEmpty).map(platform -> _)
+      def envOption(key: String, platform: String) = sys.env.get(key).filter(_.nonEmpty).map(platform -> _)
+      val chosen = cfgOption(cfg.waylandDisplay, "wayland").orElse(cfgOption(cfg.display, "x11"))
+        .orElse(envOption("DISPLAY", "x11")).orElse(envOption("WAYLAND_DISPLAY", "wayland"))
         .orElse(Option.when(Files.exists(Path.of("/tmp/.X11-unix/X0")))(("x11", ":0")))
         .orElse(sys.env.get("XDG_RUNTIME_DIR").flatMap { dir =>
           Using.resource(Files.list(Path.of(dir)))(_.iterator().asScala.map(_.getFileName.toString)
             .filter(_.matches("wayland-[0-9]+")).toVector.sorted.headOption.map("wayland" -> _))
-        }).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure CHROME_DISPLAY/CHROME_WAYLAND_DISPLAY"))
+        }).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure chrome.display/chrome.waylandDisplay in application.conf"))
       env.put(if chosen._1 == "wayland" then "WAYLAND_DISPLAY" else "DISPLAY", chosen._2)
       builder.command().add(1, s"--ozone-platform=${chosen._1}")
     val process = builder.start()

@@ -81,7 +81,7 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
             next = SavedInstance(name, kiosk, headless, extraArgs = extraArgs)
             bin = Option(cfg.binary.trim).filter(_.nonEmpty).getOrElse(executable())
             allocated <- poll((for
-              process <- Resource.make(ChromeStore.launch(bin, store, next))(ChromeStore.terminate)
+              process <- Resource.make(ChromeStore.launch(bin, store, next, cfg))(ChromeStore.terminate)
               live <- connect(name, process)
             yield live).allocated)
             (value, release) = allocated
@@ -165,9 +165,11 @@ object ChromeService:
     var running: Option[(Live, IO[Unit])] = None
   private class Live(val process: ProcessHandle, val cdp: Cdp):
     val pages = mutable.Map.empty[String, ChromePage]
-  def resource(home: Path = ChromeStore.defaultHome, executable: () => String = () => ChromeStore.binary,
+  def resource(home: Path = null, executable: () => String = () => ChromeStore.binary,
       config: IO[ChromeConfig] = IO.pure(ChromeConfig())): Resource[IO, ChromeService] = for
-    store <- ChromeStore.resource(home)
+    initCfg <- Resource.eval(config)
+    resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home))
+    store <- ChromeStore.resource(resolvedHome)
     client <- Resource.fromAutoCloseable(IO(HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build()))
     states <- Resource.eval(store.load)
     initial <- Resource.eval(states.traverse(s => Semaphore[IO](1).map(gate => s.instanceName -> new Entry(s, gate))))

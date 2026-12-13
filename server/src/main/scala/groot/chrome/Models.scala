@@ -5,7 +5,14 @@ import framework.validation.*
 import io.circe.Json
 
 final case class ChromeConfig(
-    @contract[String](!_.contains('\u0000'), "must not contain NUL") binary: String = sys.env.getOrElse("CHROME_BINARY", ""),
+    @contract[String](s => s != null && !s.contains('\u0000') && (s.isEmpty || s.trim.nonEmpty), "must not be blank or contain NUL")
+    home: String = "",
+    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    binary: String = "",
+    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    display: String = "",
+    @contract[String](s => s != null && !s.contains('\u0000'), "must not contain NUL")
+    waylandDisplay: String = "",
     @range(1, 120000) defaultTimeoutMs: Int = 30000
 ) derives JsonModel, Validator
 

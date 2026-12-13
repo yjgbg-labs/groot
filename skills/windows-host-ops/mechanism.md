@@ -9,7 +9,7 @@
 关键配置与运行数值：
 
 - **环境注册表路径**：`$GROOT_HOME/shell/environments.json`（默认数据根目录 `~/.config/groot`）。
-- **初始默认参数**：首次启动导入默认环境时读取 `POWERSHELL_SSH_TARGET`（默认 SSH 主机别名 `windows`）与 `POWERSHELL_SSH_IDLE`（ControlMaster 空闲保持时长，默认 `5m`，最短 `1s`）。
+- **初始默认参数**：首次启动导入默认 `windows` 环境（SSH 主机别名 `windows`，ControlMaster 空闲保持时长 `5m`，最短 `1s`），后续通过 `shell.env` 接口管理。
 - **认证与连接复用**：连接的用户、端口、密钥与代理由服务所属用户的 SSH 配置决定，强制启用主机密钥严格校验与非交互认证；OpenSSH ControlMaster 空闲 `5` 分钟自动回收，删除或重建同名环境时已开始的旧调用会独立运行完再释放旧连接。
 - **传输、超时与取消清理**：脚本以带 UTF-8 BOM 的临时 `.ps1` 精确传输并由 Windows PowerShell `5.1` 执行，结束后自动清理；脚本及每路输出上限 `64 KiB`，连接加执行默认超时 `30s`；发生超时、取消或输出超限时，通过请求专属标记与进程创建时间定位并终止当次 Windows 进程树（远程清理最长等待 `5s`），连接故障绝不自动重跑脚本。
 
