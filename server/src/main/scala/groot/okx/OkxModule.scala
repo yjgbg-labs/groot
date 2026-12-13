@@ -9,7 +9,7 @@ import groot.{GrootModule, ServerContext}
 
 object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, OkxConfig]): Resource[IO, OkxService] =
-    OkxService.resource(ctx.kv, config = cfg.get)
+    OkxService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: OkxService): CommandsScope ?=> Unit = commands("okx") {
     description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow or V5 API Key profiles")
@@ -251,8 +251,17 @@ object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
       }
       command[Vector[LeverageSetting]]("setLeverage") {
         description("Set cross or isolated leverage for an instrument or currency")
-        val input = body[SetLeverageRequest]("Explicit profile, target lever, mgnMode ('cross' or 'isolated'), instId or ccy, and optional posSide")
-        handle { service.accountSetLeverage(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val lever = param[String]("lever", "Target leverage (e.g. 3, 5, 10)") { minLength(1) }
+        val mgnMode = param[String]("mgnMode", "Margin mode: cross or isolated") { minLength(1) }
+        val instId = param[Option[String]]("instId", "Instrument ID (for isolated or cross per-instrument leverage)")
+        val ccy = param[Option[String]]("ccy", "Currency (for cross margin leverage)")
+        val posSide = param[Option[String]]("posSide", "Optional position side: long, short or net")
+        handle {
+          service.accountSetLeverage(
+            SetLeverageRequest(profile.value, lever.value, mgnMode.value, instId.value, ccy.value, posSide.value)
+          )
+        }
       }
     }
 
@@ -260,18 +269,72 @@ object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
       description("Place, amend, cancel and inspect spot, margin, futures, swap and algorithmic orders")
       command[OrderAck]("order") {
         description("Place a spot or derivative order; supports contract sz or automatic ctVal conversion via baseSz plus attached TP/SL")
-        val input = body[PlaceOrderRequest]("Explicit profile and order parameters (instId, side, ordType, tdMode, sz or baseSz, px, TP/SL triggers, clOrdId)")
-        handle { service.tradeOrder(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val instId = param[String]("instId", "Instrument ID (e.g. BTC-USDT or BTC-USDT-SWAP)") { minLength(3) }
+        val side = param[String]("side", "Order side: buy or sell") { minLength(3) }
+        val ordType = param[String]("ordType", "Order type: market, limit, post_only, fok, ioc") { default("market"); minLength(1) }
+        val tdMode = param[Option[String]]("tdMode", "Trade mode: cash (default for SPOT), cross or isolated")
+        val sz = param[Option[String]]("sz", "Order size in contracts/units (mutually exclusive with baseSz)")
+        val baseSz = param[Option[String]]("baseSz", "Base asset size auto-converted via ctVal for SWAP/FUTURES")
+        val px = param[Option[String]]("px", "Order price (required for limit orders)")
+        val ccy = param[Option[String]]("ccy", "Optional margin currency")
+        val posSide = param[Option[String]]("posSide", "Optional position side: net, long or short")
+        val reduceOnly = param[Option[Boolean]]("reduceOnly", "Only reduce an existing position")
+        val tgtCcy = param[Option[String]]("tgtCcy", "Optional target currency for SPOT market orders: base_ccy or quote_ccy")
+        val clOrdId = param[Option[String]]("clOrdId", "Optional client order ID (1..32 alphanumeric chars)")
+        val orderTag = param[Option[String]]("tag", "Optional order tag")
+        val tpTriggerPx = param[Option[String]]("tpTriggerPx", "Optional attached take-profit trigger price")
+        val tpOrdPx = param[Option[String]]("tpOrdPx", "Optional attached take-profit order price (-1 for market)")
+        val slTriggerPx = param[Option[String]]("slTriggerPx", "Optional attached stop-loss trigger price")
+        val slOrdPx = param[Option[String]]("slOrdPx", "Optional attached stop-loss order price (-1 for market)")
+        handle {
+          service.tradeOrder(
+            PlaceOrderRequest(
+              profile = profile.value,
+              instId = instId.value,
+              side = side.value,
+              ordType = ordType.value,
+              tdMode = tdMode.value,
+              sz = sz.value,
+              baseSz = baseSz.value,
+              px = px.value,
+              ccy = ccy.value,
+              posSide = posSide.value,
+              reduceOnly = reduceOnly.value,
+              tgtCcy = tgtCcy.value,
+              clOrdId = clOrdId.value,
+              tag = orderTag.value,
+              tpTriggerPx = tpTriggerPx.value,
+              tpOrdPx = tpOrdPx.value,
+              slTriggerPx = slTriggerPx.value,
+              slOrdPx = slOrdPx.value
+            )
+          )
+        }
       }
       command[OrderAck]("cancel") {
         description("Cancel an open order by ordId or clOrdId")
-        val input = body[CancelOrderRequest]("Explicit profile, target instId, and ordId or clOrdId")
-        handle { service.tradeCancel(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val instId = param[String]("instId", "Instrument ID") { minLength(3) }
+        val ordId = param[Option[String]]("ordId", "OKX order ID")
+        val clOrdId = param[Option[String]]("clOrdId", "Client-supplied order ID")
+        handle { service.tradeCancel(CancelOrderRequest(profile.value, instId.value, ordId.value, clOrdId.value)) }
       }
       command[OrderAck]("amend") {
         description("Amend newSz and/or newPx of an open order by ordId or clOrdId")
-        val input = body[AmendOrderRequest]("Explicit profile, target instId, ordId or clOrdId, and newSz/newPx")
-        handle { service.tradeAmend(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val instId = param[String]("instId", "Instrument ID") { minLength(3) }
+        val ordId = param[Option[String]]("ordId", "OKX order ID")
+        val clOrdId = param[Option[String]]("clOrdId", "Client-supplied order ID")
+        val newSz = param[Option[String]]("newSz", "Updated order size")
+        val newPx = param[Option[String]]("newPx", "Updated order price")
+        val cxlOnFail = param[Option[Boolean]]("cxlOnFail", "Cancel order automatically if amendment fails")
+        val reqId = param[Option[String]]("reqId", "Optional amendment request ID")
+        handle {
+          service.tradeAmend(
+            AmendOrderRequest(profile.value, instId.value, ordId.value, clOrdId.value, newSz.value, newPx.value, cxlOnFail.value, reqId.value)
+          )
+        }
       }
       command[OrderDetail]("get") {
         description("Inspect a single order by instId and ordId or clOrdId")
@@ -302,8 +365,52 @@ object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
       }
       command[AlgoOrderAck]("algoOrder") {
         description("Place a conditional TP/SL, OCO, trigger, trailing-stop or TWAP algorithmic order")
-        val input = body[PlaceAlgoOrderRequest]("Explicit profile and algo order parameters (instId, tdMode, side, ordType, sz or closeFraction, trigger prices)")
-        handle { service.tradeAlgoOrder(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val instId = param[String]("instId", "Instrument ID") { minLength(3) }
+        val tdMode = param[String]("tdMode", "Trade mode: cash, cross or isolated") { minLength(1) }
+        val side = param[String]("side", "Order side: buy or sell") { minLength(3) }
+        val ordType = param[String]("ordType", "Algo order type: conditional, oco, trigger, move_order_stop or twap") { default("conditional"); minLength(1) }
+        val sz = param[Option[String]]("sz", "Order size")
+        val closeFraction = param[Option[String]]("closeFraction", "Optional position close fraction (e.g. 1 for 100%)")
+        val posSide = param[Option[String]]("posSide", "Optional position side: net, long or short")
+        val ccy = param[Option[String]]("ccy", "Optional margin currency")
+        val reduceOnly = param[Option[Boolean]]("reduceOnly", "Only reduce an existing position")
+        val algoClOrdId = param[Option[String]]("algoClOrdId", "Optional client algo order ID")
+        val tpTriggerPx = param[Option[String]]("tpTriggerPx", "Optional take-profit trigger price")
+        val tpOrdPx = param[Option[String]]("tpOrdPx", "Optional take-profit order price (-1 for market)")
+        val slTriggerPx = param[Option[String]]("slTriggerPx", "Optional stop-loss trigger price")
+        val slOrdPx = param[Option[String]]("slOrdPx", "Optional stop-loss order price (-1 for market)")
+        val triggerPx = param[Option[String]]("triggerPx", "Optional trigger price (for ordType=trigger)")
+        val orderPx = param[Option[String]]("orderPx", "Optional order price (for ordType=trigger)")
+        val callbackRatio = param[Option[String]]("callbackRatio", "Optional trailing-stop callback ratio")
+        val callbackSpread = param[Option[String]]("callbackSpread", "Optional trailing-stop callback spread")
+        val activePx = param[Option[String]]("activePx", "Optional trailing-stop activation price")
+        handle {
+          service.tradeAlgoOrder(
+            PlaceAlgoOrderRequest(
+              profile = profile.value,
+              instId = instId.value,
+              tdMode = tdMode.value,
+              side = side.value,
+              ordType = ordType.value,
+              sz = sz.value,
+              closeFraction = closeFraction.value,
+              posSide = posSide.value,
+              ccy = ccy.value,
+              reduceOnly = reduceOnly.value,
+              algoClOrdId = algoClOrdId.value,
+              tpTriggerPx = tpTriggerPx.value,
+              tpOrdPx = tpOrdPx.value,
+              slTriggerPx = slTriggerPx.value,
+              slOrdPx = slOrdPx.value,
+              triggerPx = triggerPx.value,
+              orderPx = orderPx.value,
+              callbackRatio = callbackRatio.value,
+              callbackSpread = callbackSpread.value,
+              activePx = activePx.value
+            )
+          )
+        }
       }
       command[Vector[AlgoOrderAck]]("cancelAlgo") {
         description("Cancel up to 10 pending algorithmic orders")
@@ -339,8 +446,21 @@ object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
       }
       command[TransferResult]("transfer") {
         description("Transfer funds between funding ('funding'/'6') and trading ('trading'/'18') accounts or sub-accounts")
-        val input = body[TransferRequest]("Explicit profile, currency, amount, from/to accounts ('funding' or 'trading'), optional subAcct and clientId")
-        handle { service.assetTransfer(input.value) }
+        val profile = param[String]("profile", "Explicit OKX profile name") { minLength(1); maxLength(64) }
+        val ccy = param[String]("ccy", "Currency to transfer (e.g. USDT, BTC)") { minLength(1) }
+        val amt = param[String]("amt", "Transfer amount") { minLength(1) }
+        val from = param[String]("from", "Source account: funding (6) or trading (18)") { default("funding"); minLength(1) }
+        val to = param[String]("to", "Destination account: trading (18) or funding (6)") { default("trading"); minLength(1) }
+        val transferType = param[String]("transferType", "Transfer type: 0 (within account), 1 (master->sub), 2 (sub->master)") { default("0") }
+        val subAcct = param[Option[String]]("subAcct", "Optional sub-account name when transferType is 1 or 2")
+        val instId = param[Option[String]]("instId", "Optional isolated margin instrument ID (source)")
+        val toInstId = param[Option[String]]("toInstId", "Optional isolated margin instrument ID (destination)")
+        val clientId = param[Option[String]]("clientId", "Optional client transfer ID (1..32 alphanumeric chars)")
+        handle {
+          service.assetTransfer(
+            TransferRequest(profile.value, ccy.value, amt.value, from.value, to.value, transferType.value, subAcct.value, instId.value, toInstId.value, clientId.value)
+          )
+        }
       }
     }
   }

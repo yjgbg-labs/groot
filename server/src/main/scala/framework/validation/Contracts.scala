@@ -27,6 +27,13 @@ object Contracts:
         millis > 0 && millis <= Long.MaxValue / 1_000_000L
       case _ => false)
 
+  val isNonNegativeDuration: String => Boolean = s =>
+    s != null && (s.trim match
+      case positiveDurationPattern(amount, unit) =>
+        val millis = BigInt(amount) * durationUnits(unit)
+        millis >= 0 && millis <= Long.MaxValue / 1_000_000L
+      case _ => false)
+
   def parseDuration(raw: String): FiniteDuration =
     raw.trim match
       case positiveDurationPattern(amount, unit) =>
@@ -35,6 +42,15 @@ object Contracts:
         millis.toLong.millis
       case _ =>
         throw new IllegalArgumentException(s"Invalid duration '$raw': expected positive integer followed by ms, s, m, h or d")
+
+  def parseNonNegativeDuration(raw: String): FiniteDuration =
+    raw.trim match
+      case positiveDurationPattern(amount, unit) =>
+        val millis = BigInt(amount) * durationUnits(unit)
+        require(millis >= 0 && millis <= Long.MaxValue / 1_000_000L, s"Duration out of range: $raw")
+        millis.toLong.millis
+      case _ =>
+        throw new IllegalArgumentException(s"Invalid duration '$raw': expected non-negative integer followed by ms, s, m, h or d")
 
   def formatBytes(bytes: Long): String =
     if bytes >= 1024L * 1024L && bytes % (1024L * 1024L) == 0L then s"${bytes / (1024L * 1024L)} MiB"

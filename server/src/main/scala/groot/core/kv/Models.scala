@@ -12,7 +12,14 @@ final case class KvConfig(
 object KvConfig:
   val Section: ConfigSection[KvConfig] = ConfigSection("kv", KvConfig())
 
-case class KvWrite(key: String, value: String) derives JsonModel
+case class KvWrite(
+    @contract[String](
+      k => k != null && k.nonEmpty && !k.contains('\u0000') && k.codePointCount(0, k.length) <= 256,
+      "Key must contain 1 to 256 characters without NUL bytes"
+    )
+    key: String,
+    value: String
+) derives JsonModel, Validator
 private[groot] case class InvalidKv(message: String) extends RuntimeException(message)
 private[groot] case class KvLimit(message: String) extends RuntimeException(message)
 private[groot] case class KvStorageError(message: String) extends RuntimeException(message)

@@ -448,10 +448,11 @@ object TelegramService:
 
   def resource(
       kv: KvService,
-      config: IO[TelegramConfig] = IO.pure(TelegramConfig())
+      config: IO[TelegramConfig] = IO.pure(TelegramConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
   ): Resource[IO, TelegramService] =
     for
-      client <- TelegramClient.resource(config)
+      client <- TelegramClient.resource(config, httpClient)
       svc <- Resource.eval {
         for
           init <- kv.getJsonOr[StoredTelegramState](StateKey, StoredTelegramState())

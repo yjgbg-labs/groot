@@ -6,7 +6,7 @@ import framework.rpcDsl.*
 import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.nio.file.{Files, Path}
-import java.sql.DriverManager
+import java.nio.file.attribute.PosixFilePermissions
 import munit.CatsEffectSuite
 import org.http4s.{Method, Request, Status, Uri}
 import scala.concurrent.duration.*
@@ -82,24 +82,20 @@ class WidgetSuite extends CatsEffectSuite:
     yield assertEquals(size, WidgetService.maxItems) })
   }
 
-  test("SQLite failure never publishes uncommitted state; the ownership lock is released on close") {
+  test("KV write failure never publishes uncommitted state; committed state survives reopen") {
     temporary.use { home =>
-      WidgetService.resource(home).use { service => for
+      val roPerms = PosixFilePermissions.fromString("r-x------")
+      val rwPerms = PosixFilePermissions.fromString("rwx------")
+      WidgetService.resource(home).use { service => (for
         _ <- service.set(WidgetUpdate("keep", "old"))
-        owned <- WidgetService.resource(home).use(_ => IO.unit).attempt
-        _ = assert(owned.isLeft)
-        _ <- IO.blocking {
-          Using.resource(DriverManager.getConnection(s"jdbc:sqlite:${home.resolve("widget.sqlite3")}")) { db =>
-            Using.resource(db.createStatement())(_.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON widget BEGIN SELECT RAISE(ABORT, 'test failure'); END"))
-          }
-        }
+        _ <- IO.blocking(Files.setPosixFilePermissions(home, roPerms))
         failed <- service.set(WidgetUpdate("keep", "new")).attempt
         _ = assert(failed.isLeft)
         current <- snapshot(service)
       yield {
         assertEquals(current.revision, "1")
         assertEquals(current.items.head.label, "old")
-      }
+      }).guarantee(IO.blocking(Files.setPosixFilePermissions(home, rwPerms)))
       } *> WidgetService.resource(home).use(service => service.show.map(items => assertEquals(items.head.label, "old")))
     }
   }

@@ -7,7 +7,7 @@ import framework.rpcDsl.*
 import framework.runtime.Application
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.typeChecks
 
@@ -112,7 +112,7 @@ class ExposureSuite extends CatsEffectSuite:
           }
         }
       }
-      _ <- (app.resource, EmberClientBuilder.default[IO].build).tupled.use { (server, client) =>
+      _ <- (app.resource, JdkHttp.http4sClientResource()).tupled.use { (server, client) =>
         val uri = Uri.unsafeFromString(s"http://127.0.0.1:${server.address.getPort}/internal/read?number=1")
         List(Method.GET, Method.POST, Method.HEAD, Method.OPTIONS).traverse_ { method =>
           client.run(Request[IO](method, uri).putHeaders(Header.Raw(CIString("X-RPC-Client"), "graaljs"))).use { response =>

@@ -4,6 +4,7 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import framework.validation.Contracts
 import fs2.concurrent.Signal
 import groot.core.graaljs.*
 import groot.{GrootModule, ServerContext}
@@ -31,8 +32,12 @@ object GraalJsModule extends GrootModule[GraalManager, GraalJsConfig](GraalJsCon
     command[GraalTask]("submit") {
       description("Submit JavaScript source from the UTF-8 text body; queued when concurrency or declared resources are saturated")
       val source = body.text("JavaScript source code, sent directly as text/plain") { minLength(1); logSkip() }
-      val cpu = param[String]("cpu", "Cumulative guest CPU time limit, e.g. 500ms or 2s") { minLength(1) }
-      val timeout = param[String]("timeout", "Wall-clock execution timeout, excluding queue time, e.g. 30s") { minLength(1) }
+      val cpu = param[String]("cpu", "Cumulative guest CPU time limit, e.g. 500ms or 2s") {
+        constraint("Must be a positive duration (e.g. 500ms, 2s)")(Contracts.isDuration)
+      }
+      val timeout = param[String]("timeout", "Wall-clock execution timeout, excluding queue time, e.g. 30s") {
+        constraint("Must be a positive duration (e.g. 30s, 2m)")(Contracts.isDuration)
+      }
       val resource = param[List[String]]("resource", "Optional logical resource claims in name=amount form, e.g. adb=1 or cpu=10")
       val sessionId = param[Option[String]]("sessionId", "Optional caller session ID; implicitly supplied to SDK commands declaring sessionId")
       val cwd = param[Option[String]]("cwd", "Optional caller working directory; implicitly supplied to SDK commands declaring cwd")

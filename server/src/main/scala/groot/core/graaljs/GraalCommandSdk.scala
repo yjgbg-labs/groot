@@ -46,7 +46,7 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
         val valueOpt =
           if context.contains(parameter.name) then Some(Json.fromString(context(parameter.name)))
           else if implicitNames.contains(parameter.name) then None
-          else args(parameter.name)
+          else args(parameter.name).filterNot(v => !parameter.required && v.isNull)
         valueOpt.map(parameter.name -> _)
       })
       declared.foreach { parameter =>

@@ -28,20 +28,29 @@ object ScheduleModule extends GrootModule[Scheduler, Unit]:
 
     command[ScheduleJob]("new") {
       description("Schedule a JavaScript file; each execution and retry reads and SHA-256 hashes its contents, reusing the Source when unchanged")
-      val name = param[String]("name", "Job name") { minLength(1) }
+      val name = param[String]("name", "Job name") {
+        minLength(1); maxLength(200)
+        constraint("Must be non-blank and contain no NUL")(Validation.isValidName)
+      }
       val input = body[ScheduleJob]("script: absolute server-side JavaScript file path; interval, execution limits and retry policy")
       handle { scheduler.put(name.value, input.value) }
     }
 
     command[Unit]("delete") {
       description("Delete a job; existing execution may finish and current runtime state is cleared")
-      val name = param[String]("name", "Job name") { minLength(1) }
+      val name = param[String]("name", "Job name") {
+        minLength(1); maxLength(200)
+        constraint("Must be non-blank and contain no NUL")(Validation.isValidName)
+      }
       handle { scheduler.delete(name.value) }
     }
 
     command[JobState]("reset") {
       description("Clear runtime state so an enabled job becomes due without overlapping an active run")
-      val name = param[String]("name", "Job name") { minLength(1) }
+      val name = param[String]("name", "Job name") {
+        minLength(1); maxLength(200)
+        constraint("Must be non-blank and contain no NUL")(Validation.isValidName)
+      }
       handle { scheduler.reset(name.value) }
     }
 

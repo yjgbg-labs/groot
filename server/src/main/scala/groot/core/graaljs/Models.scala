@@ -70,16 +70,10 @@ case class GraalQueueFull() extends RuntimeException("GraalJS queue is full")
 case class GraalStopping() extends RuntimeException("GraalJS is stopping")
 
 private[groot] object Validation:
-  private val duration = "^(\\d+)(ms|s|m|h|d)$".r
-  private val units = Map("ms" -> 1L, "s" -> 1000L, "m" -> 60000L, "h" -> 3600000L, "d" -> 86400000L)
-
-  def durationMs(name: String, text: String): Long = text match
-    case duration(value, unit) =>
-      val millis = BigInt(value) * units(unit)
-      if millis <= 0 || millis > Long.MaxValue / 1000000L then
-        throw InvalidGraalTask(s"$name must be positive and fit in a nanosecond duration")
-      millis.toLong
-    case _ => throw InvalidGraalTask(s"$name must be an integer followed by ms, s, m, h or d")
+  def durationMs(name: String, text: String): Long =
+    try Contracts.parseDuration(text).toMillis
+    catch case _: IllegalArgumentException =>
+      throw InvalidGraalTask(s"$name must be a positive duration (integer followed by ms, s, m, h or d)")
 
   def source(code: String): Unit =
     if code.trim.isEmpty then throw InvalidGraalTask("JavaScript source must not be blank")

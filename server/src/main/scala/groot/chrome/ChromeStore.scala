@@ -104,18 +104,15 @@ private[chrome] object ChromeStore:
       case None                         => grootHome.resolve("chrome").toAbsolutePath.normalize()
 
   def defaultHome: Path = resolveHome()
-  def resource(home: Path): Resource[IO, ChromeStore] = Resource.make(IO.blocking {
-    Files.createDirectories(home.resolve("instances"))
-    Files.createDirectories(home.resolve("screenshots"))
-    Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"))
-    val channel = FileChannel.open(home.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-    try
-      if channel.tryLock() == null then throw ChromeFailure("chrome_conflict", s"Another Chrome service owns $home")
-      channel
-    catch case error: Throwable =>
-      channel.close()
-      throw error
-  })(channel => IO.blocking(channel.close())).as(new ChromeStore(home))
+  def resource(home: Path): Resource[IO, ChromeStore] =
+    Resource.eval(IO.blocking {
+      Files.createDirectories(home.resolve("instances"))
+      Files.createDirectories(home.resolve("screenshots"))
+      Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"))
+    }) *> groot.core.config.FileLock.exclusive(
+      home.resolve("serve.lock"),
+      ChromeFailure("chrome_conflict", s"Another Chrome service owns $home")
+    ).as(new ChromeStore(home))
 
   def binary: String =
     Vector("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/snap/bin/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser")
@@ -155,13 +152,22 @@ private[chrome] object ChromeStore:
     val (platform, archivePrefix, exeRel) = detectCftPlatformOpt.getOrElse(
       throw ChromeFailure("chrome_unavailable", s"Chrome for Testing is unsupported on ${System.getProperty("os.name")}/${System.getProperty("os.arch")}")
     )
+    def sendGetFollowingRedirects[T](
+        uri: URI,
+        timeout: java.time.Duration,
+        handler: HttpResponse.BodyHandler[T],
+        remaining: Int = 5
+    ): HttpResponse[T] =
+      val req = HttpRequest.newBuilder(uri).timeout(timeout).GET().build()
+      val res = client.send(req, handler)
+      val loc = res.headers().firstValue("Location").orElse("")
+      if remaining > 0 && Set(301, 302, 303, 307, 308).contains(res.statusCode()) && loc.nonEmpty then
+        sendGetFollowingRedirects(uri.resolve(loc), timeout, handler, remaining - 1)
+      else res
+
     IO.blocking {
-      val metaReq = HttpRequest.newBuilder(URI.create(versionsUrl))
-        .timeout(java.time.Duration.ofSeconds(30))
-        .GET()
-        .build()
       val metaRes =
-        try client.send(metaReq, HttpResponse.BodyHandlers.ofString())
+        try sendGetFollowingRedirects(URI.create(versionsUrl), java.time.Duration.ofSeconds(30), HttpResponse.BodyHandlers.ofString())
         catch
           case e: java.net.http.HttpTimeoutException =>
             throw ChromeFailure("chrome_timeout", s"Timed out fetching Chrome for Testing metadata: ${e.getMessage}")
@@ -191,12 +197,8 @@ private[chrome] object ChromeStore:
         val tempExtract = Files.createTempDirectory(runtime, s".extract-$targetVersion-")
         var staleBackup: Option[Path] = None
         try
-          val dlReq = HttpRequest.newBuilder(URI.create(downloadUrl))
-            .timeout(java.time.Duration.ofMinutes(5))
-            .GET()
-            .build()
           val dlRes =
-            try client.send(dlReq, HttpResponse.BodyHandlers.ofFile(tempZip))
+            try sendGetFollowingRedirects(URI.create(downloadUrl), java.time.Duration.ofMinutes(5), HttpResponse.BodyHandlers.ofFile(tempZip))
             catch
               case e: java.net.http.HttpTimeoutException =>
                 throw ChromeFailure("chrome_timeout", s"Timed out downloading Chrome archive: ${e.getMessage}")

@@ -8,7 +8,7 @@ import groot.{GrootModule, ServerContext}
 
 object HttpModule extends GrootModule[HttpService, HttpConfig]("http", HttpConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, HttpConfig]): Resource[IO, HttpService] =
-    HttpService.resource(cfg.get)
+    HttpService.resource(cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: HttpService): CommandsScope ?=> Unit = command[HttpResponse]("http") {
     exposeOn(graaljs)

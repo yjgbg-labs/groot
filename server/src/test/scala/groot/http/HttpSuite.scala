@@ -5,6 +5,7 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.core.http.JdkHttp
 import fs2.{Chunk, Stream}
 import io.circe.Json
 import java.io.ByteArrayOutputStream
@@ -347,7 +348,7 @@ class HttpSuite extends CatsEffectSuite:
       _ = assertEquals(document.hcursor.downField("paths").downField("/http").downField("post").get[List[String]]("x-expose-on"), Right(List("graaljs")))
       commands = GraalCommandSdk(app)
       _ = assertEquals(commands.commands, Vector("http"))
-      _ <- serve(app.httpApp).use { url => org.http4s.ember.client.EmberClientBuilder.default[IO].build.use { external =>
+      _ <- serve(app.httpApp).use { url => JdkHttp.http4sClientResource().use { external =>
         List(Method.GET, Method.POST, Method.HEAD, Method.OPTIONS).traverse_ { method =>
           external.run(Request[IO](method, Uri.unsafeFromString(s"$url/http"))).use(r => IO(assertEquals(r.status, Status.NotFound)))
         }

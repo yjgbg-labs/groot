@@ -3,30 +3,72 @@ name: create-command
 description: 新增groot子命令或调整子命令骨架时使用
 ---
 
-# 创建 groot 子命令
+# 创建 groot 命令模块
 
-当用户要求在旧版 TypeScript CLI 框架中新增子命令或调整命令模块骨架时使用本 skill。只处理命令骨架、模块组织与接线约定。
+当用户要求在 Groot 服务端新增命令组（自动同步暴露至 CLI、Code Mode 与 GraalJS `tools.*`）或调整模块骨架时使用本 skill。
 
 ## 核心约定
 
-- **目录即命令名**：模块入口固定为 `lib/<name>/index.ts`，`<name>` 仅使用小写字母、数字和连字符。
-- **自动发现**：主入口会自动扫描并加载全部模块，无需手工注册路由或新增独立元数据文件。
-- **模块顶层零副作用**：每次运行都会导入所有子命令模块，模块顶层严禁发起网络连接、拉起子进程或读写外部硬件，所有执行逻辑必须封装在运行函数内部。
-- **进程内返回退出码**：命令运行在宿主进程内，严禁直接调用进程退出函数，统一通过返回整数退出码结束（成功返回 `0`，失败返回非零值如 `1`）。
-- **元数据字段**：描述对象仅保留单行英文 `description` 字段用于顶层帮助展示，不声明 `name` 字段。
+- **单模块自包含（`GrootModule[Service, Config]`）**：每个命令组位于 `server/src/main/scala/groot/<name>/`（禁止写入纯底座包 `groot.core.*`），入口为继承 `GrootModule[Service, Config]` 的顶层单例 `object <Name>Module`。
+- **编译期自动发现**：`Main.scala` 通过 `ModuleMacros.discover[GrootModule[?, ?]]` 在编译期自动发现并挂载 `groot` 及其非 `core` 子包下的全部模块，**无需修改 `Main.scala` 或 `ApplicationConfig.scala`**。
+- **配置与热更新**：
+  - 需要配置段的模块：`object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig())`，配置类派生 `JsonModel, Validator` 且所有字段必须携带默认值（禁止读取 `sys.env` 兜底）。`service(ctx, cfg)` 接收只读的 `Signal[IO, FooConfig]`（单次读取用 `cfg.get`，监听变更流用 `cfg.discrete`）。
+  - 无需配置段的模块：`object FooModule extends GrootModule[FooService, Unit]`。
+- **持久化边界**：所有跨重启状态统一通过 `ctx.kv`（`KvService`，键名加 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）持久化，禁止新增散落的自定义 JSON 或独立 SQLite 状态库。
+- **参数与统一校验**：优先使用 `param[...]`（标量、Scala 3 `enum`、`Option[...]`、`List[...]` / `Vector[...]` 均原生支持，直接在块内写 `default`、`minimum`/`maximum`、`minLength`/`maxLength`、`pattern`、`constraint`），仅在载荷较大（脚本、文件内容、Markdown 正文、K8s 清单、任意嵌套 JSON）或需通过 CLI stdin 传入敏感凭据时才使用 `body[A]` / `body.text`。`body[A]` 会自动运行 `Validator[A]` 注解校验（`@nonBlank`、`@range`、`@duration`、`@nonNegativeDuration`、`@contract` 等，支持 `Option` 与集合元素），禁止在模块内重复手写静态字段或时长正则校验（仅保留依赖运行时动态状态的校验、解析转换器或 `413` 容量保护）。
+- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `ctx.http`（`ServerContext` 全局共享的虚拟线程 `HttpClient`）及 `groot.core.http.JdkHttp` 辅助方法；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
 
-## 可用框架能力与结构扩展
+## 标准模块骨架
 
-- **参数上下文**：通过上下文读取位置参数列表、键值标志、布尔取反标志、重复标志、`--` 之后的透传参数及原始参数数组；未传子命令或传入 `-h` / `--help` 时输出用法并返回 `0`。
-- **公共辅助**：标志读取、正整数参数校验（`getPositiveIntFlag`）、布尔标志判断与表格格式化统一从 `lib/_share` 导入，不在模块内重复造轮子。
-- **外部进程与输出**：非交互式子进程通过上下文执行器调用；交互式终端程序继承标准输入输出流并等待退出码。正常结果写标准输出，报错信息写标准错误并返回非零码。
-- **分层拆分**：单文件职责膨胀时，在 `lib/<name>/` 内按协议、控制、展示、基础设施拆分子目录，入口 `index.ts` 仅保留子命令分发；纯函数单元测试统一放在仓库根目录 `tests/<name>/` 下并镜像源码层级。
+```scala
+package groot.foo
 
-## 操作流程与排障
+import cats.effect.{IO, Resource}
+import framework.http.ErrorBody
+import framework.model.JsonModel
+import framework.rpc.CommandsScope
+import framework.rpcDsl.*
+import framework.validation.*
+import fs2.concurrent.Signal
+import groot.{GrootModule, ServerContext}
+
+final case class FooConfig(
+    @duration timeout: String = "30s"
+) derives JsonModel, Validator
+
+final case class FooFailure(code: String, message: String) extends RuntimeException(message)
+
+object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig()):
+  override def service(ctx: ServerContext, cfg: Signal[IO, FooConfig]): Resource[IO, FooService] =
+    FooService.resource(ctx.kv, cfg.get, Some(ctx.http))
+
+  override def routes(service: FooService): CommandsScope ?=> Unit = commands("foo") {
+    description("Short English summary of the foo command group")
+    exposeOn(cli, codemode, graaljs)
+
+    val invalid = response.json[ErrorBody](400) { description("Invalid foo parameter") }
+    val missing = response.json[ErrorBody](404) { description("Foo resource not found") }
+    val upstream = response.json[ErrorBody](502) { description("Foo upstream error") }
+    val timedOut = response.json[ErrorBody](504) { description("Foo request timed out") }
+
+    recover { case e: FooFailure =>
+      val b = ErrorBody(e.code, e.getMessage)
+      e.code match
+        case "invalid_foo"   => invalid(b)
+        case "foo_not_found" => missing(b)
+        case "foo_timeout"   => timedOut(b)
+        case _               => upstream(b)
+    }
+
+    command[FooStatus]("status") {
+      description("Read current foo status")
+      handle { service.status }
+    }
+  }
+```
+
+## 操作流程与验收
 
 1. 遵循仓库 worktree 流程创建独立特性分支，禁止直接在主目录修改源码。
-2. 按上述约定编写 `lib/<name>/index.ts` 及对应的 `tests/<name>/` 单元测试。
-3. 通过项目的测试任务与帮助参数检查确认新命令正常出现在顶层帮助且子命令帮助输出正确。
-4. 常见问题排查：
-   - 顶层帮助未列出新命令：检查 `lib/<name>/index.ts` 路径层级是否正确、是否导出了默认定义。
-   - 加载时报模块加载失败：检查模块顶层是否混入了立即执行的副作用逻辑或无效导入路径。
+2. 在 `server/src/main/scala/groot/<name>/` 编写模块、服务与模型，并在 `server/src/test/scala/groot/<name>/<Name>Suite.scala` 编写覆盖配置校验（`ConfigLoader.parseSection(hocon, <Name>Module.config)`）、OpenAPI 契约与核心逻辑的单测。
+3. 执行 `mise run server-test` 确认全量测试与自动发现测试通过。

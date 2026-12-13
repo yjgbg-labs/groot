@@ -11,7 +11,7 @@ import io.circe.Json
 
 object GitHubModule extends GrootModule[GitHubService, GitHubConfig]("github", GitHubConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, GitHubConfig]): Resource[IO, GitHubService] =
-    GitHubService.resource(ctx.kv, config = cfg.get)
+    GitHubService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   private given ParamCodec[SearchKind] = ParamCodec.scalar { value =>
     JsonModel[SearchKind].decoder.decodeJson(Json.fromString(value)).left.map(_.message)

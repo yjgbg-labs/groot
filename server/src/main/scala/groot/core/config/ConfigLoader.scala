@@ -13,8 +13,8 @@ import com.typesafe.config.{
   ConfigValue,
   ConfigValueType
 }
-import framework.model.{JsonModel, SchemaNode}
-import framework.validation.{ValidationIssue, Validator}
+import framework.model.SchemaNode
+import framework.validation.ValidationIssue
 import fs2.Stream
 import fs2.concurrent.SignallingRef
 import io.circe.{CursorOp, Json, JsonObject}
@@ -25,22 +25,6 @@ import scala.jdk.CollectionConverters.*
 
 object ConfigLoader:
   final case class FileStamp(path: Path, exists: Boolean, lastModifiedNanos: Long, size: Long, fileKey: Option[AnyRef])
-
-  /** Parse a HOCON string into `A` via Circe `JsonModel[A]` and validate all `@contract` annotations via `Validator[A]`. */
-  def parseHocon[A](
-      rawText: String,
-      default: => A,
-      origin: String = "inline.conf"
-  )(using model: JsonModel[A], validator: Validator[A]): Either[String, A] =
-    if rawText.trim.isEmpty then validator.validateMessage(default)
-    else
-      val parsedJson =
-        try
-          val opts = ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setOriginDescription(origin)
-          val cfg = ConfigFactory.parseString(rawText, opts).resolve(ConfigResolveOptions.defaults())
-          Right(configValueToJson(cfg.root()))
-        catch case e: ConfigException => Left(s"HOCON parse error: ${e.getMessage}")
-      decodeJson(parsedJson, model.schema.node())
 
   /** Parse a single module's `ConfigSection[A]` from a root HOCON string (rejecting unknown top-level or nested keys). */
   def parseSection[A](
@@ -132,29 +116,6 @@ object ConfigLoader:
               }
     }
 
-  private def parseHoconFile[A](
-      path: Path
-  )(using model: JsonModel[A], validator: Validator[A]): Either[String, A] =
-    val parsedJson =
-      try
-        val opts = ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setAllowMissing(false)
-        val cfg = ConfigFactory.parseFile(path.toFile, opts).resolve(ConfigResolveOptions.defaults())
-        Right(configValueToJson(cfg.root()))
-      catch case e: ConfigException => Left(s"HOCON parse error: ${e.getMessage}")
-    decodeJson(parsedJson, model.schema.node())
-
-  private def decodeJson[A](
-      parsedJson: Either[String, Json],
-      schemaRoot: SchemaNode
-  )(using model: JsonModel[A], validator: Validator[A]): Either[String, A] =
-    for
-      raw <- parsedJson
-      normalized = normalizeForSchema(if raw.isNull then Json.obj() else raw, schemaRoot)
-      _ <- checkUnknownKeys(normalized, schemaRoot, "")
-      decoded <- model.decoder.decodeJson(normalized).left.map(e => s"Config decode error${formatCursor(e.history)}: ${e.message}")
-      validated <- validator.validateMessage(decoded)
-    yield validated
-
   private def statFile(path: Path): IO[FileStamp] = IO.blocking {
     try
       val attrs = Files.readAttributes(path, classOf[BasicFileAttributes])
@@ -223,53 +184,6 @@ object ConfigLoader:
       yield ()
       _ <- Stream.awakeEvery[IO](pollInterval).evalMap(_ => pollStep.handleErrorWith(e => IO(scribe.warn("Config metadata poll error", e)))).compile.drain.background
     yield new ConfigRegistry(snapRef, sectionRefs)
-
-  /** Load HOCON into a `SignallingRef[IO, A]` and poll file metadata every `pollInterval` (default 500ms) for hot reload. */
-  def resource[A](
-      resolvePath: IO[Path],
-      default: => A,
-      pollInterval: FiniteDuration = 500.millis,
-      onChange: (A, A) => IO[Unit] = (_: A, _: A) => IO.unit
-  )(using model: JsonModel[A], validator: Validator[A]): Resource[IO, SignallingRef[IO, A]] =
-    def readAndDecode(stamp: FileStamp): IO[Either[String, A]] =
-      if !stamp.exists then IO(validator.validateMessage(default))
-      else
-        IO.blocking(parseHoconFile[A](stamp.path)).attempt.map {
-          case Left(ioErr) => Left(s"Cannot read ${stamp.path}: ${Option(ioErr.getMessage).getOrElse(ioErr.getClass.getSimpleName)}")
-          case Right(res)  => res
-        }
-
-    for
-      initialPath <- Resource.eval(resolvePath)
-      initialStamp <- Resource.eval(statFile(initialPath))
-      initialValue <- Resource.eval(readAndDecode(initialStamp).flatMap {
-        case Right(v)  => IO.pure(v)
-        case Left(err) => IO.raiseError(ConfigFailure("invalid_config", s"Invalid startup config at $initialPath: $err"))
-      })
-      sigRef <- Resource.eval(SignallingRef[IO, A](initialValue))
-      stampRef <- Resource.eval(Ref.of[IO, FileStamp](initialStamp))
-      applyStamp = (nextStamp: FileStamp) =>
-        readAndDecode(nextStamp).flatMap {
-          case Right(nextCfg) =>
-            for
-              prevCfg <- sigRef.getAndSet(nextCfg)
-              changed = prevCfg != nextCfg
-              _ <- stampRef.set(nextStamp)
-              _ <- if changed then onChange(prevCfg, nextCfg).handleErrorWith(e => IO(scribe.error("Config onChange callback failed", e))) else IO.unit
-              _ <- if changed then IO(scribe.info(s"Configuration reloaded from ${nextStamp.path} (exists=${nextStamp.exists})")) else IO.unit
-            yield ()
-          case Left(err) =>
-            stampRef.set(nextStamp) *>
-              IO(scribe.error(s"Configuration reload failed for ${nextStamp.path}; keeping last valid config: $err"))
-        }
-      pollStep = for
-        p <- resolvePath
-        curStamp <- statFile(p)
-        prevStamp <- stampRef.get
-        _ <- if curStamp != prevStamp then applyStamp(curStamp) else IO.unit
-      yield ()
-      _ <- Stream.awakeEvery[IO](pollInterval).evalMap(_ => pollStep.handleErrorWith(e => IO(scribe.warn("Config metadata poll error", e)))).compile.drain.background
-    yield sigRef
 
   private def configValueToJson(cv: ConfigValue): Json = cv.valueType() match
     case ConfigValueType.NULL    => Json.Null
@@ -347,10 +261,6 @@ object ConfigLoader:
     case SchemaNode.Nullable(inner) =>
       if json.isNull then Right(()) else checkUnknownKeys(json, inner(), prefix)
     case _ => Right(())
-
-  private def formatCursor(ops: List[CursorOp]): String =
-    val parts = ops.reverse.collect { case CursorOp.DownField(k) => k }
-    if parts.isEmpty then "" else s" at '${parts.mkString(".")}'"
 
   private def formatSectionCursor(sectionKey: String, ops: List[CursorOp]): String =
     val parts = sectionKey :: ops.reverse.collect { case CursorOp.DownField(k) => k }

@@ -7,8 +7,8 @@ import io.circe.parser.parse
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets.UTF_8
 import org.http4s.{Header, Headers, Method, Query, Request, Response, Uri}
+import groot.core.http.JdkHttp
 import org.http4s.client.Client
-import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
@@ -174,8 +174,12 @@ object FxTwitterService:
   private val handleRe = "^@?([A-Za-z0-9_]{1,15})$".r
   private val profileUrlRe = "^https?://(?:www\\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\\.com/@?([A-Za-z0-9_]{1,15})(?:[/?#].*)?$".r
 
-  def resource(baseUri: Uri = defaultBaseUri, config: IO[FxTwitterConfig] = IO.pure(FxTwitterConfig())): Resource[IO, FxTwitterService] =
-    EmberClientBuilder.default[IO].withTimeout(Duration.Inf).withMaxResponseHeaderSize(64 * 1024).build.map(new FxTwitterService(_, baseUri, 25.seconds, config))
+  def resource(
+      baseUri: Uri = defaultBaseUri,
+      config: IO[FxTwitterConfig] = IO.pure(FxTwitterConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, FxTwitterService] =
+    JdkHttp.sharedOrManaged(httpClient).map(jdk => new FxTwitterService(JdkHttp.fromJdkClient(jdk), baseUri, 25.seconds, config))
 
   def parseTweetId(raw: String): String =
     val t = raw.trim

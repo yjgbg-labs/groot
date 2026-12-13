@@ -165,3 +165,27 @@ class ConstraintSuite extends CatsEffectSuite:
     assertEquals(schemas("name").get[Int]("maxLength"), Right(10))
     assertEquals(schemas("name").get[String]("pattern"), Right("^[a-z]+$"))
   }
+
+  test("annotated Validator models automatically validate JSON bodies including Option fields and class contracts") {
+    val app = framework.rpcDsl.httpApp {
+      import framework.rpcDsl.*
+      command[AnnotatedPayload]("check") {
+        val input = body[AnnotatedPayload]("Validated payload")
+        handle { IO.pure(input.value) }
+      }
+    }
+    def postCheck(payload: String): Request[IO] =
+      request("/check", Method.POST).withEntity(payload).putHeaders(Header.Raw(CIString("Content-Type"), "application/json"))
+    for
+      ok <- app.httpApp(postCheck("""{"name":"demo","min":2,"max":10,"timeout":"5s"}"""))
+      badFields <- app.httpApp(postCheck("""{"name":" ","min":0,"max":10,"timeout":"0s"}"""))
+      badFieldsBody <- badFields.as[Json]
+      badClass <- app.httpApp(postCheck("""{"name":"demo","min":20,"max":10}"""))
+      badClassBody <- badClass.as[Json]
+    yield
+      assertEquals(ok.status, Status.Ok)
+      assertEquals(badFields.status, Status.BadRequest)
+      assertEquals(errors(badFieldsBody).map(_.name), List("name", "min", "timeout"))
+      assertEquals(badClass.status, Status.BadRequest)
+      assertEquals(errors(badClassBody), List(FieldError("body", "body", "min must not exceed max (got AnnotatedPayload(demo,20,10,None))")))
+  }

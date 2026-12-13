@@ -4,6 +4,7 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
+import framework.validation.Contracts
 import fs2.concurrent.Signal
 import groot.core.shell.*
 import groot.{GrootModule, ServerContext}
@@ -47,8 +48,19 @@ object ShellModule extends GrootModule[ShellService, ShellConfig](ShellConfig.Se
       }
       command[ShellEnvironment]("add") {
         description("Register a new environment; omit target for local Bash, or set an SSH target for Bash, macOS Zsh or Windows PowerShell")
-        val environment = body[ShellEnvironment]("Unique name, shell type, optional SSH target and idle connection timeout (default 5m)")
-        handle { service.add(environment.value) }
+        val name = param[String]("name", "Unique environment name (1..128 characters)") {
+          minLength(1); maxLength(128)
+          constraint("Must not be blank or contain NUL")(Contracts.nonBlank)
+        }
+        val shell = param[ShellKind]("shell", "Shell kind: bash, zsh or powershell") { default(ShellKind.bash) }
+        val target = param[Option[String]]("target", "Optional SSH destination (user@host or host alias; required for zsh/powershell)") {
+          constraint("Invalid SSH target")(_.forall(t => t.nonEmpty && !t.startsWith("-") && !t.exists(c => c.isWhitespace || c == '\u0000')))
+        }
+        val idle = param[String]("idle", "SSH connection idle timeout (>= 1s, e.g. 5m)") {
+          default("5m")
+          constraint("Must be a duration of at least 1s")(s => Contracts.isDuration(s) && Contracts.parseDuration(s).toMillis >= 1000L)
+        }
+        handle { service.add(ShellEnvironment(name.value, shell.value, target.value, idle.value)) }
       }
       command[Unit]("delete") {
         description("Remove an environment; existing executions finish before its SSH resources are released")

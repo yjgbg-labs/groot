@@ -11,13 +11,7 @@ import io.circe.Json
 
 object FxTwitterModule extends GrootModule[FxTwitterService, FxTwitterConfig]("fxTwitter", FxTwitterConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, FxTwitterConfig]): Resource[IO, FxTwitterService] =
-    FxTwitterService.resource(config = cfg.get)
-
-  private def enumCodec[A: JsonModel]: ParamCodec[A] = ParamCodec.scalar { value =>
-    JsonModel[A].decoder.decodeJson(Json.fromString(value)).left.map(_.message)
-  }
-  private given ParamCodec[TimelineTab] = enumCodec[TimelineTab]
-  private given ParamCodec[RankingMode] = enumCodec[RankingMode]
+    FxTwitterService.resource(config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: FxTwitterService): CommandsScope ?=> Unit = commands("fxTwitter") {
     description("Read public X/Twitter posts, threads, conversations, user profiles, timelines and trends anonymously via FxTwitter API v2")

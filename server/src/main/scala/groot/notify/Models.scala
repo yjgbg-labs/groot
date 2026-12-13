@@ -16,25 +16,28 @@ final case class NotifyConfig(
     antigravityDaemonDir: String = ""
 ) derives JsonModel, Validator
 
-case class NotifyRequest(targetSessionId: String, message: String) derives JsonModel
+case class NotifyRequest(
+    @nonBlank targetSessionId: String,
+    @nonBlank message: String
+) derives JsonModel, Validator
 case class Notification(id: String, targetSessionId: String, message: String, createdAt: String) derives JsonModel
 case class NotifyReceipt(id: String, target: String) derives JsonModel
 
 case class NotifyWhenRequest(
-    code: String,
-    every: Option[String] = None,
-    delay: Option[String] = None,
+    @nonBlank code: String,
+    @duration every: Option[String] = None,
+    @nonNegativeDuration delay: Option[String] = None,
     once: Option[Boolean] = None,
     timeout: Option[String] = None,
-    cpu: Option[String] = None,
-    scriptTimeout: Option[String] = None,
+    @duration cpu: Option[String] = None,
+    @duration scriptTimeout: Option[String] = None,
     resource: Option[Map[String, Double]] = None
-) derives JsonModel
+) derives JsonModel, Validator
 
 case class NotifyAtRequest(
-    at: String,
-    message: String
-) derives JsonModel
+    @nonBlank at: String,
+    @nonBlank message: String
+) derives JsonModel, Validator
 
 case class NotifyTrigger(
     id: String,
@@ -79,7 +82,8 @@ private[notify] case class StoredTrigger(
     checkCount: Int = 0,
     triggerCount: Int = 0,
     status: String = "active",
-    state: JobState = JobState()
+    state: JobState = JobState(),
+    seq: Long = 0L
 ) derives JsonModel
 
 private[notify] case class NotifyFailure(code: String, message: String) extends RuntimeException(message)

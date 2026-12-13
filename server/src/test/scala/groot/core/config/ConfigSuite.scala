@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Headers, Method, Request, Uri}
-import org.http4s.ember.client.EmberClientBuilder
+import groot.core.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -73,10 +73,11 @@ class ConfigSuite extends CatsEffectSuite:
           sections = Main.configSections
         )
         commands <- Resource.eval(cats.effect.Deferred[IO, groot.core.graaljs.GraalCommandSdk])
+        http <- JdkHttp.clientResource()
         kv <- KvService.resource(dir, config = configs.get(KvModule.config))
         shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
         graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
-        ctx = groot.ServerContext(dir, configs, kv, shell, graaljs)
+        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs)
         registrars <- Main.modules.traverse(_.mount(ctx))
       yield (configs, commands, registrars)).use { (configs, commands, registrars) =>
         val app = httpApp {
@@ -336,7 +337,7 @@ class ConfigSuite extends CatsEffectSuite:
             }
           }
           addrSig <- DynamicServer.resource(app, serverSig.map(_.toSettings))
-          client <- EmberClientBuilder.default[IO].withTimeout(3.seconds).build
+          client <- JdkHttp.http4sClientResource(requestTimeout = Some(java.time.Duration.ofSeconds(3)))
         yield (addrSig, client)).use { (addrSig, client) =>
           def getHealth(port: Int, origin: String): IO[(Int, Option[String], String)] =
             val req = Request[IO](

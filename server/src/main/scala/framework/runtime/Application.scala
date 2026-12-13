@@ -76,7 +76,7 @@ final class Application private[framework] (
   val endpoints: Vector[Endpoint] = ordered.map { endpoint =>
     val spec = endpoint.spec
     new Endpoint(spec.operationId, spec.method, spec.path.value, spec.inputs.map { input =>
-      Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType)
+      Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType, input.required)
     }, spec.exposedOn, httpHandler(Vector(endpoint), serverSettings.maxBodyBytes, serverSettings.accessLog))
   }
 
@@ -86,7 +86,7 @@ final class Application private[framework] (
       settings.flatMap(s => httpHandler(Vector(endpoint), s.maxBodyBytes, s.accessLog).run(req))
     }
     new Endpoint(spec.operationId, spec.method, spec.path.value, spec.inputs.map { input =>
-      Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType)
+      Endpoint.Input(input.name, input.location, input.schema.node(), input.bodyMediaType, input.required)
     }, spec.exposedOn, bound)
   }
 
@@ -154,7 +154,7 @@ final class Application private[framework] (
             case _ => RawInput.Values(values(input))
           input.decode(raw)
         }
-        val errors = results.collect { case Left(error) => error }.toList
+        val errors = results.collect { case Left(errs) => errs }.flatten.toList
         logBody *> (if errors.nonEmpty then IO.pure(errorResponse(400, "invalid_request", "Request validation failed", errors))
         else
           val context = new RequestContext(endpoint.inputSlots, results.collect { case Right(value) => value })

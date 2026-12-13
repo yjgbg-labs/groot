@@ -187,8 +187,11 @@ object TelegramClient:
   private val methodPattern = "^[A-Za-z][A-Za-z0-9_]{1,63}$".r
   private val tokenPattern = "^\\d+:[A-Za-z0-9_-]{20,}$".r
 
-  def resource(config: IO[TelegramConfig] = IO.pure(TelegramConfig())): Resource[IO, TelegramClient] =
-    JdkHttp.clientResource().map(new TelegramClient(config, _))
+  def resource(
+      config: IO[TelegramConfig] = IO.pure(TelegramConfig()),
+      httpClient: Option[HttpClient] = None
+  ): Resource[IO, TelegramClient] =
+    JdkHttp.sharedOrManaged(httpClient).map(new TelegramClient(config, _))
 
   def sanitizeToken(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")

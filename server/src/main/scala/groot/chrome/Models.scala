@@ -55,11 +55,17 @@ private[chrome] object ChromeJson:
   def flag(json: Json, name: String): Boolean = json.hcursor.get[Boolean](name).getOrElse(false)
 
 private[chrome] object ChromeValidation:
+  val NamePattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
   def name(value: String): Unit =
-    if !value.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}") then
+    if !value.matches(NamePattern) then
       throw ChromeFailure("invalid_chrome", "Names must contain 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit")
-  def timeout(value: Int): Unit =
-    if value < 1 || value > 120000 then throw ChromeFailure("invalid_chrome", "timeoutMs must be between 1 and 120000")
+  def isValidExtraArgs(values: Seq[String]): Boolean =
+    values.size <= 128 && values.map(_.length.toLong).sum <= 65536 && values.forall { value =>
+      value.length <= 4096 && !value.contains('\u0000') && value.matches("(?s)--[A-Za-z0-9][A-Za-z0-9-]*(=.*)?") && {
+        val flag = value.takeWhile(_ != '=')
+        !Set("--user-data-dir", "--headless", "--kiosk")(flag) && !flag.startsWith("--remote-debugging-")
+      }
+    }
   def extraArgs(values: Vector[String]): Unit =
     if values.size > 128 || values.map(_.length.toLong).sum > 65536 then
       throw ChromeFailure("invalid_chrome", "extraArgs exceeds 128 arguments or 65536 characters")

@@ -3,6 +3,7 @@ package framework
 import cats.effect.IO
 import framework.http.*
 import framework.runtime.Application
+import framework.validation.BodyValidator
 import io.circe.Json
 import org.http4s.{Header, Method, Query, Uri}
 import org.http4s.headers.Origin
@@ -163,7 +164,7 @@ object httpDsl:
     scope.gate.check()
     scope.defaultValue = Some(value)
 
-  def constraint[A](message: String)(accepts: A => Boolean)(using scope: InputScope[A]): Unit =
+  def constraint[A](using scope: InputScope[A])(message: String)(accepts: A => Boolean): Unit =
     scope.gate.check()
     scope.constraints += Constraint(accepts, message)
 
@@ -197,7 +198,7 @@ object httpDsl:
 
   object body:
     // Input.apply handles the optional configuration block without an ambiguous overload.
-    def json[A: JsonModel](using scope: DeclarationScope): Input[A] = scope.jsonBody[A]
+    def json[A](using JsonModel[A], BodyValidator[A], DeclarationScope): Input[A] = summon[DeclarationScope].jsonBody[A]
     def text(using scope: DeclarationScope): Input[String] = scope.textBody
 
   object response:

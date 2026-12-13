@@ -7,8 +7,8 @@ import fs2.compression.{Compression, InflateParams}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Base64
 import org.http4s.{Header, Headers, Method, Request, Response, Uri}
+import groot.core.http.JdkHttp
 import org.http4s.client.Client
-import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
@@ -113,11 +113,11 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
 object HttpService:
   val maxBytes = 1024 * 1024
 
-  def resource(config: IO[HttpConfig] = IO.pure(HttpConfig())): Resource[IO, HttpService] =
-    Resource.eval(config).flatMap { init =>
-      EmberClientBuilder.default[IO].withTimeout(Duration.Inf).withMaxResponseHeaderSize(math.max(init.maxHeaderBytes, 64 * 1024)).build
-        .map(new HttpService(_, 30.seconds, config))
-    }
+  def resource(
+      config: IO[HttpConfig] = IO.pure(HttpConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, HttpService] =
+    JdkHttp.sharedOrManaged(httpClient).map(jdk => new HttpService(JdkHttp.fromJdkClient(jdk), 30.seconds, config))
 
   private def header(headers: Headers, name: String): Option[String] = headers.headers.find(_.name == CIString(name)).map(_.value)
 

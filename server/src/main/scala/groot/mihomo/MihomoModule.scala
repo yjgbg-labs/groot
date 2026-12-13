@@ -10,7 +10,7 @@ import groot.{GrootModule, ServerContext}
 
 object MihomoModule extends GrootModule[MihomoService, MihomoConfig]("mihomo", MihomoConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, MihomoConfig]): Resource[IO, MihomoService] =
-    MihomoService.resource(ctx.shell, cfg.get, ctx.config(ShellConfig.Section))
+    MihomoService.resource(ctx.shell, cfg.get, ctx.config(ShellConfig.Section), httpClient = Some(ctx.http))
 
   override def routes(service: MihomoService): CommandsScope ?=> Unit = commands("mihomo") {
     description("Manage the router Mihomo service, YAML configuration, static DNS hosts and runtime proxies")

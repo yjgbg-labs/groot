@@ -462,7 +462,7 @@ CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码�
 `elapsedTimeMs` 是提交入队以来的总耗时，`runTimeMs` 是实际运行阶段耗时，正常运行中用单调时钟计时。
 未执行或异常重启后无法恢复的 CPU 数据为 `null`。
 
-任务状态、限制、时间、错误、按 SHA-256 去重的源码快照（`sources` 表）和 JSON 返回值保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`（规范化 v2 表结构，旧版 v1 数据库启动时全量自动迁移替换并后台清理遗留 `logs/` 目录），SQLite 使用 WAL。
+任务状态、限制、时间、错误、按 SHA-256 去重的源码快照（`sources` 表）和 JSON 返回值保存到 `$GROOT_HOME/graaljs/tasks.sqlite3`，SQLite 使用 WAL。
 退出时终止活动任务；启动时将遗留的未完成任务标记为 `interrupted`，不自动重跑。
 历史任务记录保留在本地；同一数据目录只允许一个服务实例持有。
 
@@ -473,8 +473,8 @@ CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码�
 工具树由 Scala `ProxyObject` / `ProxyExecutable` 直接注入每个 Context；Promise、JSON 对象和错误
 使用该 Context 的原生构造器创建，不加载额外的 JavaScript SDK 包装代码。
 框架通过只读 `app.endpoints` 列表公开端点声明、`exposedOn` 和各端点绑定的 HTTP 调用入口。
-`groot.graaljs.GraalCommandSdk(app)` 自行筛选暴露给 GraalJS 的端点，实现参数映射、同名校验、响应包装及 SDK 大小限制；
-这些 SDK 规则全部位于 `groot/graaljs`，框架继续负责 HTTP 校验、中间件和执行。
+`groot.core.graaljs.GraalCommandSdk(app)` 自行筛选暴露给 GraalJS 的端点，实现参数映射、同名校验、响应包装及 SDK 大小限制；
+这些 SDK 规则全部位于 `groot/core/graaljs`，框架继续负责 HTTP 校验、中间件和执行。
 工具方法统一使用小驼峰命名，例如 `schedule.list` 映射为 `tools.schedule.list()`，
 `graaljs.result` 映射为 `tools.graaljs.result({id})`。
 参数定义沿用 `/openapi.json`；GraalJS 内不提供 `search()`。
@@ -506,7 +506,7 @@ groot graaljs submit --cpu 2s --timeout 30s --body '
 
 #### HTTP 请求 `http`
 
-`http` 在 `server/src/main/scala/groot/http/HttpRoutes.scala` 中通过
+`http` 在 `server/src/main/scala/groot/http/HttpModule.scala` 中通过
 `command[HttpResponse]("http")` 和 `exposeOn(graaljs)` 声明。它进入 GraalJS 的命令树，
 OpenAPI 标记为 `x-expose-on: ["graaljs"]`；CLI、Code Mode 目录及公共 HTTP 路由均按该声明过滤。
 网络客户端由应用管理，执行经过统一 SDK 的参数校验、中间件、错误恢复和取消流程。
@@ -551,7 +551,7 @@ HTTP 行为参考 [Code Mode fetch](https://github.com/anomalyco/opencode/blob/d
 
 #### 文件系统 `fs`
 
-`server/src/main/scala/groot/fs/FsRoutes.scala` 声明普通 `commands("fs")` 命令组，并设置
+`server/src/main/scala/groot/fs/FsModule.scala` 声明普通 `commands("fs")` 命令组，并设置
 `exposeOn(graaljs)`。通用 SDK 按声明生成 `tools.fs.*`，OpenAPI 发布暴露信息，公共 HTTP 路由与
 CLI、Code Mode 目录按声明过滤。操作使用 **Groot 服务端的绝对路径**和服务进程的系统权限。
 

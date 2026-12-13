@@ -3,6 +3,7 @@ package framework.http
 import cats.effect.IO
 import framework.Client
 import framework.model.{JsonModel, Schema}
+import framework.validation.{BodyValidator, Validator}
 import io.circe.Json
 import scala.collection.mutable.ArrayBuffer
 import scala.collection.mutable.LinkedHashMap
@@ -98,26 +99,26 @@ abstract class DeclarationScope private[framework] (
     )
     handle
 
-  private[framework] def jsonBody[A](using model: JsonModel[A]): Input[A] =
-    requestBody[A]("application/json")
+  private[framework] def jsonBody[A](using model: JsonModel[A], bv: BodyValidator[A]): Input[A] =
+    requestBody[A]("application/json", bv.validator)
 
-  private[framework] def textBody: Input[String] = requestBody[String]("text/plain")
+  private[framework] def textBody: Input[String] = requestBody[String]("text/plain", Validator.noop)
 
-  private def requestBody[A](mediaType: String)(using model: JsonModel[A]): Input[A] =
+  private def requestBody[A](mediaType: String, validator: Validator[A])(using model: JsonModel[A]): Input[A] =
     gate.check()
     hasBody = true
     val config = new InputScope[A](gate)
     val handle = new Input[A](new InputKey[A], config)
     inputFactories += (() =>
       val rules = config.constraints.toVector
-      config.defaultValue.foreach(value => require(rules.forall(_.accepts(value)), "Invalid body default"))
+      config.defaultValue.foreach(value => require(validator.validateIssues(value).isEmpty && rules.forall(_.accepts(value)), "Invalid body default"))
       val missing = config.defaultValue.orElse(model.missing)
       InputSpec(handle.key, "body", InputLocation.Body, model.schema, config.descriptionValue,
         missing.isEmpty, config.defaultValue.map(model.encoder.apply), false, rules, {
           case RawInput.Body(Some(json)) => model.decoder.decodeJson(json).left.map(_.getMessage)
           case RawInput.Body(None) => missing.toRight("Missing required request body")
           case _ => Left(s"Expected a $mediaType body")
-        }, Some(mediaType), config.logSkipValue)
+        }, Some(mediaType), config.logSkipValue, validator)
     )
     handle
 

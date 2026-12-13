@@ -1,10 +1,17 @@
 package groot.core.http
 
 import cats.effect.{IO, Resource}
+import fs2.io.readInputStream
 import java.io.{ByteArrayOutputStream, InputStream}
-import java.net.http.HttpClient
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration as JDuration
+import java.util.concurrent.Executors
+import org.http4s.{Header, Headers, Method, Response, Status}
+import org.http4s.client.Client
+import org.typelevel.ci.CIString
+import scala.jdk.CollectionConverters.*
 
 final case class MultipartField(
     name: String,
@@ -14,20 +21,94 @@ final case class MultipartField(
 )
 
 object JdkHttp:
+  private val restrictedHeaders = Set(
+    "connection",
+    "content-length",
+    "expect",
+    "host",
+    "transfer-encoding",
+    "upgrade"
+  )
+
   def clientResource(connectTimeout: JDuration = JDuration.ofSeconds(15)): Resource[IO, HttpClient] =
     Resource.make(
-      IO(
-        HttpClient.newBuilder()
+      IO {
+        val executor = Executors.newVirtualThreadPerTaskExecutor()
+        val client = HttpClient
+          .newBuilder()
           .connectTimeout(connectTimeout)
           .followRedirects(HttpClient.Redirect.NEVER)
+          .executor(executor)
           .build()
-      )
-    )(client =>
+        (client, executor)
+      }
+    ) { (client, executor) =>
       IO.blocking {
         try client.shutdownNow()
         catch case _: Throwable => ()
+        try executor.close()
+        catch case _: Throwable => ()
       }
-    )
+    }.map(_._1)
+
+  def sharedOrManaged(shared: Option[HttpClient], connectTimeout: JDuration = JDuration.ofSeconds(15)): Resource[IO, HttpClient] =
+    shared match
+      case Some(client) => Resource.pure(client)
+      case None         => clientResource(connectTimeout)
+
+  /** Thin `org.http4s.client.Client[IO]` adapter backed by JDK `HttpClient` (eliminates `http4s-ember-client` pools). */
+  def http4sClientResource(
+      connectTimeout: JDuration = JDuration.ofSeconds(15),
+      requestTimeout: Option[JDuration] = None
+  ): Resource[IO, Client[IO]] =
+    clientResource(connectTimeout).map(fromJdkClient(_, requestTimeout))
+
+  def fromJdkClient(
+      jdkClient: HttpClient,
+      requestTimeout: Option[JDuration] = None
+  ): Client[IO] =
+    Client[IO] { req =>
+      Resource
+        .eval(req.body.compile.to(Array))
+        .flatMap { bodyBytes =>
+          val sendIO = IO.defer {
+            val builder = HttpRequest.newBuilder(URI.create(req.uri.renderString))
+            if req.uri.scheme.exists(_.value.equalsIgnoreCase("http")) then
+              builder.version(HttpClient.Version.HTTP_1_1)
+            requestTimeout.foreach(builder.timeout)
+            req.headers.headers.foreach { h =>
+              val lower = h.name.toString.toLowerCase(java.util.Locale.ROOT)
+              if !restrictedHeaders.contains(lower) then builder.header(h.name.toString, h.value)
+            }
+            val publisher =
+              if bodyBytes.isEmpty && (req.method == Method.GET || req.method == Method.HEAD) then
+                HttpRequest.BodyPublishers.noBody()
+              else HttpRequest.BodyPublishers.ofByteArray(bodyBytes)
+            builder.method(req.method.name, publisher)
+            IO.fromCompletableFuture(IO(jdkClient.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofInputStream())))
+          }
+          Resource.make(sendIO)(resp =>
+            IO.blocking {
+              try resp.body().close()
+              catch case _: Throwable => ()
+            }
+          )
+        }
+        .map { resp =>
+          val status = Status.fromInt(resp.statusCode()).getOrElse(Status.InternalServerError)
+          val rawHeaders = resp
+            .headers()
+            .map()
+            .asScala
+            .toVector
+            .filterNot(_._1.startsWith(":"))
+            .flatMap { (name, vals) =>
+              vals.asScala.map(v => Header.Raw(CIString(name), v))
+            }
+          val bodyStream = readInputStream(IO.pure(resp.body()), chunkSize = 8192, closeAfterUse = false)
+          Response[IO](status = status, headers = Headers(rawHeaders), body = bodyStream)
+        }
+    }
 
   def readBounded(in: InputStream, maxBytes: Int, onLimit: => Throwable): Array[Byte] =
     try

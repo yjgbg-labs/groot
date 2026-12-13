@@ -291,18 +291,12 @@ object AutobotService:
 
   def resource(
       config: IO[AutobotConfig] = IO.pure(AutobotConfig()),
-      isProcessAlive: Long => Boolean = AutobotClient.defaultIsProcessAlive
+      isProcessAlive: Long => Boolean = AutobotClient.defaultIsProcessAlive,
+      httpClient: Option[HttpClient] = None
   ): Resource[IO, AutobotService] =
-    Resource.eval(
-      IO {
-        val httpClient = HttpClient
-          .newBuilder()
-          .connectTimeout(JDuration.ofSeconds(5))
-          .followRedirects(HttpClient.Redirect.NEVER)
-          .build()
-        new AutobotService(new AutobotClient(httpClient, isProcessAlive), config)
-      }
-    )
+    groot.core.http.JdkHttp
+      .sharedOrManaged(httpClient, JDuration.ofSeconds(5))
+      .map(client => new AutobotService(new AutobotClient(client, isProcessAlive), config))
 
   def validateConversationId(raw: String): String =
     val trimmed = Option(raw).map(_.trim).getOrElse("")

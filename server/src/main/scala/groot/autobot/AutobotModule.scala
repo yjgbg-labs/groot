@@ -9,7 +9,7 @@ import groot.{GrootModule, ServerContext}
 
 object AutobotModule extends GrootModule[AutobotService, AutobotConfig]("autobot", AutobotConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, AutobotConfig]): Resource[IO, AutobotService] =
-    AutobotService.resource(config = cfg.get)
+    AutobotService.resource(config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: AutobotService): CommandsScope ?=> Unit = commands("autobot") {
     description("Create, inspect, message, read transcripts of, archive and delete local Antigravity conversations (autobots) via Connect-RPC")

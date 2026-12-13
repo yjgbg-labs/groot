@@ -1293,13 +1293,17 @@ object OkxService:
   private val clOrdIdRegex = "^[A-Za-z0-9]{1,32}$".r
   private val validInstTypes = Set("SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION")
 
-  def resource(kv: KvService, config: IO[OkxConfig] = IO.pure(OkxConfig())): Resource[IO, OkxService] =
+  def resource(
+      kv: KvService,
+      config: IO[OkxConfig] = IO.pure(OkxConfig()),
+      httpClient: Option[java.net.http.HttpClient] = None
+  ): Resource[IO, OkxService] =
     for
       initial <- Resource.eval(kv.getJsonOr[StoredOkxState](StateKey, StoredOkxState()))
       stateRef <- Resource.eval(Ref.of[IO, StoredOkxState](initial))
       specCache <- Resource.eval(Ref.of[IO, Map[String, (Long, InstrumentSpec)]](Map.empty))
       mutex <- Resource.eval(Mutex[IO])
-      client <- OkxClient.resource(config)
+      client <- OkxClient.resource(config, httpClient)
     yield new OkxService(kv, stateRef, specCache, mutex, client, config)
 
   private def maskApiKey(raw: String): String =

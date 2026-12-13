@@ -140,7 +140,9 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
 
   private[chrome] def page[A](name: String, tab: String, timeoutMs: Int)(f: ChromePage => IO[A]): IO[A] = config.flatMap: cfg =>
     val effectiveTimeout = if timeoutMs == 30000 then cfg.defaultTimeoutMs else timeoutMs
-    IO { ChromeValidation.name(tab); ChromeValidation.timeout(effectiveTimeout) } *> withLive(name) { (e, value) => for
+    if effectiveTimeout < 1 || effectiveTimeout > 120000 then
+      IO.raiseError(ChromeFailure("invalid_chrome", "timeoutMs must be between 1 and 120000"))
+    else IO(ChromeValidation.name(tab)) *> withLive(name) { (e, value) => for
       all <- tabs(e, value)
       target <- all.find(_.tabName == tab).liftTo[IO](ChromeFailure("chrome_not_found", s"Unknown tab: $tab"))
       page <- value.pages.get(target.targetId).fold(for
@@ -176,16 +178,12 @@ object ChromeService:
     val pages = mutable.Map.empty[String, ChromePage]
   def resource(home: Path = null, executable: () => String = () => ChromeStore.binary,
       config: IO[ChromeConfig] = IO.pure(ChromeConfig()),
-      grootHome: Path = groot.core.config.ApplicationConfig.defaultHome): Resource[IO, ChromeService] = for
+      grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,
+      httpClient: Option[HttpClient] = None): Resource[IO, ChromeService] = for
     initCfg <- Resource.eval(config)
     resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home, grootHome))
     store <- ChromeStore.resource(resolvedHome)
-    client <- Resource.fromAutoCloseable(IO(
-      HttpClient.newBuilder()
-        .connectTimeout(java.time.Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
-    ))
+    client <- groot.core.http.JdkHttp.sharedOrManaged(httpClient, java.time.Duration.ofSeconds(10))
     states <- Resource.eval(store.load)
     initial <- Resource.eval(states.traverse(s => Semaphore[IO](1).map(gate => s.instanceName -> new Entry(s, gate))))
     entries <- Resource.eval(Ref.of[IO, Map[String, Entry]](initial.toMap))

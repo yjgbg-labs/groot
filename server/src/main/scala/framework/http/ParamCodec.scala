@@ -39,12 +39,16 @@ object ParamCodec:
   }
   given ParamCodec[UUID] = number("a UUID")(UUID.fromString)
 
+  given [A <: reflect.Enum: JsonModel]: ParamCodec[A] = scalar { value =>
+    JsonModel[A].decoder.decodeJson(Json.fromString(value)).left.map(_.message)
+  }
+
   given [A](using inner: ParamCodec[A]): ParamCodec[Option[A]] = new ParamCodec[Option[A]]:
     val schema = Schema[Option[A]](inner.schema.node)
     def encode(value: Option[A]) = value.fold(Json.Null)(inner.encode)
     def decode(values: Vector[String]) = inner.decode(values).map(Some(_))
     override val missing = Some(None)
-    override def repeated = inner.repeated
+    override val repeated = inner.repeated
 
   given [A](using inner: ParamCodec[A]): ParamCodec[List[A]] = new ParamCodec[List[A]]:
     require(!inner.repeated, "Nested repeated query parameters are not supported")
@@ -52,4 +56,12 @@ object ParamCodec:
     def encode(value: List[A]) = Json.fromValues(value.map(inner.encode))
     def decode(values: Vector[String]) = values.toList.traverse(v => inner.decode(Vector(v)))
     override val missing = Some(Nil)
+    override val repeated = true
+
+  given [A](using inner: ParamCodec[A]): ParamCodec[Vector[A]] = new ParamCodec[Vector[A]]:
+    require(!inner.repeated, "Nested repeated query parameters are not supported")
+    val schema = Schema[Vector[A]](() => SchemaNode.ArrayOf(inner.schema.node))
+    def encode(value: Vector[A]) = Json.fromValues(value.map(inner.encode))
+    def decode(values: Vector[String]) = values.traverse(v => inner.decode(Vector(v)))
+    override val missing = Some(Vector.empty)
     override val repeated = true

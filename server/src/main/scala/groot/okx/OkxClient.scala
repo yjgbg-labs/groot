@@ -489,8 +489,8 @@ object OkxClient:
       case (_, true)           => cfg.wsSimulatedPublicUrl
       case (_, false)          => cfg.wsPublicUrl
 
-  def resource(config: IO[OkxConfig]): Resource[IO, OkxClient] =
-    JdkHttp.clientResource(JDuration.ofSeconds(10)).map(new OkxClient(config, _))
+  def resource(config: IO[OkxConfig], httpClient: Option[HttpClient] = None): Resource[IO, OkxClient] =
+    JdkHttp.sharedOrManaged(httpClient, JDuration.ofSeconds(10)).map(new OkxClient(config, _))
 
   private def encodeForm(pairs: Vector[(String, String)]): String =
     pairs.map { (k, v) =>

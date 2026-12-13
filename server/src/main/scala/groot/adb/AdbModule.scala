@@ -13,12 +13,6 @@ object AdbModule extends GrootModule[AdbService, AdbConfig]("adb", AdbConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, AdbConfig]): Resource[IO, AdbService] =
     AdbService.resource(ctx.kv, config = cfg.get)
 
-  private def enumCodec[A: JsonModel]: ParamCodec[A] = ParamCodec.scalar { value =>
-    JsonModel[A].decoder.decodeJson(Json.fromString(value)).left.map(_.message)
-  }
-  private given ParamCodec[ScreenAction] = enumCodec[ScreenAction]
-  private given ParamCodec[RebootMode] = enumCodec[RebootMode]
-
   override def routes(service: AdbService): CommandsScope ?=> Unit = commands("adb") {
     description("Control Android and Android TV devices over native ADB TCP wire protocol without external adb binaries or local shells")
     exposeOn(cli, codemode, graaljs)
@@ -62,14 +56,28 @@ object AdbModule extends GrootModule[AdbService, AdbConfig]("adb", AdbConfig()):
 
     command[KeyEventResult]("keyevent") {
       description("Send one or more Android keyevents by name (e.g. SLEEP, WAKEUP, HOME, BACK, DPAD_UP, VOLUME_UP) or numeric keycode")
-      val input = body[KeyEventRequest]("Required target, key names or numeric keycodes (1..32), optional longPress, and allowPowerOff guard for KEYCODE_POWER (26)")
-      handle { service.keyevent(input.value) }
+      val target = param[String]("target", "Target alias or host[:port]") { minLength(1) }
+      val keys = param[Vector[String]]("keys", "Key names or numeric keycodes (1..32)") {
+        constraint("Must provide 1 to 32 non-blank keys")(ks => ks.nonEmpty && ks.size <= 32 && ks.forall(_.trim.nonEmpty))
+      }
+      val longPress = param[Boolean]("longPress", "Send long-press keyevents") { default(false) }
+      val allowPowerOff = param[Boolean]("allowPowerOff", "Allow KEYCODE_POWER (26) which toggles power") { default(false) }
+      handle { service.keyevent(KeyEventRequest(target.value, keys.value, longPress.value, allowPowerOff.value)) }
     }
 
     command[InputResult]("input") {
       description("Send touch tap, swipe gesture or escaped single-line text input to an Android device")
-      val input = body[InputRequest]("Required target, input kind (tap, swipe, text), and coordinates/duration or text payload")
-      handle { service.input(input.value) }
+      val target = param[String]("target", "Target alias or host[:port]") { minLength(1) }
+      val kind = param[InputKind]("kind", "Input kind: tap, swipe or text")
+      val x = param[Option[Int]]("x", "Tap or swipe start X coordinate")
+      val y = param[Option[Int]]("y", "Tap or swipe start Y coordinate")
+      val x2 = param[Option[Int]]("x2", "Swipe end X coordinate")
+      val y2 = param[Option[Int]]("y2", "Swipe end Y coordinate")
+      val durationMs = param[Option[Int]]("durationMs", "Optional swipe duration in milliseconds")
+      val text = param[Option[String]]("text", "Single-line text payload when kind=text")
+      handle {
+        service.input(InputRequest(target.value, kind.value, x.value, y.value, x2.value, y2.value, durationMs.value, text.value))
+      }
     }
 
     command[ScreenResult]("screen") {

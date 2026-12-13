@@ -145,15 +145,17 @@ class OkxSuite extends CatsEffectSuite:
         assertEquals(exposeOf("/okx/logout", "get"), Vector("cli"))
         assertEquals(exposeOf("/okx/stream", "get"), Vector("cli"))
         assertEquals(exposeOf("/okx/watch", "get"), Vector("cli", "codemode", "graaljs"))
-        assertEquals(exposeOf("/okx/trade/order", "post"), Vector("cli", "codemode", "graaljs"))
+        assertEquals(exposeOf("/okx/trade/order", "get"), Vector("cli", "codemode", "graaljs"))
 
         assert(hasRequiredQueryProfile("/okx/login"))
         assert(hasRequiredQueryProfile("/okx/logout"))
         assert(hasRequiredQueryProfile("/okx/whoami"))
         assert(hasRequiredQueryProfile("/okx/account/balance"))
+        assert(hasRequiredQueryProfile("/okx/trade/order"))
         assert(hasRequiredQueryProfile("/okx/trade/openOrders"))
         assert(hasRequiredQueryProfile("/okx/asset/balances"))
         assert(hasRequiredQueryProfile("/okx/asset/valuation"))
+        assert(hasRequiredQueryProfile("/okx/asset/transfer"))
         IO.unit
       }
     }
