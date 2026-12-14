@@ -21,7 +21,7 @@ private[graaljs] final class GraalSdkSession(sdk: GraalCommandSdk, dispatcher: D
   private var bindings: GraalSdkBindings = null
 
   def install(context: Context): Unit =
-    bindings = new GraalSdkBindings(context, sdk.commands, submit)
+    bindings = new GraalSdkBindings(context, sdk.commandTree, submit)
     bindings.install()
 
   private def submit(id: String, input: String, resolve: Value, reject: Value): Unit =
@@ -47,12 +47,14 @@ private[graaljs] final class GraalSdkSession(sdk: GraalCommandSdk, dispatcher: D
 
   def wake(): Unit = { replies.offer(None); () }
 
-  /** Finish command finalizers before the task relinquishes its memory reservation. */
+  /** Finish command finalizers and drop guest Value handles before the task relinquishes its memory reservation. */
   def close(): Unit =
     val cancellations = pending.values.toVector.map(_.cancel())
     pending.clear()
-    Await.result(Future.sequence(cancellations), Duration.Inf)
-    replies.clear()
+    try Await.result(Future.sequence(cancellations), Duration.Inf)
+    finally
+      replies.clear()
+      bindings = null
 
 private[graaljs] object GraalSdkSession:
   def callback(run: Seq[Value] => AnyRef): ProxyExecutable = new ProxyExecutable:

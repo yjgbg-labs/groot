@@ -7,8 +7,8 @@ import io.circe.Json
 import java.io.{InputStream, OutputStream}
 import java.lang.management.ManagementFactory
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CompletableFuture, ExecutorService, SynchronousQueue, ThreadFactory, ThreadPoolExecutor, TimeUnit}
+import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 import org.graalvm.polyglot.{Context, Engine, HostAccess, PolyglotException, SandboxPolicy, Source, Value}
 import scala.util.control.NonFatal
 
@@ -111,7 +111,13 @@ private[graaljs] object GraalRunner:
         try activeEngine.close(true)
         catch case NonFatal(_) => ()
 
-  private final class Runner(pool: EnginePool, dispatcher: Dispatcher[IO], commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]) extends GraalRunner:
+  private final class Runner(
+      pool: EnginePool,
+      workers: ExecutorService,
+      dispatcher: Dispatcher[IO],
+      commands: IO[GraalCommandSdk],
+      config: IO[GraalJsConfig]
+  ) extends GraalRunner:
     private val cpu = ManagementFactory.getThreadMXBean
     if cpu.isThreadCpuTimeSupported && !cpu.isThreadCpuTimeEnabled then cpu.setThreadCpuTimeEnabled(true)
 
@@ -143,7 +149,10 @@ private[graaljs] object GraalRunner:
             if current != null then current.close(true)
         }
 
-      Thread.ofPlatform().daemon().name(s"graaljs-${task.id}").start(() => {
+      workers.execute(() => {
+        val workerThread = Thread.currentThread()
+        val idleName = workerThread.getName
+        workerThread.setName(s"graaljs-${task.id}")
         val started = System.nanoTime()
         val initialCpu = cpuNanos()
         var slot: EngineSlot = null
@@ -202,11 +211,12 @@ private[graaljs] object GraalRunner:
         finally
           try session.close()
           catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
-          val current = context.get()
+          val current = context.getAndSet(null)
           if current != null then
             try current.close(true)
             catch case NonFatal(cause) => if error.isEmpty then error = Some(failure(cause))
           if slot != null then pool.release(slot)
+          workerThread.setName(idleName)
           error = Option(stop.get()).orElse(error)
           if !returned && error.isEmpty then error = Some(TaskError("runtime_error", "Worker terminated unexpectedly"))
           val state = error.map(_.code) match
@@ -231,7 +241,13 @@ private[graaljs] object GraalRunner:
   def resource(commands: IO[GraalCommandSdk], config: IO[GraalJsConfig]): Resource[IO, GraalRunner] = for
     dispatcher <- Dispatcher.parallel[IO]
     initCfg <- Resource.eval(config)
+    workers <- Resource.make(IO {
+      val seq = new AtomicLong(0L)
+      val factory: ThreadFactory = runnable =>
+        Thread.ofPlatform().daemon().name(s"graaljs-worker-${seq.incrementAndGet()}").unstarted(runnable)
+      new ThreadPoolExecutor(0, Int.MaxValue, 60L, TimeUnit.SECONDS, new SynchronousQueue[Runnable](), factory)
+    })(exec => IO.blocking { exec.shutdownNow(); () })
     pool <- Resource.make(IO.blocking {
       new EnginePool(new EngineSlot(initCfg.isolateBytes, buildEngine(initCfg.isolateBytes)))
     })(p => IO.blocking(p.shutdown()))
-  yield new Runner(pool, dispatcher, commands, config)
+  yield new Runner(pool, workers, dispatcher, commands, config)

@@ -1,14 +1,15 @@
 package groot.core.graaljs
 
+import java.util.HashMap as JavaHashMap
 import java.util.Map as JavaMap
 import org.graalvm.polyglot.{Context, PolyglotException, Value}
 import org.graalvm.polyglot.proxy.{ProxyArray, ProxyExecutable, ProxyObject}
 import scala.util.control.NonFatal
 
-/** Builds the SDK in Scala; guest built-ins supply native Promises, JSON values and Errors. */
+/** Builds the SDK in Scala lazily from a precomputed `CommandNode` tree; guest built-ins supply native Promises, JSON values and Errors. */
 private[graaljs] final class GraalSdkBindings(
     context: Context,
-    commands: Vector[String],
+    root: GraalCommandSdk.CommandNode,
     submit: (String, String, Value, Value) => Unit
 ):
   private val global = context.getBindings("js").getMember("globalThis")
@@ -18,14 +19,32 @@ private[graaljs] final class GraalSdkBindings(
   private val stringify = json.getMember("stringify")
   private val parse = json.getMember("parse")
 
-  private class Namespace(children: Map[String, ProxyObject]) extends ProxyObject:
-    def getMember(name: String): AnyRef = children.getOrElse(name, null)
-    def hasMember(name: String): Boolean = children.contains(name)
-    def getMemberKeys(): AnyRef = ProxyArray.fromArray(children.keys.toVector.sorted.map(name => name: AnyRef)*)
+  private def materialize(node: GraalCommandSdk.CommandNode): ProxyObject =
+    node.id match
+      case Some(id) => new Command(id, node)
+      case None     => new Namespace(node)
+
+  private class Namespace(node: GraalCommandSdk.CommandNode) extends ProxyObject:
+    private var cache: JavaHashMap[String, ProxyObject] = null
+
+    def getMember(name: String): AnyRef =
+      node.children.get(name) match
+        case None => null
+        case Some(childNode) =>
+          if cache == null then cache = new JavaHashMap[String, ProxyObject](4)
+          val existing = cache.get(name)
+          if existing != null then existing
+          else
+            val created = materialize(childNode)
+            cache.put(name, created)
+            created
+
+    def hasMember(name: String): Boolean = node.children.contains(name)
+    def getMemberKeys(): AnyRef = ProxyArray.fromArray(node.memberKeys*)
     def putMember(name: String, value: Value): Unit = throw new UnsupportedOperationException("Command tree is read-only")
     override def removeMember(name: String): Boolean = throw new UnsupportedOperationException("Command tree is read-only")
 
-  private class Command(id: String, children: Map[String, ProxyObject]) extends Namespace(children) with ProxyExecutable:
+  private class Command(id: String, node: GraalCommandSdk.CommandNode) extends Namespace(node) with ProxyExecutable:
     def execute(arguments: Value*): AnyRef = promise.newInstance(GraalSdkSession.callback { callbacks =>
       val resolve = callbacks(0)
       val reject = callbacks(1)
@@ -50,16 +69,9 @@ private[graaljs] final class GraalSdkBindings(
       null
     })
 
-  private def tree(prefix: Vector[String], paths: Vector[Vector[String]]): ProxyObject =
-    val children = paths.filter(_.size > prefix.size).groupBy(_(prefix.size)).map { (name, descendants) =>
-      name -> tree(prefix :+ name, descendants)
-    }
-    if paths.exists(_.size == prefix.size) then new Command(prefix.mkString("."), children)
-    else new Namespace(children)
-
   def install(): Unit =
     val descriptor = ProxyObject.fromMap(JavaMap.of[String, Object](
-      "value", tree(Vector.empty, commands.map(_.split("\\.").toVector)),
+      "value", materialize(root),
       "enumerable", java.lang.Boolean.TRUE,
       "writable", java.lang.Boolean.FALSE,
       "configurable", java.lang.Boolean.FALSE))

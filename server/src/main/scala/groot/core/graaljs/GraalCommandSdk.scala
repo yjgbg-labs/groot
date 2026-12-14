@@ -23,6 +23,8 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
     id
   }
 
+  private[graaljs] val commandTree: GraalCommandSdk.CommandNode = GraalCommandSdk.buildTree(commands)
+
   private val alwaysImplicitOptional = Set("cwd", "taskId")
 
   def call(id: String, input: Json): IO[Json] = call(id, Some(input), Map.empty)
@@ -117,6 +119,21 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
 object GraalCommandSdk:
   val maxBytes = 1024 * 1024
   val empty: GraalCommandSdk = new GraalCommandSdk(Vector.empty)
+
+  private[graaljs] final case class CommandNode(
+      id: Option[String],
+      children: Map[String, CommandNode],
+      memberKeys: Array[AnyRef]
+  )
+
+  private def buildTree(commands: Vector[String]): CommandNode =
+    def loop(prefix: Vector[String], paths: Vector[Vector[String]]): CommandNode =
+      val children = paths.filter(_.size > prefix.size).groupBy(_(prefix.size)).map { (name, descendants) =>
+        name -> loop(prefix :+ name, descendants)
+      }
+      val id = Option.when(paths.exists(_.size == prefix.size))(prefix.mkString("."))
+      CommandNode(id, children, children.keys.toVector.sorted.map(k => k: AnyRef).toArray)
+    loop(Vector.empty, commands.map(_.split("\\.").toVector))
 
   def apply(app: Application): GraalCommandSdk =
     new GraalCommandSdk(app.endpoints.filter(_.exposedOn.contains(Client.graaljs)))
