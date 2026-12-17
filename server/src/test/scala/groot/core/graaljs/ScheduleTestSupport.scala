@@ -37,7 +37,7 @@ object ScheduleTestSupport:
           for
             done <- Deferred[IO, RunResult]
             cancelled <- Deferred[IO, TaskError]
-            text = source.getCharacters.toString.stripPrefix("(async () => {\n").stripSuffix("\n})()")
+            text = source.getCharacters.toString.stripPrefix(JavaScript.prefix).stripSuffix(JavaScript.suffix)
             _ <- calls.update(_ :+ Call(task, text, done, cancelled, source))
             _ <- IO.whenA(autoFinish)(done.complete(RunResult("succeeded", Some(1d), 2d, None)).void)
           yield new GraalExecution:
