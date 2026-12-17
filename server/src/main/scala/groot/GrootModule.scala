@@ -6,7 +6,7 @@ import framework.rpc.CommandsScope
 import framework.validation.Validator
 import fs2.concurrent.Signal
 import groot.core.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
-import groot.core.graaljs.GraalManager
+import groot.core.graaljs.{GraalCommandSdk, GraalManager}
 import groot.core.http.JdkHttp
 import groot.core.kv.KvService
 import groot.core.shell.ShellService
@@ -23,7 +23,8 @@ final case class ServerContext(
     http: HttpClient,
     kv: KvService,
     shell: ShellService,
-    graaljs: GraalManager
+    graaljs: GraalManager,
+    sdk: IO[GraalCommandSdk] = IO.raiseError(new IllegalStateException("Command SDK not initialized"))
 ):
   def signal[A](section: ConfigSection[A]): Signal[IO, A] = configs.signal(section)
   def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)

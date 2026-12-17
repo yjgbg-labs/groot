@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 22 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 22)
+  test("ModuleMacros.discover finds all 23 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 23)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -66,9 +66,11 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
     assert(keys.contains("stream"))
+    assert(keys.contains("httpServer"))
 
     tempDir.use { dir =>
       (for
+        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "httpServer { enabled = false }\n")))
         configs <- ConfigLoader.sectionsResource(
           resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
           sections = Main.configSections
@@ -78,7 +80,7 @@ class ConfigSuite extends CatsEffectSuite:
         kv <- KvService.resource(dir, config = configs.get(KvModule.config))
         shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
         graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
-        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs)
+        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs, commands.get)
         registrars <- Main.modules.traverse(_.mount(ctx))
       yield (configs, commands, registrars)).use { (configs, commands, registrars) =>
         val app = httpApp {

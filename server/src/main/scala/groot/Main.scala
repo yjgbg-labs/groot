@@ -35,7 +35,7 @@ object Main extends IOApp.Simple:
       commands = commands.get,
       config = configs.signal(GraalJsConfig.Section)
     )
-    ctx = ServerContext(home, configs, http, kv, shell, graaljs)
+    ctx = ServerContext(home, configs, http, kv, shell, graaljs, commands.get)
     registrars <- modules.traverse(_.mount(ctx))
   yield (initServerCfg, serverSignal, commands, registrars)).use { (initServerCfg, serverSignal, commands, registrars) =>
     val app = httpApp {
