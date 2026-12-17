@@ -29,6 +29,8 @@ private[graaljs] trait GraalRunner:
   def start(task: GraalTask, source: Source): IO[GraalExecution]
   def start(task: GraalTask, source: Source, context: Map[String, String]): IO[GraalExecution] =
     start(task, source)
+  def start(task: GraalTask, source: Source, context: Map[String, String], args: List[Json]): IO[GraalExecution] =
+    start(task, source, context)
 
 private[graaljs] object GraalRunner:
   val cancelled = TaskError("cancelled", "Cancelled by user")
@@ -126,9 +128,12 @@ private[graaljs] object GraalRunner:
       else Option(cpu.getCurrentThreadCpuTime).filter(_ >= 0)
 
     def start(task: GraalTask, source: Source): IO[GraalExecution] =
-      start(task, source, Map.empty)
+      start(task, source, Map.empty, Nil)
 
-    override def start(task: GraalTask, source: Source, taskContext: Map[String, String]): IO[GraalExecution] = (commands, config).tupled.flatMap { (sdk, cfg) => IO {
+    override def start(task: GraalTask, source: Source, taskContext: Map[String, String]): IO[GraalExecution] =
+      start(task, source, taskContext, Nil)
+
+    override def start(task: GraalTask, source: Source, taskContext: Map[String, String], args: List[Json]): IO[GraalExecution] = (commands, config).tupled.flatMap { (sdk, cfg) => IO {
       val context = new AtomicReference[Context]()
       val stop = new AtomicReference[TaskError]()
       val completed = new CompletableFuture[RunResult]()
@@ -200,7 +205,13 @@ private[graaljs] object GraalRunner:
                 settled = true
                 null
               }
-              val value = current.eval(source)
+              val evaluated = current.eval(source)
+              val value =
+                if args.isEmpty then evaluated
+                else
+                  val jsonParse = current.getBindings("js").getMember("JSON").getMember("parse")
+                  val jsArgs = args.map(j => jsonParse.execute(j.noSpaces))
+                  evaluated.execute(jsArgs*)
               if value.hasMember("then") && value.getMember("then").canExecute then
                 value.invokeMember("then", success, rejected)
                 while !settled && stop.get() == null do session.next()

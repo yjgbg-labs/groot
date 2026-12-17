@@ -4,6 +4,7 @@ import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.{Mutex, Supervisor}
 import cats.syntax.all.*
 import fs2.concurrent.Signal
+import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.time.Instant
@@ -23,6 +24,7 @@ final class GraalManager private (
   private var submitted = Map.empty[String, FiniteDuration]
   private var sources = Map.empty[String, Source]
   private var contexts = Map.empty[String, Map[String, String]]
+  private var taskArgs = Map.empty[String, List[Json]]
   private var completions = Map.empty[String, Deferred[IO, Either[Throwable, GraalTask]]]
   private var accepting = true
 
@@ -41,9 +43,10 @@ final class GraalManager private (
       cpu: String,
       timeout: String,
       context: Map[String, String] = Map.empty,
-      resource: Map[String, Double] = Map.empty
+      resource: Map[String, Double] = Map.empty,
+      args: List[Json] = Nil
   ): IO[GraalTask] =
-    IO(GraalManager.taskId()).flatMap(id => submitTask(id, source, cpu, timeout, context, resource))
+    IO(GraalManager.taskId()).flatMap(id => submitTask(id, source, cpu, timeout, context, resource, args))
 
   private def submitTask(
       id: String,
@@ -51,7 +54,8 @@ final class GraalManager private (
       cpu: String,
       timeout: String,
       context: Map[String, String],
-      resource: Map[String, Double]
+      resource: Map[String, Double],
+      args: List[Json]
   ): IO[GraalTask] =
     for
       limits <- IO {
@@ -74,7 +78,13 @@ final class GraalManager private (
             latestCfg.taskBytes, now.toString, None, None, None, 0d, None, None, resource, hasResult = false)
           _ <- store.insert(task, text)
           completed <- Deferred[IO, Either[Throwable, GraalTask]]
-          _ <- IO { submitted += id -> clock; completions += id -> completed; sources += id -> source; contexts += id -> context }
+          _ <- IO {
+            submitted += id -> clock
+            completions += id -> completed
+            sources += id -> source
+            contexts += id -> context
+            if args.nonEmpty then taskArgs += id -> args
+          }
           _ <- dispatch
           current <- store.get(id).flatMap(elapsed)
         yield current
@@ -141,8 +151,9 @@ final class GraalManager private (
                   _ <- store.save(task)
                   source <- IO.fromOption(sources.get(task.id))(new IllegalStateException(s"Missing admission snapshot for ${task.id}"))
                   taskContext = contexts.getOrElse(task.id, Map.empty)
+                  args = taskArgs.getOrElse(task.id, Nil)
                   startClock <- IO.monotonic
-                  started <- runner.start(task, source, taskContext).attempt
+                  started <- runner.start(task, source, taskContext, args).attempt
                   nextState <- started match
                     case Left(error) =>
                       complete(task, RunResult("failed", None, 0d, Some(TaskError("startup_error", error.toString.take(8192))))) *>
@@ -189,7 +200,7 @@ final class GraalManager private (
       )
       _ <- store.saveTerminal(finished, result.result)
       _ <- completions.get(task.id).traverse_(_.complete(Right(finished)).void)
-      _ <- IO { completions -= task.id; sources -= task.id; contexts -= task.id }
+      _ <- IO { completions -= task.id; sources -= task.id; contexts -= task.id; taskArgs -= task.id }
     yield ()
 
   def cancel(id: String): IO[GraalTask] = serial {
