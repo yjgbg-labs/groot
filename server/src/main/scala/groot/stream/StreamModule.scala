@@ -65,8 +65,8 @@ object StreamModule extends GrootModule[StreamService, StreamConfig]("stream", S
         handle { service.addWebhook(name.value, definition.value) }
       }
 
-      command[List[EventStreamInfo]]("list") {
-        description("List all defined event streams (topic and webhook), sorted by name")
+      command[List[EventStreamSummary]]("list") {
+        description("List all defined event streams (topic and webhook) without schemas, sorted by name; use get to inspect schema")
         handle { service.listEvents }
       }
 

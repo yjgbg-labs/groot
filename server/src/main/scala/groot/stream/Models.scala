@@ -93,6 +93,17 @@ final case class WebhookInfo(
     listenAddress: Option[String] = None
 ) derives JsonModel
 
+final case class EventStreamSummary(
+    name: String,
+    kind: String,
+    description: Option[String] = None,
+    webhook: Option[WebhookInfo] = None,
+    subscriberCount: Int,
+    publishedCount: Long,
+    createdAt: String,
+    updatedAt: String
+) derives JsonModel
+
 final case class EventStreamInfo(
     name: String,
     kind: String,

@@ -134,6 +134,8 @@ class StreamSuite extends CatsEffectSuite:
               for
                 evList <- restarted.listEvents
                 _ = assertEquals(evList.map(_.name), List("doubled", "raw"))
+                rawInfo <- restarted.getEvents("raw")
+                _ = assert(rawInfo.schema.hcursor.get[String]("type").contains("object"))
                 fmList <- restarted.listFlatMaps(None)
                 _ = assertEquals(fmList.map(_.name), List("route-to-sessions", "expand"))
                 _ <- restarted.removeEvents("raw", force = true)

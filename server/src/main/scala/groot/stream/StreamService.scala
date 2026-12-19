@@ -106,6 +106,29 @@ final class StreamService private (
     yield ()
   }
 
+  private def toStreamSummary(rt: EventsRuntime): EventStreamSummary =
+    val subCount = flatMaps.keys.count(_._1 == rt.stored.name)
+    EventStreamSummary(
+      name = rt.stored.name,
+      kind = rt.stored.kind,
+      description = rt.stored.description,
+      webhook = rt.stored.webhook.map { w =>
+        WebhookInfo(
+          domains = w.domains,
+          path = w.path,
+          methods = w.methods,
+          secretHeader = w.secretHeader,
+          hasSecret = w.secretValue.exists(_.nonEmpty),
+          maxBodyBytes = w.maxBodyBytes,
+          listenAddress = listenAddress
+        )
+      },
+      subscriberCount = subCount,
+      publishedCount = rt.publishedCount.get(),
+      createdAt = rt.stored.createdAt,
+      updatedAt = rt.stored.updatedAt
+    )
+
   private def toStreamInfo(rt: EventsRuntime): EventStreamInfo =
     val subCount = flatMaps.keys.count(_._1 == rt.stored.name)
     EventStreamInfo(
@@ -225,8 +248,8 @@ final class StreamService private (
       }
     yield info
 
-  def listEvents: IO[List[EventStreamInfo]] = serial {
-    IO(streams.values.toList.map(toStreamInfo).sortBy(_.name))
+  def listEvents: IO[List[EventStreamSummary]] = serial {
+    IO(streams.values.toList.map(toStreamSummary).sortBy(_.name))
   }
 
   def getEvents(name: String): IO[EventStreamInfo] = serial {
