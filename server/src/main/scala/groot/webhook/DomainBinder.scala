@@ -1,4 +1,4 @@
-package groot.stream
+package groot.webhook
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -6,7 +6,7 @@ import groot.core.graaljs.GraalCommandSdk
 import io.circe.Json
 
 /** Manages DNS & tunnel routing for webhook domains (`*.yjgbg.lab` via Mihomo DNS, `*.yjgbg.com` via Cloudflare DNS + Tunnel). */
-private[stream] object DomainBinder:
+private[webhook] object DomainBinder:
   private val labelPattern = "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$".r
   private val allowedSuffixes = List(".yjgbg.lab", ".yjgbg.com")
 
@@ -36,13 +36,13 @@ private[stream] object DomainBinder:
       if status >= 200 && status < 300 then IO.pure(res)
       else
         val detail = res.hcursor.downField("body").focus.map(_.noSpaces).getOrElse(res.noSpaces)
-        IO.raiseError(StreamFailure(errCode, s"$context: HTTP $status $detail"))
+        IO.raiseError(WebhookFailure(errCode, s"$context: HTTP $status $detail"))
     }.adaptError {
-      case e: StreamFailure => e
-      case err              => StreamFailure(errCode, s"$context: ${err.getMessage}")
+      case e: WebhookFailure => e
+      case err               => WebhookFailure(errCode, s"$context: ${err.getMessage}")
     }
 
-  def bindDomains(sdk: GraalCommandSdk, cfg: StreamConfig, domains: List[String]): IO[Unit] =
+  def bindDomains(sdk: GraalCommandSdk, cfg: WebhookConfig, domains: List[String]): IO[Unit] =
     if !cfg.syncDns || domains.isEmpty then IO.unit
     else
       val (labDomains, comDomains) = domains.partition(isLab)
@@ -51,7 +51,7 @@ private[stream] object DomainBinder:
         _ <- IO.whenA(comDomains.nonEmpty)(bindCom(sdk, cfg, comDomains))
       yield ()
 
-  def unbindDomains(sdk: GraalCommandSdk, cfg: StreamConfig, domains: List[String]): IO[Unit] =
+  def unbindDomains(sdk: GraalCommandSdk, cfg: WebhookConfig, domains: List[String]): IO[Unit] =
     if !cfg.syncDns || domains.isEmpty then IO.unit
     else
       val (labDomains, comDomains) = domains.partition(isLab)
@@ -60,7 +60,7 @@ private[stream] object DomainBinder:
         _ <- IO.whenA(comDomains.nonEmpty)(unbindCom(sdk, cfg, comDomains))
       yield ()
 
-  private def bindLab(sdk: GraalCommandSdk, cfg: StreamConfig, domain: String): IO[Unit] =
+  private def bindLab(sdk: GraalCommandSdk, cfg: WebhookConfig, domain: String): IO[Unit] =
     callOk(
       sdk,
       "mihomo.dns.set",
@@ -78,7 +78,7 @@ private[stream] object DomainBinder:
       s"Failed to delete Mihomo DNS for '$domain'"
     ).void.handleErrorWith(err => IO(scribe.warn(err.getMessage)))
 
-  private def bindCom(sdk: GraalCommandSdk, cfg: StreamConfig, domains: List[String]): IO[Unit] =
+  private def bindCom(sdk: GraalCommandSdk, cfg: WebhookConfig, domains: List[String]): IO[Unit] =
     val tunnelCname = s"${cfg.cloudflareTunnelId}.cfargotunnel.com"
     for
       _ <- domains.traverse_ { domain =>
@@ -91,7 +91,7 @@ private[stream] object DomainBinder:
             "recordType" -> Json.fromString("CNAME"),
             "content" -> Json.fromString(tunnelCname),
             "proxied" -> Json.True,
-            "comment" -> Json.fromString("Managed by groot stream webhook")
+            "comment" -> Json.fromString("Managed by groot webhook")
           )),
           "dns_error",
           s"Failed to upsert Cloudflare DNS for '$domain'"
@@ -100,7 +100,7 @@ private[stream] object DomainBinder:
       _ <- updateTunnelIngress(sdk, cfg, add = domains, remove = Nil)
     yield ()
 
-  private def unbindCom(sdk: GraalCommandSdk, cfg: StreamConfig, domains: List[String]): IO[Unit] =
+  private def unbindCom(sdk: GraalCommandSdk, cfg: WebhookConfig, domains: List[String]): IO[Unit] =
     for
       _ <- updateTunnelIngress(sdk, cfg, add = Nil, remove = domains).handleErrorWith { err =>
         IO(scribe.warn(s"Failed to update Cloudflare tunnel ingress on unbind: ${err.getMessage}"))
@@ -122,7 +122,7 @@ private[stream] object DomainBinder:
 
   private def updateTunnelIngress(
       sdk: GraalCommandSdk,
-      cfg: StreamConfig,
+      cfg: WebhookConfig,
       add: List[String],
       remove: List[String]
   ): IO[Unit] =
@@ -136,7 +136,7 @@ private[stream] object DomainBinder:
         "Failed to read Cloudflare tunnel config"
       )
       configObj = getRes.hcursor.downField("body").downField("body").downField("config").focus.flatMap(_.asObject).getOrElse(
-        throw StreamFailure("dns_error", "Cloudflare tunnel response missing config object")
+        throw WebhookFailure("dns_error", "Cloudflare tunnel response missing config object")
       )
       currentIngress = configObj("ingress").flatMap(_.asArray).getOrElse(Vector.empty)
       removeSet = (add ++ remove).toSet

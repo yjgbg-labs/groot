@@ -65,11 +65,11 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("fxTwitter"))
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
-    assert(keys.contains("stream"))
+    assert(keys.contains("webhook"))
 
     tempDir.use { dir =>
       (for
-        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "stream { webhookEnabled = false }\n")))
+        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "webhook { enabled = false }\n")))
         configs <- ConfigLoader.sectionsResource(
           resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
           sections = Main.configSections
