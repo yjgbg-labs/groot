@@ -10,17 +10,16 @@ import groot.{GrootModule, ServerContext}
 
 object WebhookModule extends GrootModule[WebhookService, WebhookConfig]("webhook", WebhookConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, WebhookConfig]): Resource[IO, WebhookService] =
-    WebhookService.resource(ctx.kv, ctx.graaljs, ctx.sdk, cfg.get)
+    WebhookService.resource(ctx.kv, ctx.graaljs, cfg.get)
 
   override def routes(service: WebhookService): CommandsScope ?=> Unit = commands("webhook") {
-    description("HTTP webhooks bound to *.yjgbg.lab (Mihomo DNS) and *.yjgbg.com (Cloudflare DNS + Tunnel) with cached GraalJS handlers")
+    description("HTTP webhooks with host routing, auth guards, immediate 200 ok reply and cached GraalJS handlers")
     exposeOn(cli, codemode, graaljs)
 
     val invalid = response.json[ErrorBody](400) { description("Invalid webhook definition or domain") }
     val missing = response.json[ErrorBody](404) { description("Webhook not found") }
     val conflict = response.json[ErrorBody](409) { description("Domain is already bound to another webhook") }
     val large = response.json[ErrorBody](413) { description("Webhook JS source exceeds 1 MiB") }
-    val upstream = response.json[ErrorBody](502) { description("Failed to sync Mihomo DNS or Cloudflare DNS/Tunnel") }
 
     recover {
       case e: WebhookFailure =>
@@ -28,13 +27,12 @@ object WebhookModule extends GrootModule[WebhookService, WebhookConfig]("webhook
           case "webhook_not_found" => missing
           case "domain_conflict"   => conflict
           case "webhook_limit"     => large
-          case "dns_error"         => upstream
           case _                   => invalid
         out(ErrorBody(e.code, e.getMessage))
     }
 
     command[WebhookInfo]("add") {
-      description("Create or update a webhook (idempotent upsert); binds domains, validates method/path/secret, immediately replies 200 ok, and runs cached GraalJS handler with `event`")
+      description("Create or update a webhook (idempotent upsert); validates method/path/secret, immediately replies 200 ok, and runs cached GraalJS handler with `event`")
       val name = param[String]("name", "Unique webhook name (alphanumeric, '.', '_', '-')") {
         minLength(1); maxLength(128)
         constraint("Must not be blank")(Contracts.nonBlank)
@@ -57,7 +55,7 @@ object WebhookModule extends GrootModule[WebhookService, WebhookConfig]("webhook
     }
 
     command[Unit]("remove") {
-      description("Remove a webhook and clean up its Mihomo DNS / Cloudflare DNS + Tunnel entries")
+      description("Remove a webhook definition")
       val name = param[String]("name", "Webhook name") { minLength(1); maxLength(128) }
       handle { service.remove(name.value) }
     }

@@ -10,13 +10,7 @@ final case class WebhookConfig(
     @range(0, 65535) port: Int = 18081,
     @duration defaultCpu: String = "5s",
     @duration defaultTimeout: String = "30s",
-    @positive maxBodyBytes: Int = 1048576,
-    @nonBlank mihomoTargetIp: String = "10.0.0.104",
-    @nonBlank cloudflareOriginUrl: String = "http://10.0.0.104:18081",
-    cloudflareAccountId: String = "b3443d038abd9db33a4ed45fb2bff27d",
-    cloudflareZone: String = "yjgbg.com",
-    cloudflareTunnelId: String = "33913d9e-2bbf-4695-8a50-ab69c7e5fc4e",
-    syncDns: Boolean = true
+    @positive maxBodyBytes: Int = 1048576
 ) derives JsonModel, Validator
 
 final case class WebhookFailure(code: String, message: String) extends RuntimeException(message)

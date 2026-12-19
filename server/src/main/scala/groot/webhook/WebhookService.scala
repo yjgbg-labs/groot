@@ -5,7 +5,7 @@ import cats.effect.std.{Mutex, Supervisor}
 import cats.syntax.all.*
 import com.comcast.ip4s.{Host, Port}
 import framework.model.JsonModel
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, InvalidGraalTask, JavaScript, TaskError}
+import groot.core.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
 import groot.core.kv.KvService
 import io.circe.Json
 import io.circe.parser.parse
@@ -22,7 +22,6 @@ import scala.util.control.NonFatal
 final class WebhookService private (
     kv: KvService,
     graaljs: GraalManager,
-    sdkIO: IO[GraalCommandSdk],
     config: IO[WebhookConfig],
     mutex: Mutex[IO],
     supervisor: Supervisor[IO],
@@ -117,9 +116,8 @@ final class WebhookService private (
   ): IO[WebhookInfo] =
     for
       cleanName <- IO(WebhookService.validateName(name))
-      domains <- IO.fromEither(DomainBinder.normalizeAndValidate(req.domains).left.map(WebhookFailure("invalid_domain", _)))
+      domains <- IO.fromEither(WebhookService.normalizeDomains(req.domains).left.map(WebhookFailure("invalid_domain", _)))
       cfg <- config
-      sdk <- sdkIO
       cleanPath = WebhookService.normalizePath(req.path.getOrElse("/"))
       cleanMethods = req.methods.getOrElse(List("POST")).map(_.trim.toUpperCase(java.util.Locale.ROOT)).filter(_.nonEmpty).distinct
       _ <- IO.raiseWhen(cleanMethods.isEmpty)(WebhookFailure("invalid_webhook", "methods must contain at least one HTTP method"))
@@ -147,11 +145,7 @@ final class WebhookService private (
           IO.raiseError(WebhookFailure("domain_conflict", s"Domain(s) already bound: ${conflicting.mkString(", ")}"))
         else
           val existing = webhooks.get(cleanName)
-          val prevDomains = existing.map(_.stored.domains).getOrElse(Nil)
-          val removedDomains = prevDomains.filterNot(domains.contains)
           for
-            _ <- DomainBinder.bindDomains(sdk, cfg, domains)
-            _ <- DomainBinder.unbindDomains(sdk, cfg, removedDomains)
             now <- IO.realTimeInstant.map(_.toString)
             stored = StoredWebhook(
               name = cleanName,
@@ -190,25 +184,16 @@ final class WebhookService private (
       case None     => IO.raiseError(WebhookFailure("webhook_not_found", s"No webhook named '${name.trim}'"))
   }
 
-  def remove(name: String): IO[Unit] =
-    for
-      cfg <- config
-      sdk <- sdkIO
-      _ <- serial {
-        val clean = name.trim
-        webhooks.get(clean) match
-          case None => IO.raiseError(WebhookFailure("webhook_not_found", s"No webhook named '$clean'"))
-          case Some(rt) =>
-            for
-              _ <- DomainBinder.unbindDomains(sdk, cfg, rt.stored.domains)
-              _ <- kv.clear(WebhookService.kvKey(clean)).void
-              _ <- IO {
-                webhooks -= clean
-                rebuildDomainIndex()
-              }
-            yield ()
-      }
-    yield ()
+  def remove(name: String): IO[Unit] = serial {
+    val clean = name.trim
+    webhooks.get(clean) match
+      case None => IO.raiseError(WebhookFailure("webhook_not_found", s"No webhook named '$clean'"))
+      case Some(_) =>
+        kv.clear(WebhookService.kvKey(clean)).void *> IO {
+          webhooks -= clean
+          rebuildDomainIndex()
+        }
+  }
 
   private[webhook] def httpApp: HttpApp[IO] = HttpApp[IO] { req =>
     val rawHost = req.headers.get(CIString("Host")).map(_.head.value).getOrElse("")
@@ -316,9 +301,23 @@ final class WebhookService private (
 object WebhookService:
   private val kvPrefix = "webhook:def:"
   private val namePattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$".r
+  private val labelPattern = "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$".r
 
   private def kvKey(name: String): String = s"$kvPrefix$name"
   private def eventId(): String = "whk_" + UUID.randomUUID().toString.replace("-", "")
+
+  def normalizeDomains(domains: List[String]): Either[String, List[String]] =
+    if domains.isEmpty then Left("domains must contain at least one domain")
+    else
+      val normalized = domains.map(_.trim.toLowerCase(java.util.Locale.ROOT).stripSuffix(".")).distinct
+      val invalid = normalized.find(d => !isValidHostname(d))
+      invalid match
+        case Some(bad) => Left(s"Invalid hostname '$bad'")
+        case None      => Right(normalized)
+
+  private def isValidHostname(host: String): Boolean =
+    host.nonEmpty && host.length <= 253 && host.contains('.') &&
+      host.split("\\.", -1).forall(labelPattern.matches)
 
   private def validateName(raw: String): String =
     val clean = raw.trim
@@ -352,7 +351,6 @@ object WebhookService:
   def resource(
       kv: KvService,
       graaljs: GraalManager,
-      sdk: IO[GraalCommandSdk],
       config: IO[WebhookConfig] = IO.pure(WebhookConfig())
   ): Resource[IO, WebhookService] =
     for
@@ -381,7 +379,7 @@ object WebhookService:
             })
             .build
             .map(srv => Some(s"${srv.address.getHostString}:${srv.address.getPort}"))
-      svc = new WebhookService(kv, graaljs, sdk, config, mutex, supervisor, boundAddr)
+      svc = new WebhookService(kv, graaljs, config, mutex, supervisor, boundAddr)
       _ <- Resource.eval(svc.loadFromKv)
       _ <- Resource.eval(serviceRef.set(Some(svc)))
     yield svc

@@ -1,14 +1,12 @@
 package groot.webhook
 
-import cats.effect.{Deferred, IO, Ref}
-import cats.syntax.all.*
+import cats.effect.{Deferred, IO}
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
 import groot.core.graaljs.GraalTestSupport.*
 import groot.core.kv.KvService
-import io.circe.Json
 import java.net.Socket
 import java.nio.charset.StandardCharsets.UTF_8
 import munit.CatsEffectSuite
@@ -51,85 +49,30 @@ class WebhookSuite extends CatsEffectSuite:
     assert(ConfigLoader.parseSection("""webhook { defaultTimeout = "bad" }""", WebhookModule.config).isLeft)
   }
 
-  test("DomainBinder allows only subdomains of yjgbg.lab and yjgbg.com") {
+  test("normalizeDomains validates and deduplicates hostnames") {
     assertEquals(
-      DomainBinder.normalizeAndValidate(List("TG.YJGBG.COM.", "hook.yjgbg.lab", "tg.yjgbg.com")),
+      WebhookService.normalizeDomains(List("TG.YJGBG.COM.", "hook.yjgbg.lab", "tg.yjgbg.com")),
       Right(List("tg.yjgbg.com", "hook.yjgbg.lab"))
     )
-    assert(DomainBinder.normalizeAndValidate(Nil).isLeft)
-    assert(DomainBinder.normalizeAndValidate(List("yjgbg.com")).isLeft)
-    assert(DomainBinder.normalizeAndValidate(List("evil.example.com")).isLeft)
+    assert(WebhookService.normalizeDomains(Nil).isLeft)
+    assert(WebhookService.normalizeDomains(List("localhost")).isLeft)
+    assert(WebhookService.normalizeDomains(List("-bad.example.com")).isLeft)
   }
 
-  test("webhook add/list/get/remove, auth guards, auto 200 ok, cached GraalJS execution, KV persistence and DNS/Tunnel sync") {
+  test("webhook add/list/get/remove, auth guards, auto 200 ok, cached GraalJS execution and KV persistence") {
     temporary.use { home =>
       for
         sdkRef <- Deferred[IO, GraalCommandSdk]
-        dnsCalls <- Ref.of[IO, Vector[String]](Vector.empty)
-        tunnelIngress <- Ref.of[IO, Vector[Json]](Vector(
-          Json.obj("hostname" -> Json.fromString("existing.yjgbg.com"), "service" -> Json.fromString("http://10.0.0.1:80")),
-          Json.obj("service" -> Json.fromString("http_status:404"))
-        ))
         recorded <- Deferred[IO, String]
         kv = KvService.forHome(home)
-        cfg = WebhookConfig(
-          enabled = true,
-          host = "127.0.0.1",
-          port = 0,
-          mihomoTargetIp = "10.0.0.104",
-          cloudflareOriginUrl = "http://10.0.0.104:18081",
-          syncDns = true
-        )
+        cfg = WebhookConfig(enabled = true, host = "127.0.0.1", port = 0)
         _ <- GraalManager.resource(home.resolve("graaljs"), sdkRef.get, Signal.constant(GraalJsConfig())).use { graaljs =>
-          WebhookService.resource(kv, graaljs, sdkRef.get, IO.pure(cfg)).use { svc =>
+          WebhookService.resource(kv, graaljs, IO.pure(cfg)).use { svc =>
             val app = httpApp {
               WebhookModule.routes(svc)
               command[Unit]("record") {
                 val text = param[String]("text", "text")
                 handle { recorded.complete(text.value).void }
-              }
-              commands("mihomo") {
-                commands("dns") {
-                  command[Json]("set") {
-                    val host = param[String]("host", "host")
-                    val value = param[String]("value", "value")
-                    handle { dnsCalls.update(_ :+ s"mihomo.set:${host.value}=${value.value}").as(Json.obj("changed" -> Json.True)) }
-                  }
-                  command[Json]("delete") {
-                    val host = param[String]("host", "host")
-                    handle { dnsCalls.update(_ :+ s"mihomo.del:${host.value}").as(Json.obj("deleted" -> Json.True)) }
-                  }
-                }
-              }
-              commands("cloudflare") {
-                commands("dns") {
-                  command[Json]("upsert") {
-                    val name = param[String]("name", "name")
-                    val recordType = param[String]("recordType", "type")
-                    val content = param[String]("content", "content")
-                    val zone = param[Option[String]]("zone", "zone")
-                    val proxied = param[Option[Boolean]]("proxied", "proxied")
-                    val comment = param[Option[String]]("comment", "comment")
-                    handle { dnsCalls.update(_ :+ s"cf.upsert:${name.value}").as(Json.obj("action" -> Json.fromString("created"))) }
-                  }
-                  command[Json]("delete") {
-                    val name = param[Option[String]]("name", "name")
-                    val recordType = param[Option[String]]("recordType", "type")
-                    val zone = param[Option[String]]("zone", "zone")
-                    handle { dnsCalls.update(_ :+ s"cf.del:${name.value.getOrElse("")}").as(Json.obj("ok" -> Json.True)) }
-                  }
-                }
-                command[Json]("api") {
-                  val req = body[Json]("req")
-                  handle {
-                    val method = req.value.hcursor.get[String]("method").getOrElse("GET")
-                    if method == "GET" then
-                      tunnelIngress.get.map(rules => Json.obj("status" -> Json.fromInt(200), "body" -> Json.obj("config" -> Json.obj("ingress" -> Json.fromValues(rules)))))
-                    else
-                      val next = req.value.hcursor.downField("body").downField("config").downField("ingress").focus.flatMap(_.asArray).getOrElse(Vector.empty)
-                      tunnelIngress.set(next) *> dnsCalls.update(_ :+ s"cf.tunnel:${next.flatMap(_.hcursor.get[String]("hostname").toOption).mkString(",")}").as(Json.obj("status" -> Json.fromInt(200), "body" -> Json.obj()))
-                  }
-                }
               }
             }
             for
@@ -186,20 +129,15 @@ class WebhookSuite extends CatsEffectSuite:
               _ = assertEquals(r503._1, 503)
             yield ()
           } *>
-            // Restart against same KV and verify persistence + remove cleanup
-            WebhookService.resource(kv, graaljs, sdkRef.get, IO.pure(cfg.copy(enabled = false))).use { restarted =>
+            WebhookService.resource(kv, graaljs, IO.pure(cfg.copy(enabled = false))).use { restarted =>
               for
                 summaries <- restarted.list
                 _ = assertEquals(summaries.map(_.name), List("tg-bot"))
                 detail <- restarted.get("tg-bot")
                 _ = assertEquals(detail.code, "return 1;")
                 _ <- restarted.remove("tg-bot")
-                calls <- dnsCalls.get
-                _ = assert(calls.contains("mihomo.set:tg.yjgbg.lab=10.0.0.104"), calls.toString)
-                _ = assert(calls.contains("mihomo.del:tg.yjgbg.lab"), calls.toString)
-                _ = assert(calls.contains("cf.upsert:tg.yjgbg.com"), calls.toString)
-                _ = assert(calls.contains("cf.del:tg.yjgbg.com"), calls.toString)
-                _ = assert(calls.contains("cf.tunnel:existing.yjgbg.com"), calls.toString)
+                empty <- restarted.list
+                _ = assertEquals(empty, Nil)
               yield ()
             }
         }
