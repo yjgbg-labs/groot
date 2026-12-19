@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 23 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 23)
+  test("ModuleMacros.discover finds all 22 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 22)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -66,11 +66,10 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
     assert(keys.contains("stream"))
-    assert(keys.contains("httpServer"))
 
     tempDir.use { dir =>
       (for
-        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "httpServer { enabled = false }\n")))
+        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "stream { webhookEnabled = false }\n")))
         configs <- ConfigLoader.sectionsResource(
           resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
           sections = Main.configSections
