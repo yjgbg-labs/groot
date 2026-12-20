@@ -236,4 +236,31 @@ object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]
         handle { service.d1Query(input.value) }
       }
     }
+
+    commands("pages") {
+      description("List, inspect, deploy static directories via Direct Upload (with optional customDomains) and delete Cloudflare Pages projects")
+      command[Vector[PagesProjectSummary]]("list") {
+        description("List Cloudflare Pages projects in the account with domains and latest deployment status")
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.pagesList(accountId.value) }
+      }
+      command[PagesProjectDetail]("get") {
+        description("Inspect a Cloudflare Pages project, custom domains and recent deployments")
+        val name = param[String]("name", "Pages project name") { minLength(1) }
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.pagesGet(name.value, accountId.value) }
+      }
+      command[PagesDeployResult]("deploy") {
+        description("Deploy a local static directory to Cloudflare Pages via incremental Direct Upload; auto-creates the project and optionally attaches customDomains with proxied CNAMEs")
+        val input = body[PagesDeployRequest]("Pages project name, local static directory path, optional branch, commitMessage and customDomains") { logSkip() }
+        handle { service.pagesDeploy(input.value) }
+      }
+      command[CloudflareActionAck]("delete") {
+        description("Delete a Cloudflare Pages project and optionally clean up attached custom domains and CNAME records")
+        val name = param[String]("name", "Pages project name") { minLength(1) }
+        val cleanDomains = param[Boolean]("cleanDomains", "Remove attached custom domains and CNAME records first") { default(true) }
+        val accountId = param[Option[String]]("accountId", "Optional Cloudflare accountId override")
+        handle { service.pagesDelete(name.value, cleanDomains.value, accountId.value) }
+      }
+    }
   }

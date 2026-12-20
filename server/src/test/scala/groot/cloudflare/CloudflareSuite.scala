@@ -507,3 +507,188 @@ class CloudflareSuite extends CatsEffectSuite:
       }
     yield ()
   }
+
+  test("Blake3 matches official test vectors and computes Cloudflare Pages asset hashes") {
+    assertEquals(
+      Blake3.hex(Array.emptyByteArray),
+      "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    )
+    assertEquals(
+      Blake3.hex("abc".getBytes(UTF_8)),
+      "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    )
+    // Official BLAKE3 test vectors for multi-chunk inputs (bytes 0, 1, ..., 250 repeating)
+    val len2048 = Array.tabulate[Byte](2048)(i => (i % 251).toByte)
+    assertEquals(
+      Blake3.hex(len2048),
+      "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"
+    )
+    val len4096 = Array.tabulate[Byte](4096)(i => (i % 251).toByte)
+    assertEquals(
+      Blake3.hex(len4096),
+      "015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969"
+    )
+    val assetHash = Blake3.pagesAssetHash("<h1>Hi</h1>".getBytes(UTF_8), "html")
+    assertEquals(assetHash.length, 32)
+    assert(assetHash.matches("^[0-9a-f]{32}$"))
+  }
+
+  test("pages.deploy performs incremental Direct Upload with customDomains CNAME sync, list/get and delete cleanup") {
+    val accId = "11111111111111111111111111111111"
+    val zoneId = "22222222222222222222222222222222"
+    val validToken = "cf_pages_token_1234567890"
+    val uploadJwt = "eyJhbGciOiJIUzI1NiJ9.pages-jwt.sig"
+
+    for
+      projectExists <- Ref.of[IO, Boolean](false)
+      uploadedKeys <- Ref.of[IO, Vector[String]](Vector.empty)
+      upsertedHashes <- Ref.of[IO, Vector[String]](Vector.empty)
+      manifestCapture <- Ref.of[IO, Option[String]](None)
+      pagesDomains <- Ref.of[IO, Vector[String]](Vector.empty)
+      dnsCnames <- Ref.of[IO, Map[String, String]](Map.empty)
+      _ <- temporary.use { dir =>
+        val distDir = dir.resolve("dist")
+        Files.createDirectories(distDir.resolve("assets"))
+        Files.writeString(distDir.resolve("index.html"), "<h1>Hello Pages</h1>", UTF_8)
+        Files.writeString(distDir.resolve("assets/app.js"), "console.log(1);", UTF_8)
+        Files.writeString(distDir.resolve("_headers"), "/*\n  X-Test: 1\n", UTF_8)
+        val indexHash = Blake3.pagesAssetHash("<h1>Hello Pages</h1>".getBytes(UTF_8), "html")
+        val jsHash = Blake3.pagesAssetHash("console.log(1);".getBytes(UTF_8), "js")
+
+        val fakeCf = HttpApp[IO] { req =>
+          val auth = req.headers.get(CIString("Authorization")).map(_.head.value).getOrElse("")
+          val path = req.uri.path.renderString
+          val q = req.uri.query.params
+
+          req.as[String].flatMap { bodyText =>
+            (req.method, path) match
+              case (Method.GET, "/client/v4/user/tokens/verify") =>
+                IO.pure(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":{"id":"tok_1","status":"active"}}"""))
+              case (Method.GET, "/client/v4/user") =>
+                IO.pure(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":{"email":"dev@example.com"}}"""))
+              case (Method.GET, "/client/v4/accounts") =>
+                IO.pure(jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":[{"id":"$accId","name":"Home"}],"result_info":{"page":1,"total_pages":1}}"""))
+              case (Method.GET, "/client/v4/zones") =>
+                IO.pure(jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":[{"id":"$zoneId","name":"example.com","status":"active"}],"result_info":{"page":1,"total_pages":1}}"""))
+              case (Method.GET, p) if p == s"/client/v4/accounts/$accId/pages/projects" =>
+                projectExists.get.map { exists =>
+                  val arr = if exists then s"""[{"name":"my-site","subdomain":"my-site.pages.dev","production_branch":"main","domains":["my-site.pages.dev","site.example.com"]}]""" else "[]"
+                  jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":$arr,"result_info":{"page":1,"total_pages":1}}""")
+                }
+              case (Method.GET, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site" =>
+                projectExists.get.map { exists =>
+                  if !exists then jsonResp(Status.NotFound, """{"success":false,"errors":[{"code":8000007,"message":"Project not found"}],"result":null}""")
+                  else jsonResp(Status.Ok, """{"success":true,"errors":[],"result":{"name":"my-site","subdomain":"my-site.pages.dev","production_branch":"main"}}""")
+                }
+              case (Method.POST, p) if p == s"/client/v4/accounts/$accId/pages/projects" =>
+                projectExists.set(true).as(
+                  jsonResp(Status.Ok, """{"success":true,"errors":[],"result":{"name":"my-site","subdomain":"my-site.pages.dev","production_branch":"main"}}""")
+                )
+              case (Method.GET, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site/upload-token" =>
+                IO.pure(jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":{"jwt":"$uploadJwt"}}"""))
+              case (Method.POST, "/client/v4/pages/assets/check-missing") =>
+                assertEquals(auth, s"Bearer $uploadJwt")
+                // Pretend only index.html is missing, app.js already cached on Cloudflare
+                IO.pure(jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":["$indexHash"]}"""))
+              case (Method.POST, "/client/v4/pages/assets/upload") =>
+                assertEquals(auth, s"Bearer $uploadJwt")
+                val keys = parse(bodyText).toOption.flatMap(_.asArray).getOrElse(Vector.empty).flatMap(_.hcursor.get[String]("key").toOption)
+                uploadedKeys.update(_ ++ keys).as(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":null}"""))
+              case (Method.POST, "/client/v4/pages/assets/upsert-hashes") =>
+                assertEquals(auth, s"Bearer $uploadJwt")
+                val hashes = parse(bodyText).toOption.flatMap(_.hcursor.downField("hashes").focus).flatMap(_.asArray).getOrElse(Vector.empty).flatMap(_.asString)
+                upsertedHashes.set(hashes).as(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":true}"""))
+              case (Method.POST, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site/deployments" =>
+                assertEquals(auth, s"Bearer $validToken")
+                manifestCapture.set(Some(bodyText)).as(
+                  jsonResp(Status.Ok, """{"success":true,"errors":[],"result":{"id":"dep_1","url":"https://dep1.my-site.pages.dev","environment":"production","latest_stage":{"status":"success"}}}""")
+                )
+              case (Method.GET, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site/deployments" =>
+                IO.pure(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":[{"id":"dep_1","url":"https://dep1.my-site.pages.dev","environment":"production","latest_stage":{"status":"success"}}]}"""))
+              case (Method.POST, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site/domains" =>
+                val host = parse(bodyText).toOption.flatMap(_.hcursor.get[String]("name").toOption).getOrElse("")
+                pagesDomains.update(d => (d :+ host).distinct).as(
+                  jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":{"id":"pdom_1","name":"$host","status":"active"}}""")
+                )
+              case (Method.GET, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site/domains" =>
+                pagesDomains.get.map { doms =>
+                  val arr = doms.map(h => s"""{"id":"pdom_1","name":"$h","status":"active"}""").mkString("[", ",", "]")
+                  jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":$arr}""")
+                }
+              case (Method.DELETE, p) if p.startsWith(s"/client/v4/accounts/$accId/pages/projects/my-site/domains/") =>
+                val host = p.stripPrefix(s"/client/v4/accounts/$accId/pages/projects/my-site/domains/")
+                pagesDomains.update(_.filterNot(_ == host)).as(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":null}"""))
+              case (Method.DELETE, p) if p == s"/client/v4/accounts/$accId/pages/projects/my-site" =>
+                projectExists.set(false).as(jsonResp(Status.Ok, """{"success":true,"errors":[],"result":null}"""))
+              case (Method.GET, p) if p == s"/client/v4/zones/$zoneId/dns_records" =>
+                dnsCnames.get.map { map =>
+                  val nameFilter = q.get("name")
+                  val items = map.filter { case (k, _) => nameFilter.forall(_ == k) }.map { case (k, v) =>
+                    s"""{"id":"rec_$k","zone_id":"$zoneId","name":"$k","type":"CNAME","content":"$v","proxied":true,"ttl":1}"""
+                  }.mkString("[", ",", "]")
+                  jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":$items,"result_info":{"page":1,"total_pages":1}}""")
+                }
+              case (Method.POST, p) if p == s"/client/v4/zones/$zoneId/dns_records" =>
+                val c = parse(bodyText).toOption.getOrElse(Json.obj()).hcursor
+                val name = c.get[String]("name").getOrElse("")
+                val content = c.get[String]("content").getOrElse("")
+                dnsCnames.update(_.updated(name, content)).as(
+                  jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":{"id":"rec_$name","zone_id":"$zoneId","name":"$name","type":"CNAME","content":"$content","proxied":true,"ttl":1}}""")
+                )
+              case (Method.DELETE, p) if p.startsWith(s"/client/v4/zones/$zoneId/dns_records/rec_") =>
+                val name = p.stripPrefix(s"/client/v4/zones/$zoneId/dns_records/rec_")
+                dnsCnames.update(_ - name).as(jsonResp(Status.Ok, s"""{"success":true,"errors":[],"result":{"id":"rec_$name"}}"""))
+              case other =>
+                IO.pure(jsonResp(Status.NotFound, s"""{"success":false,"errors":[{"code":404,"message":"Unhandled $other"}],"result":null}"""))
+          }
+        }
+
+        EmberServerBuilder.default[IO].withHost(ipv4"127.0.0.1").withPort(port"0").withHttpApp(fakeCf).build.use { server =>
+          val apiBase = s"http://127.0.0.1:${server.address.getPort}/client/v4"
+          val cfg = CloudflareConfig(apiBase = apiBase, timeout = "10s")
+          val kv = groot.core.kv.KvService.forHome(dir)
+          CloudflareService.resource(kv, IO.pure(cfg)).use { service =>
+            for
+              _ <- service.login(validToken)
+              res <- service.pagesDeploy(PagesDeployRequest(
+                project = "my-site",
+                directory = distDir.toString,
+                branch = Some("main"),
+                commitMessage = Some("initial deploy"),
+                customDomains = Vector("site.example.com")
+              ))
+              _ = assertEquals(res.project, "my-site")
+              _ = assertEquals(res.subdomain, "my-site.pages.dev")
+              _ = assertEquals(res.deploymentId, "dep_1")
+              _ = assertEquals(res.filesTotal, 2)
+              _ = assertEquals(res.filesUploaded, 1)
+              _ = assertEquals(res.customDomains.map(_.name), Vector("site.example.com"))
+
+              upKeys <- uploadedKeys.get
+              _ = assertEquals(upKeys, Vector(indexHash))
+              allH <- upsertedHashes.get
+              _ = assertEquals(allH.toSet, Set(indexHash, jsHash))
+              mp <- manifestCapture.get
+              _ = assert(mp.exists(b => b.contains(s""""/index.html":"$indexHash"""") && b.contains(s""""/assets/app.js":"$jsHash"""") && b.contains("_headers")))
+
+              cnames <- dnsCnames.get
+              _ = assertEquals(cnames.get("site.example.com"), Some("my-site.pages.dev"))
+
+              listed <- service.pagesList()
+              _ = assertEquals(listed.map(_.name), Vector("my-site"))
+              detail <- service.pagesGet("my-site")
+              _ = assertEquals(detail.domains.map(_.name), Vector("site.example.com"))
+              _ = assertEquals(detail.latestDeployments.map(_.id), Vector("dep_1"))
+
+              del <- service.pagesDelete("my-site", cleanDomains = true)
+              _ = assert(del.ok)
+              remDoms <- pagesDomains.get
+              remCnames <- dnsCnames.get
+              _ = assertEquals(remDoms, Vector.empty)
+              _ = assertEquals(remCnames, Map.empty)
+            yield ()
+          }
+        }
+      }
+    yield ()
+  }
