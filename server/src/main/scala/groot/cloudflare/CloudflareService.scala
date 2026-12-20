@@ -10,6 +10,7 @@ import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.Locale
+import scala.jdk.CollectionConverters.*
 
 final class CloudflareService private (
     kv: KvService,
@@ -511,6 +512,277 @@ final class CloudflareService private (
           meta = c.downField("meta").focus.filterNot(_.isNull)
         )
       }
+
+  def pagesList(accountId: Option[String] = None): IO[Vector[PagesProjectSummary]] =
+    for
+      (_, token, _) <- requireToken
+      accId <- resolveAccountId(token, accountId)
+      env <- client.paginate(token, s"/accounts/$accId/pages/projects", maxPages = 5)
+    yield env.result.asArray.getOrElse(Vector.empty).map(parsePagesProjectSummary)
+
+  def pagesGet(name: String, accountId: Option[String] = None): IO[PagesProjectDetail] =
+    for
+      cleanName <- IO(validatePagesProjectName(name))
+      (_, token, _) <- requireToken
+      accId <- resolveAccountId(token, accountId)
+      projJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanName")
+      domainsJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanName/domains").handleError(_ => Json.arr())
+      depsJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanName/deployments", Map("per_page" -> "5")).handleError(_ => Json.arr())
+      c = projJson.hcursor
+    yield PagesProjectDetail(
+      name = c.get[String]("name").getOrElse(cleanName),
+      subdomain = c.get[String]("subdomain").getOrElse(s"$cleanName.pages.dev"),
+      productionBranch = c.get[String]("production_branch").toOption,
+      domains = domainsJson.asArray.getOrElse(Vector.empty).map(parsePagesDomain),
+      latestDeployments = depsJson.asArray.getOrElse(Vector.empty).map(parsePagesDeployment),
+      createdOn = c.get[String]("created_on").toOption
+    )
+
+  def pagesDeploy(req: PagesDeployRequest): IO[PagesDeployResult] =
+    for
+      cleanProject <- IO(validatePagesProjectName(req.project))
+      (_, token, _) <- requireToken
+      accId <- resolveAccountId(token, req.accountId)
+      scanned <- scanPagesDirectory(req.directory)
+      (assets, specialFiles) = scanned
+      _ <- IO.raiseWhen(assets.isEmpty)(
+        CloudflareFailure("invalid_cloudflare", s"Directory '${req.directory}' contains no deployable static files")
+      )
+      prodBranch = req.branch.map(_.trim).filter(_.nonEmpty).getOrElse("main")
+      projJson <- ensurePagesProject(token, accId, cleanProject, prodBranch)
+      subdomain = projJson.hcursor.get[String]("subdomain").getOrElse(s"$cleanProject.pages.dev")
+      // 1. GET upload-token (short-lived JWT)
+      tokenJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanProject/upload-token")
+      jwt <- IO.fromOption(tokenJson.hcursor.get[String]("jwt").toOption.filter(_.nonEmpty))(
+        CloudflareFailure("cloudflare_upstream", "Pages upload-token response missing jwt")
+      )
+      // 2. POST /pages/assets/check-missing (JWT auth)
+      allHashes = assets.map(_.hash).distinct
+      missingEnv <- client.request(
+        jwt,
+        "POST",
+        "/pages/assets/check-missing",
+        jsonBody = Some(Json.obj("hashes" -> allHashes.asJson))
+      )
+      missingSet = missingEnv.result.asArray.getOrElse(Vector.empty).flatMap(_.asString).toSet
+      toUpload = assets.filter(a => missingSet.contains(a.hash)).distinctBy(_.hash)
+      // 3. POST /pages/assets/upload in batches (JWT auth)
+      _ <- uploadPagesAssets(jwt, toUpload)
+      // 4. POST /pages/assets/upsert-hashes (JWT auth, full hash set)
+      _ <- client.request(
+        jwt,
+        "POST",
+        "/pages/assets/upsert-hashes",
+        jsonBody = Some(Json.obj("hashes" -> allHashes.asJson))
+      ).void.handleError(_ => ())
+      // 5. POST /accounts/{acc}/pages/projects/{project}/deployments (API token multipart)
+      manifestJson = Json.obj(assets.map(a => a.route -> Json.fromString(a.hash))*).noSpaces
+      baseParts = Vector(
+        MultipartPart("manifest", None, "application/json", manifestJson.getBytes(UTF_8))
+      ) ++
+        req.branch.map(_.trim).filter(_.nonEmpty).map(b => MultipartPart("branch", None, "text/plain", b.getBytes(UTF_8))) ++
+        req.commitMessage.map(_.trim).filter(_.nonEmpty).map(m => MultipartPart("commit_message", None, "text/plain", m.take(250).getBytes(UTF_8))) ++
+        specialFiles.map { case (fname, bytes) => MultipartPart(fname, Some(fname), "text/plain; charset=utf-8", bytes) }
+      depEnv <- client.requestMultipart(token, "POST", s"/accounts/$accId/pages/projects/$cleanProject/deployments", baseParts)
+      dep = parsePagesDeployment(depEnv.result)
+      // 6. Optional customDomains: bind to Pages project + upsert proxied CNAME -> <subdomain>
+      attachedDomains <- req.customDomains.map(_.trim.toLowerCase(Locale.ROOT).stripSuffix(".")).filter(_.nonEmpty).distinct.traverse { host =>
+        attachPagesDomain(token, accId, cleanProject, subdomain, host)
+      }
+    yield PagesDeployResult(
+      project = cleanProject,
+      subdomain = subdomain,
+      deploymentId = dep.id,
+      url = dep.url,
+      environment = dep.environment,
+      filesTotal = assets.size,
+      filesUploaded = toUpload.size,
+      customDomains = attachedDomains
+    )
+
+  def pagesDelete(name: String, cleanDomains: Boolean = true, accountId: Option[String] = None): IO[CloudflareActionAck] =
+    for
+      cleanName <- IO(validatePagesProjectName(name))
+      (_, token, _) <- requireToken
+      accId <- resolveAccountId(token, accountId)
+      _ <- IO.whenA(cleanDomains) {
+        for
+          projJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanName").handleError(_ => Json.obj())
+          subdomain = projJson.hcursor.get[String]("subdomain").getOrElse(s"$cleanName.pages.dev")
+          domainsJson <- client.getJson(token, s"/accounts/$accId/pages/projects/$cleanName/domains").handleError(_ => Json.arr())
+          domains = domainsJson.asArray.getOrElse(Vector.empty).map(parsePagesDomain)
+          _ <- domains.traverse_ { dom =>
+            val host = dom.name.trim.toLowerCase(Locale.ROOT)
+            val detach = client.request(token, "DELETE", s"/accounts/$accId/pages/projects/$cleanName/domains/$host").void.handleError(_ => ())
+            val delDns = dnsDelete(recordId = None, name = Some(host), recordType = Some("CNAME"), zone = None).void.handleError(_ => ())
+            if host.endsWith(".pages.dev") then IO.unit else detach *> delDns
+          }
+        yield ()
+      }
+      _ <- client.request(token, "DELETE", s"/accounts/$accId/pages/projects/$cleanName")
+    yield CloudflareActionAck(ok = true, id = Some(cleanName), message = s"Deleted Pages project '$cleanName'")
+
+  private final case class PagesAssetFile(route: String, path: Path, hash: String, contentType: String, sizeBytes: Long)
+
+  private def ensurePagesProject(token: String, accId: String, name: String, prodBranch: String): IO[Json] =
+    client.getJson(token, s"/accounts/$accId/pages/projects/$name").handleErrorWith {
+      case e: CloudflareFailure if e.code == "cloudflare_not_found" =>
+        client.request(
+          token,
+          "POST",
+          s"/accounts/$accId/pages/projects",
+          jsonBody = Some(Json.obj("name" -> Json.fromString(name), "production_branch" -> Json.fromString(prodBranch)))
+        ).map(_.result)
+      case other => IO.raiseError(other)
+    }
+
+  private def attachPagesDomain(
+      token: String,
+      accId: String,
+      project: String,
+      subdomain: String,
+      host: String
+  ): IO[PagesDomainInfo] =
+    for
+      domJson <- client.request(
+        token,
+        "POST",
+        s"/accounts/$accId/pages/projects/$project/domains",
+        jsonBody = Some(Json.obj("name" -> Json.fromString(host)))
+      ).map(_.result).handleErrorWith {
+        case e: CloudflareFailure if e.code == "cloudflare_conflict" || e.getMessage.toLowerCase(Locale.ROOT).contains("already") =>
+          client.getJson(token, s"/accounts/$accId/pages/projects/$project/domains/$host").handleError(_ => Json.obj("name" -> Json.fromString(host)))
+        case other => IO.raiseError(other)
+      }
+      _ <- dnsUpsert(DnsMutationRequest(
+        name = host,
+        recordType = "CNAME",
+        content = subdomain,
+        proxied = true,
+        comment = Some(s"Managed by groot cloudflare.pages.deploy ($project)")
+      ))
+    yield parsePagesDomain(domJson)
+
+  private def uploadPagesAssets(jwt: String, files: Vector[PagesAssetFile]): IO[Unit] =
+    if files.isEmpty then IO.unit
+    else
+      val maxBatchFiles = 1000
+      val maxBatchBytes = 35L * 1024L * 1024L
+      def loop(remaining: List[PagesAssetFile], cur: Vector[Json], curBytes: Long): IO[Unit] =
+        remaining match
+          case Nil =>
+            if cur.isEmpty then IO.unit
+            else client.request(jwt, "POST", "/pages/assets/upload", jsonBody = Some(Json.fromValues(cur))).void
+          case head :: tail =>
+            IO.blocking(Files.readAllBytes(head.path)).flatMap { bytes =>
+              val b64 = java.util.Base64.getEncoder.encodeToString(bytes)
+              val item = Json.obj(
+                "key" -> Json.fromString(head.hash),
+                "value" -> Json.fromString(b64),
+                "metadata" -> Json.obj("contentType" -> Json.fromString(head.contentType)),
+                "base64" -> Json.True
+              )
+              val itemBytes = b64.length.toLong + 128L
+              if cur.nonEmpty && (cur.size >= maxBatchFiles || curBytes + itemBytes > maxBatchBytes) then
+                client.request(jwt, "POST", "/pages/assets/upload", jsonBody = Some(Json.fromValues(cur))).void *>
+                  loop(tail, Vector(item), itemBytes)
+              else
+                loop(tail, cur :+ item, curBytes + itemBytes)
+            }
+      loop(files.toList, Vector.empty, 0L)
+
+  private def scanPagesDirectory(dirStr: String): IO[(Vector[PagesAssetFile], Vector[(String, Array[Byte])])] =
+    IO.blocking {
+      val root = Path.of(dirStr.trim).toAbsolutePath.normalize()
+      if !Files.isDirectory(root) then
+        throw CloudflareFailure("cloudflare_not_found", s"Pages directory not found: $root")
+      val maxSingleFileBytes = 25L * 1024L * 1024L
+      val specialNames = Set("_headers", "_redirects", "_routes.json")
+      val assets = Vector.newBuilder[PagesAssetFile]
+      val specials = Vector.newBuilder[(String, Array[Byte])]
+      scala.util.Using.resource(Files.walk(root)) { stream =>
+        val paths = stream.iterator().asScala.filter(p => Files.isRegularFile(p)).toVector.sortBy(_.toString)
+        paths.foreach { file =>
+          val rel = root.relativize(file).toString.replace('\\', '/')
+          val segments = rel.split('/')
+          val skip = segments.exists(s => s == ".git" || s == ".DS_Store" || s == "Thumbs.db") || rel == "_worker.js"
+          if !skip then
+            val size = Files.size(file)
+            if size > maxSingleFileBytes then
+              throw CloudflareFailure("cloudflare_limit", s"File '$rel' (${Contracts.formatBytes(size)}) exceeds Cloudflare Pages 25 MiB per-file limit")
+            val bytes = Files.readAllBytes(file)
+            if specialNames.contains(rel) then
+              specials += (rel -> bytes)
+            else
+              val fileName = file.getFileName.toString
+              val dotIdx = fileName.lastIndexOf('.')
+              val ext = if dotIdx > 0 && dotIdx < fileName.length - 1 then fileName.substring(dotIdx + 1) else ""
+              val hash = Blake3.pagesAssetHash(bytes, ext)
+              assets += PagesAssetFile(s"/$rel", file, hash, guessContentType(ext), size)
+        }
+      }
+      (assets.result(), specials.result())
+    }
+
+  private def guessContentType(ext: String): String =
+    ext.toLowerCase(Locale.ROOT) match
+      case "html" | "htm" => "text/html; charset=utf-8"
+      case "css"          => "text/css; charset=utf-8"
+      case "js" | "mjs"   => "application/javascript; charset=utf-8"
+      case "json"         => "application/json; charset=utf-8"
+      case "svg"          => "image/svg+xml"
+      case "png"          => "image/png"
+      case "jpg" | "jpeg" => "image/jpeg"
+      case "webp"         => "image/webp"
+      case "gif"          => "image/gif"
+      case "ico"          => "image/x-icon"
+      case "woff"         => "font/woff"
+      case "woff2"        => "font/woff2"
+      case "ttf"          => "font/ttf"
+      case "txt"          => "text/plain; charset=utf-8"
+      case "xml"          => "application/xml; charset=utf-8"
+      case "pdf"          => "application/pdf"
+      case "wasm"         => "application/wasm"
+      case "map"          => "application/json"
+      case _              => "application/octet-stream"
+
+  private def validatePagesProjectName(raw: String): String =
+    val clean = Option(raw).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")
+    if !clean.matches("^[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?$") then
+      throw CloudflareFailure("invalid_cloudflare", s"Invalid Pages project name '$raw' (lowercase letters, digits and '-')")
+    clean
+
+  private def parsePagesDomain(j: Json): PagesDomainInfo =
+    val c = j.hcursor
+    PagesDomainInfo(
+      id = c.get[String]("id").toOption,
+      name = c.get[String]("name").getOrElse(""),
+      status = c.get[String]("status").toOption
+    )
+
+  private def parsePagesDeployment(j: Json): PagesDeploymentSummary =
+    val c = j.hcursor
+    PagesDeploymentSummary(
+      id = c.get[String]("id").getOrElse(""),
+      url = c.get[String]("url").toOption,
+      environment = c.get[String]("environment").toOption,
+      stage = c.downField("latest_stage").get[String]("status").toOption.orElse(c.downField("latest_stage").get[String]("name").toOption),
+      createdOn = c.get[String]("created_on").toOption
+    )
+
+  private def parsePagesProjectSummary(j: Json): PagesProjectSummary =
+    val c = j.hcursor
+    val name = c.get[String]("name").getOrElse("")
+    val latest = c.downField("latest_deployment")
+    PagesProjectSummary(
+      name = name,
+      subdomain = c.get[String]("subdomain").getOrElse(s"$name.pages.dev"),
+      productionBranch = c.get[String]("production_branch").toOption,
+      domains = c.downField("domains").focus.flatMap(_.asArray).getOrElse(Vector.empty).flatMap(_.asString),
+      latestDeploymentUrl = latest.get[String]("url").toOption,
+      latestDeploymentStage = latest.downField("latest_stage").get[String]("status").toOption,
+      createdOn = c.get[String]("created_on").toOption
+    )
 
   def api(req: ApiRequest): IO[ApiResponse] =
     for

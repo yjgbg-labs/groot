@@ -273,3 +273,56 @@ final case class D1StatementResult(
     success: Boolean = true,
     meta: Option[Json] = None
 ) derives JsonModel
+
+final case class PagesDomainInfo(
+    id: Option[String] = None,
+    name: String,
+    status: Option[String] = None
+) derives JsonModel
+
+final case class PagesDeploymentSummary(
+    id: String,
+    url: Option[String] = None,
+    environment: Option[String] = None,
+    stage: Option[String] = None,
+    createdOn: Option[String] = None
+) derives JsonModel
+
+final case class PagesProjectSummary(
+    name: String,
+    subdomain: String,
+    productionBranch: Option[String] = None,
+    domains: Vector[String] = Vector.empty,
+    latestDeploymentUrl: Option[String] = None,
+    latestDeploymentStage: Option[String] = None,
+    createdOn: Option[String] = None
+) derives JsonModel
+
+final case class PagesProjectDetail(
+    name: String,
+    subdomain: String,
+    productionBranch: Option[String] = None,
+    domains: Vector[PagesDomainInfo] = Vector.empty,
+    latestDeployments: Vector[PagesDeploymentSummary] = Vector.empty,
+    createdOn: Option[String] = None
+) derives JsonModel
+
+final case class PagesDeployRequest(
+    @nonBlank project: String,
+    @nonBlank directory: String,
+    branch: Option[String] = None,
+    commitMessage: Option[String] = None,
+    customDomains: Vector[String] = Vector.empty,
+    accountId: Option[String] = None
+) derives JsonModel, Validator
+
+final case class PagesDeployResult(
+    project: String,
+    subdomain: String,
+    deploymentId: String,
+    url: Option[String] = None,
+    environment: Option[String] = None,
+    filesTotal: Int,
+    filesUploaded: Int,
+    customDomains: Vector[PagesDomainInfo] = Vector.empty
+) derives JsonModel
