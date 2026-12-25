@@ -1,6 +1,6 @@
 # Groot
 
-项目包含四个组件，通过 HTTP/OpenAPI 与 SSE 协作：
+项目包含三个组件，通过 HTTP/OpenAPI 与 SSE 协作：
 
 ```text
 server/                 Scala/JVM HTTP 服务端
@@ -10,11 +10,7 @@ cli/                    Scala Native 命令行程序
   test/                 命令行检查
 plugins/                AI 客户端宿主插件
   agy/                  Scala Native Antigravity Code Mode 插件与 Hooks
-  opencode/             TypeScript/Bun OpenCode V2 插件
-widget/                 原生桌面悬浮窗客户端
-  macos/                Swift/AppKit 客户端与协议测试
-  windows/              C#/WinForms 客户端与协议测试
-  scripts/              跨端远程构建和登录启动项安装
+  opencode/             TypeScript/Bun OpenCode V2 插件（Code Mode 工具 + TUI 右侧栏状态面板）
 AGENTS.md               项目开发与交付约定
 skills/                 内置 skills，OpenCode 全局目录链接至此
 config.env              JDK、安装路径及服务参数
@@ -22,7 +18,7 @@ mise.toml               构建、测试和交付编排
 ```
 
 CLI 与各宿主插件各自拥有实现与依赖，没有共享代码或 workspace 包引用。
-CLI 与 Antigravity 插件直接编入 Native 可执行文件；OpenCode 插件打成独立 JS bundle。
+CLI 与 Antigravity 插件直接编入 Native 可执行文件；OpenCode 插件以目录包形式交付（独立 Server JS bundle + 零外部依赖的 TUI/RPC 模块）。
 服务端使用 Scala 3.9.0 LTS 和 JDK 25，编译器及依赖版本集中在 `server/project.scala`。
 
 ## 项目任务
@@ -38,17 +34,11 @@ CLI 与 Antigravity 插件直接编入 Native 可执行文件；OpenCode 插件�
 | `mise run agy-test` | Antigravity 插件 Scala 单元测试 |
 | `mise run agy-deploy` | Native 编译、端到端测试及安装 Antigravity `groot` 插件与内置 skills |
 | `mise run opencode-test` | OpenCode 插件依赖安装、类型检查、bundle 构建及测试 |
-| `mise run opencode-deploy` | OpenCode 插件构建、测试及安装至 `$OPENCODE_PLUGIN_DIR` |
-| `mise run widget-test` | 在目标 Mac 编译客户端并运行 Swift 协议测试 |
-| `mise run widget-build` | 测试后构建、签名 macOS app，并取回校验后的归档 |
-| `mise run widget-deploy` | 构建后安装 macOS app、配置和登录启动项 |
-| `mise run widget-windows-test` | 在 Windows 运行 SSE、HTTP 和配置协议检查 |
-| `mise run widget-windows-build` | 测试后构建 Windows 原生客户端并取回校验后的归档 |
-| `mise run widget-windows-deploy` | 构建后安装 Windows 客户端、连接配置和交互式登录任务 |
+| `mise run opencode-deploy` | OpenCode 插件构建、测试及安装至 `$OPENCODE_PLUGIN_DIR/groot` |
 
 每个组件独立部署，只处理自身制品。
-server/cli/plugins 需要只构建和验证时，可以执行 `CHECK_ONLY=1 mise run <部署任务>`；widget 使用 `widget-build`。
-server/cli/plugins 使用已有本地构建产物时，执行 `INSTALL_ONLY=1 mise run <部署任务>`；
+需要只构建和验证时，可以执行 `CHECK_ONLY=1 mise run <部署任务>`。
+使用已有本地构建产物时，执行 `INSTALL_ONLY=1 mise run <部署任务>`；
 它跳过组件构建，`server-deploy` 的 `server-test` 与 `agy-deploy` 的 `agy-test` 依赖仍会执行。
 两个开关同时设置时，只检查本地产物存在且非空，不安装；前置依赖测试仍会执行。
 
@@ -63,8 +53,7 @@ server/cli/plugins 在本机完成构建与安装，交付方式为构建、测�
 - CLI：将 `cli/dist/groot` 移动到 `~/.local/bin/groot`。
 - 服务端：将 `server/dist/groot.jar` 安装到 `$SERVER_INSTALL_ROOT/server/groot.jar`，然后重启 user service 并检查健康状态。
 - Antigravity 插件：将 `plugins/agy/dist/groot-agy`、插件配置及 `skills/` 安装到 `$AGY_PLUGIN_DIR`。
-- OpenCode 插件：将 `plugins/opencode/dist/index.js` 直接安装为 `$OPENCODE_PLUGIN_DIR/groot.ts`。
-- Widget：Mac 通过 SSH 在 `WIDGET_MAC_HOST` 构建并安装至 `~/Applications/GrootWidget.app`；Windows 通过 `shell.execute` 的 `windows` 环境构建并安装至 `%LOCALAPPDATA%\GrootWidget\app`，详见 [widget/README.md](widget/README.md)。
+- OpenCode 插件：将 Server bundle（`index.js`）、TUI 右侧栏模块（`tui.tsx`）与 RPC 契约（`rpc.ts`）安装到 `$OPENCODE_PLUGIN_DIR/groot/` 目录（并自动清理旧版单文件 `groot.ts`）。
 
 `config.env` 集中配置 JDK 和安装目标；服务端、CLI、插件分别部署。
 无需为本机交付设置对象存储上传、下载或远程制品版本参数。
@@ -74,8 +63,8 @@ server/cli/plugins 在本机完成构建与安装，交付方式为构建、测�
 - `SERVER_INSTALL_ROOT`：`~/.local/share/groot-http`；`SERVER_SERVICE`：`groot-http.service`
 - `CLI_BIN_DIR`：`~/.local/bin`，命令入口为其中的 `groot` 普通可执行文件。
 - `AGY_PLUGIN_DIR`：`~/.gemini/config/plugins/groot`，Antigravity 插件包（含 Scala Native `bin/groot-agy`、`mcp_config.json`、`hooks.json`、`rules/AGENTS.md` 与 `skills/`）。
-- `OPENCODE_PLUGIN_DIR`：`~/.config/opencode/plugins`，插件入口为其中的 `groot.ts` 独立 bundle。
-- `GROOT_HOME`：`~/.config/groot`，保存调度、任务、状态、SQLite 和 Widget 数据。
+- `OPENCODE_PLUGIN_DIR`：`~/.config/opencode/plugins`，插件目录为其中的 `groot/`。
+- `GROOT_HOME`：`~/.config/groot`，保存调度、任务、状态、SQLite 和监控面板（`widget:state`）数据。
 
 CLI 安装会移走 `cli/dist/groot`，再次安装前需重新构建；服务端和插件保留 `dist` 产物。
 

@@ -22,7 +22,6 @@ final class WidgetService private (
   import WidgetService.*
 
   def show: IO[Vector[WidgetItem]] = state.get.map(_.items)
-  def config: IO[WidgetSettings] = state.get.map(_.settings)
 
   def set(input: WidgetUpdate): IO[WidgetItem] = cfgIO.flatMap { wcfg =>
     update { (current, now) =>
@@ -41,11 +40,6 @@ final class WidgetService private (
       throw InvalidWidget("Key must contain 1 to 128 letters, digits, dots, underscores or hyphens")
     val items = current.items.filterNot(_.key == name)
     (current.copy(items = items), items.size != current.items.size)
-  }
-
-  def writeConfig(settings: WidgetSettings): IO[WidgetSettings] = update { (current, _) =>
-    Validator[WidgetSettings].validateMessage(settings).left.foreach(msg => throw InvalidWidget(msg))
-    (current.copy(settings = settings), settings)
   }
 
   private def update[A](f: (WidgetState, String) => (WidgetState, A)): IO[A] = mutex.lock.surround(IO.uncancelable { _ =>
@@ -67,7 +61,7 @@ final class WidgetService private (
         for
           current <- state.get
           now <- IO.realTimeInstant
-        yield WidgetSnapshot(current.revision.toString, now.toString, current.items, current.settings)
+        yield WidgetSnapshot(current.revision.toString, now.toString, current.items)
       }
     }
 

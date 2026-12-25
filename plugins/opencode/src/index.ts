@@ -1,6 +1,15 @@
 import * as Plugin from "@opencode/plugin/promise/plugin";
 import { ApiClient, defaultBaseUrl } from "./api";
+import { GrootWidgetRpc, type WidgetStatePayload } from "./rpc";
 import { operationTools } from "./tools";
+import { startWidgetSync, type WidgetSyncHandle } from "./widget-sync";
+
+const emptyWidgetState: WidgetStatePayload = {
+  connected: false,
+  revision: "0",
+  serverTime: "",
+  items: [],
+};
 
 export default Plugin.define({
   id: "groot",
@@ -34,7 +43,24 @@ export default Plugin.define({
       for (const [name, description] of namespaces) editor.namespace({ name, description });
       for (const tool of tools) editor.add(tool);
     });
+
+    let widgetSync: WidgetSyncHandle | undefined;
+    const rpcRegistration = ctx.rpc?.register
+      ? await ctx.rpc.register(GrootWidgetRpc, {
+          snapshot: async () => widgetSync?.snapshot() ?? emptyWidgetState,
+        })
+      : undefined;
+
+    widgetSync = startWidgetSync({
+      client,
+      onUpdate: async state => {
+        await rpcRegistration?.events.emit("updated", state as unknown as Record<string, unknown>);
+      },
+    });
+
     return async () => {
+      await widgetSync?.stop();
+      await rpcRegistration?.dispose();
       await registration.dispose();
     };
   },
