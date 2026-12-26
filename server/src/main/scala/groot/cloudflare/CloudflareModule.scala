@@ -13,7 +13,7 @@ object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]
     CloudflareService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
 
   override def routes(service: CloudflareService): CommandsScope ?=> Unit = commands("cloudflare") {
-    description("Manage Cloudflare accounts, zones, DNS records, Workers, D1 databases and raw REST/GraphQL APIs")
+    description("Manage Cloudflare accounts, zones, DNS records, Workers, Pages, D1 databases and raw REST/GraphQL APIs")
     exposeOn(cli, codemode, graaljs)
 
     val invalid = response.json[ErrorBody](400) { description("Invalid Cloudflare parameter or missing account/zone context") }

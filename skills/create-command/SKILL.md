@@ -5,70 +5,25 @@ description: 新增groot子命令或调整子命令骨架时使用
 
 # 创建 groot 命令模块
 
-当用户要求在 Groot 服务端新增命令组（自动同步暴露至 CLI、Code Mode 与 GraalJS `tools.*`）或调整模块骨架时使用本 skill。
+当用户要求在 Groot 服务端新增命令组（自动同步暴露至终端客户端、Code Mode 与 GraalJS 工具树）或调整模块结构时使用本 skill。
 
-## 核心约定
+## 核心架构与职责约定
 
-- **单模块自包含（`GrootModule[Service, Config]`）**：每个命令组位于 `server/src/main/scala/groot/<name>/`（禁止写入纯底座包 `groot.core.*`），入口为继承 `GrootModule[Service, Config]` 的顶层单例 `object <Name>Module`。
-- **编译期自动发现**：`Main.scala` 通过 `ModuleMacros.discover[GrootModule[?, ?]]` 在编译期自动发现并挂载 `groot` 及其非 `core` 子包下的全部模块，**无需修改 `Main.scala` 或 `ApplicationConfig.scala`**。
-- **配置与热更新**：
-  - 需要配置段的模块：`object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig())`，配置类派生 `JsonModel, Validator` 且所有字段必须携带默认值（禁止读取 `sys.env` 兜底）。`service(ctx, cfg)` 接收只读的 `Signal[IO, FooConfig]`（单次读取用 `cfg.get`，监听变更流用 `cfg.discrete`）。
-  - 无需配置段的模块：`object FooModule extends GrootModule[FooService, Unit]`。
-- **持久化边界**：所有跨重启状态统一通过 `ctx.kv`（`KvService`，键名加 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）持久化，禁止新增散落的自定义 JSON 或独立 SQLite 状态库。
-- **参数与统一校验**：优先使用 `param[...]`（标量、Scala 3 `enum`、`Option[...]`、`List[...]` / `Vector[...]` 均原生支持，直接在块内写 `default`、`minimum`/`maximum`、`minLength`/`maxLength`、`pattern`、`constraint`），仅在载荷较大（脚本、文件内容、Markdown 正文、K8s 清单、任意嵌套 JSON）或需通过 CLI stdin 传入敏感凭据时才使用 `body[A]` / `body.text`。`body[A]` 会自动运行 `Validator[A]` 注解校验（`@nonBlank`、`@range`、`@duration`、`@nonNegativeDuration`、`@contract` 等，支持 `Option` 与集合元素），禁止在模块内重复手写静态字段或时长正则校验（仅保留依赖运行时动态状态的校验、解析转换器或 `413` 容量保护）。
-- **HTTP 与错误映射**：外部 HTTP 调用统一复用 `ctx.http`（`ServerContext` 全局共享的虚拟线程 `HttpClient`）及 `groot.core.http.JdkHttp` 辅助方法；路由错误恢复使用显式的 `response.json[ErrorBody](...)` 与 `recover { ... }` 映射。
-
-## 标准模块骨架
-
-```scala
-package groot.foo
-
-import cats.effect.{IO, Resource}
-import framework.http.ErrorBody
-import framework.model.JsonModel
-import framework.rpc.CommandsScope
-import framework.rpcDsl.*
-import framework.validation.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
-
-final case class FooConfig(
-    @duration timeout: String = "30s"
-) derives JsonModel, Validator
-
-final case class FooFailure(code: String, message: String) extends RuntimeException(message)
-
-object FooModule extends GrootModule[FooService, FooConfig]("foo", FooConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, FooConfig]): Resource[IO, FooService] =
-    FooService.resource(ctx.kv, cfg.get, Some(ctx.http))
-
-  override def routes(service: FooService): CommandsScope ?=> Unit = commands("foo") {
-    description("Short English summary of the foo command group")
-    exposeOn(cli, codemode, graaljs)
-
-    val invalid = response.json[ErrorBody](400) { description("Invalid foo parameter") }
-    val missing = response.json[ErrorBody](404) { description("Foo resource not found") }
-    val upstream = response.json[ErrorBody](502) { description("Foo upstream error") }
-    val timedOut = response.json[ErrorBody](504) { description("Foo request timed out") }
-
-    recover { case e: FooFailure =>
-      val b = ErrorBody(e.code, e.getMessage)
-      e.code match
-        case "invalid_foo"   => invalid(b)
-        case "foo_not_found" => missing(b)
-        case "foo_timeout"   => timedOut(b)
-        case _               => upstream(b)
-    }
-
-    command[FooStatus]("status") {
-      description("Read current foo status")
-      handle { service.status }
-    }
-  }
-```
+- **单模块自包含**：每个命令组独立放置在 `server/src/main/scala/groot/<name>/` 目录下（禁止写入底座包 `groot.core.*`），入口为继承 `GrootModule[Service, Config]` 的顶层单例对象。
+- **编译期自动发现**：服务端入口在编译期自动扫描并挂载 `groot` 及其非 `core` 子包下的全部模块实例，新增或调整模块时无需手工修改服务端主入口或全局配置注册表。
+- **配置与热更新边界**：
+  - 需要独立配置段的模块，在继承 `GrootModule` 时传入配置段名称与默认配置实例；配置数据类必须派生 JSON 编解码与校验能力，且所有字段必须提供合理默认值，禁止直接读取系统环境变量兜底。模块初始化接收只读的配置信号流，可按需单次读取最新快照或订阅持续变更。
+  - 无需独立配置段的模块，配置类型参数使用空单元类型即可。
+- **状态持久化边界**：跨重启持久化数据统一通过 `ServerContext` 提供的共享键值存储（键名带 `<module>:` 前缀，落盘于 `$GROOT_HOME/kv.jsonl`）读写，禁止新增散落的自定义 JSON 状态文件或独立 SQLite 库。
+- **参数声明与统一校验**：
+  - 普通标量、枚举、可选值及简单列表优先声明为命令参数，并在参数定义处直接附加默认值、数值上下界、长度范围、正则模式或自定义谓词约束。
+  - 仅在载荷体积较大（如脚本源码、文件内容、长正文、资源清单、深层嵌套结构）或需要通过标准输入传递敏感凭据（并对请求体开启日志跳过标记）时才使用结构化请求体或纯文本请求体。
+  - 结构化请求体在路由层自动触发模型校验注解（非空白、数值区间、时长格式、跨字段契约等，涵盖可选字段与集合元素），禁止在服务层重复手写静态格式或时长正则校验，服务层仅处理依赖运行时状态的动态校验、协议转换与 `413` 容量上限保护。
+- **暴露范围控制**：默认命令同时对终端、Code Mode 与 GraalJS 三端开放；交互式扫码/浏览器登录、标准输入录密或持续流式输出等仅适合终端的接口应限制为仅终端暴露；纯内部底座能力限制为仅 GraalJS 暴露。
+- **网络复用与错误映射**：外部 HTTP 请求统一复用 `ServerContext` 全局共享的虚拟线程客户端及 `groot.core.http` 辅助能力；业务异常携带明确的稳定错误码字符串，并在命令组路由顶层统一映射为结构化 HTTP 状态码（如 `400`、`401`、`403`、`404`、`409`、`413`、`429`、`502`、`504`）与错误响应体。
 
 ## 操作流程与验收
 
-1. 遵循仓库 worktree 流程创建独立特性分支，禁止直接在主目录修改源码。
-2. 在 `server/src/main/scala/groot/<name>/` 编写模块、服务与模型，并在 `server/src/test/scala/groot/<name>/<Name>Suite.scala` 编写覆盖配置校验（`ConfigLoader.parseSection(hocon, <Name>Module.config)`）、OpenAPI 契约与核心逻辑的单测。
-3. 执行 `mise run server-test` 确认全量测试与自动发现测试通过。
+1. 严格遵循仓库 worktree 分支流程创建独立分支，并先参考相邻已有模块的组织方式与命名风格，不在主工作区直接改码。
+2. 在对应模块包下实现模型、服务资源生命周期与命令路由定义，同时在 `server/src/test/scala/groot/<name>/` 下编写配套测试套件，覆盖配置段解析与非法配置拒绝、OpenAPI 暴露契约及核心业务路径。
+3. 通过项目的 `mise` 服务端测试任务执行全量自动化验证，确认新模块被自动发现且全部测试通过。

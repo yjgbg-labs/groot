@@ -174,7 +174,7 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 ### GraalJS 定时任务与重试
 
 `schedule` 使用 `script` 指向服务端 JavaScript 文件的绝对路径，每次成功提交的周期执行和重试都有独立的 GraalJS 任务 ID。
-脚本可用 `console` 和声明自动生成的 `tools.*`（含 `tools.http`、`tools.shell.execute`）；宿主命令通过命名 Shell 环境执行，JS 环境不提供 Bun/Node 模块。
+脚本禁用内置 `console` / `print`，使用声明自动生成的 `tools.*`（含 `tools.log.*`、`tools.http`、`tools.shell.execute`）；宿主命令通过命名 Shell 环境执行，JS 环境不提供 Bun/Node 模块。
 内联 `source`、`command`、`cwd` 和运行状态字段会被拒绝。旧配置升级前应先备份，将源码保存为文件后通过 API 写入路径。
 
 ```json
@@ -198,8 +198,8 @@ groot notify send --targetSessionId ses_xxx --message "构建已完成"
 - `list` 包含 `lastTaskId`、`lastTaskState`、`lastFinishedAt`、`lastError`、`attempt`、`nextRetryAt`。
   `status=retrying` 表示待重试，`queued` 表示等待调度资源；GraalJS 内部排队状态见 `lastTaskState`。
   `lastExitCode` 是兼容结果标记：成功 0、取消/中断 143、其他失败 1，并非进程退出码。
-- `schedule log` 聚合尝试日志，运行期间包含实时输出；可按 `lastTaskId` 查询 `graaljs status/logs`。
-  删除任务保留历史日志。崩溃恢复可能重复一段日志，脚本副作用应具备幂等性。
+- 执行期间通过 `tools.log.*` 输出的结构化日志携带 `taskId` 直接写入服务端标准输出（由 `journald` 采集），任务终态与结构化返回值可按 `lastTaskId` 查询 `graaljs status` 与 `graaljs result`。
+  删除任务不影响历史记录。崩溃恢复可能重复执行，脚本副作用应具备幂等性。
 - 调用 GraalJS `start` 后，从返回的 `GraalTask.id` 获取 ID 并持久化；重启核对已保存 ID 的真实结果和重试状态。
   接受提交成功但 ID 尚未保存时崩溃造成的重复提交窗口。服务关闭等待活动 Context 清理完成。
 - `new`、`reset`、删除或修改任务定义会清空运行记录及待重试；已提交的旧任务可以完成，
