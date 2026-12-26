@@ -15,13 +15,13 @@ description: 修改或排查Groot状态监控项及OpenCode右侧栏面板时使
 - **监控项字段**：
   - `key`：`1`–`128` 字符的唯一标识（`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`）。
   - `label`：左侧单行标题（去除首尾空白后 `1`–`24` 个 Unicode 码点）。
-  - `value`：右侧单行纯文本（与 `label` 合计不超过 `40` 个码点；省略或空白时仅渲染带颜色的 `label`）。
-  - `color`：`red`、`yellow` 或 `green`（默认 `green`，直接决定整行字体颜色）。
+  - `value`：右侧单行纯文本（与 `label` 合计不超过 `40` 个码点；省略或空白时右侧显示单色圆点 `●`）。
+  - `color`：`red`、`yellow` 或 `green`（默认 `green`，仅作用于右侧 `value` 的字体颜色，左侧 `label` 保持默认文本色）。
   - `order`：排序整数（越小越靠前，同 `order` 按 `key` 字典序排列）。
 - **实时同步链路**：
   1. Groot 服务端将状态持久化在 KV 键 `widget:state`（`$GROOT_HOME/kv.jsonl`），通过 `GET /widget/subscribe` 推送完整快照（首次连接即推、状态变化即推、空闲每 `15` 秒心跳）。
   2. OpenCode Server 插件（`plugins/opencode/src/index.ts` + `widget-sync.ts`）维护单条本地 SSE 订阅（带 `45` 秒看门狗与指数退避重连），并通过 OpenCode Plugin RPC（`GrootWidgetRpc`，`id: "groot"`）暴露 `snapshot` 方法与 `updated` 事件。
-  3. OpenCode TUI 插件（`plugins/opencode/src/tui.tsx`）通过 `append: "sidebar.content"` 挂载到会话右侧栏 `Context` 下方，无外层标题/折叠栏、无左侧指示灯，直接按 `color` 将整行键值字体渲染为对应主题语义色；断联时保留最后快照并提示橙色 `offline`。
+  3. OpenCode TUI 插件（`plugins/opencode/src/tui.tsx`）通过 `append: "sidebar.content"` 挂载到会话右侧栏 `Context` 下方，每条数据固定单行展示（左侧 `label` 固定默认色不缩放，右侧 `value` 按 `color` 着色并在超出侧边栏宽度时自动截断为省略号，且按 `key` 细粒度信号原地仅刷新变化的 `value`）；断联时保留最后快照并提示橙色 `offline`。
 
 ## 源码位置与约束
 

@@ -4,7 +4,7 @@ import type { Plugin as TuiPlugin } from "@opencode/plugin/tui";
 import { ApiClient, Catalog } from "../src/api";
 import serverPlugin from "../src/index";
 import { GrootWidgetRpc, type WidgetStatePayload } from "../src/rpc";
-import tuiPlugin, { cellWidth } from "../src/tui";
+import tuiPlugin, { createWidgetStore } from "../src/tui";
 import { startWidgetSync } from "../src/widget-sync";
 import { document } from "./fixture";
 
@@ -204,11 +204,38 @@ test("server plugin registers GrootWidgetRpc and bridges SSE updates to RPC even
   }
 });
 
-test("TUI plugin measures CJK/emoji widths and registers sidebar.content slot, commands and RPC subscription", async () => {
-  expect(cellWidth("K8S PODS")).toBe(8);
-  expect(cellWidth("曾掉")).toBe(4);
-  expect(cellWidth("🇭🇰")).toBe(2);
-  expect(cellWidth("🙂")).toBe(2);
+test("TUI plugin updates only changed row values in place and registers sidebar.content slot", async () => {
+  const store = createWidgetStore();
+  store.apply({
+    connected: true,
+    revision: "1",
+    serverTime: "t1",
+    items: [
+      { key: "a", label: "COVID19", value: "6%/41C", color: "green", order: 1, updatedAt: "t1" },
+      { key: "b", label: "K8S PODS", value: "19/19 HEALTHY", color: "green", order: 2, updatedAt: "t1" },
+    ],
+  });
+  const keysRef = store.keys();
+  const rowA = store.getRow("a")!;
+  const rowB = store.getRow("b")!;
+  expect(keysRef).toEqual(["a", "b"]);
+  expect(rowA.value()).toBe("6%/41C");
+
+  // Updating value of 'a' keeps the exact same keys array reference and row instances
+  store.apply({
+    connected: true,
+    revision: "2",
+    serverTime: "t2",
+    items: [
+      { key: "a", label: "COVID19", value: "12%/45C", color: "yellow", order: 1, updatedAt: "t2" },
+      { key: "b", label: "K8S PODS", value: "19/19 HEALTHY", color: "green", order: 2, updatedAt: "t1" },
+    ],
+  });
+  expect(store.keys()).toBe(keysRef);
+  expect(store.getRow("a")).toBe(rowA);
+  expect(store.getRow("b")).toBe(rowB);
+  expect(rowA.value()).toBe("12%/45C");
+  expect(rowA.color()).toBe("yellow");
 
   let slotClaim: any;
   let slotDisposed = false;

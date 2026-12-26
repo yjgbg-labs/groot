@@ -1,43 +1,71 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
 import type { JSX } from "@opentui/solid";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { GrootWidgetRpc, type WidgetColor, type WidgetItem, type WidgetStatePayload } from "./rpc";
 
-const DEFAULT_SIDEBAR_WIDTH = 38;
-
-function codePointWidth(code: number): number {
-  if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0;
-  // Zero-width joiner and variation selectors
-  if (code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) return 0;
-  // Regional indicator flag symbols: pair of 2 code points renders as 2 cells total
-  if (code >= 0x1f1e6 && code <= 0x1f1ff) return 1;
-  // CJK, Hangul, fullwidth forms and common emoji blocks
-  if (
-    (code >= 0x1100 && code <= 0x115f) ||
-    (code >= 0x2e80 && code <= 0x303e) ||
-    (code >= 0x3040 && code <= 0x33bf) ||
-    (code >= 0x3400 && code <= 0x4dbf) ||
-    (code >= 0x4e00 && code <= 0xa4cf) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe10 && code <= 0xfe6b) ||
-    (code >= 0xff01 && code <= 0xff60) ||
-    (code >= 0xffe0 && code <= 0xffe6) ||
-    (code >= 0x1f300 && code <= 0x1faff)
-  ) {
-    return 2;
-  }
-  return 1;
+interface RowSignals {
+  readonly label: Accessor<string>;
+  readonly setLabel: Setter<string>;
+  readonly value: Accessor<string>;
+  readonly setValue: Setter<string>;
+  readonly color: Accessor<WidgetColor>;
+  readonly setColor: Setter<WidgetColor>;
 }
 
-export function cellWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0);
-    if (code !== undefined) width += codePointWidth(code);
+function createWidgetStore() {
+  const rows = new Map<string, RowSignals>();
+  const [keys, setKeys] = createSignal<readonly string[]>([]);
+  const [connected, setConnected] = createSignal<boolean | null>(null);
+
+  function apply(payload: WidgetStatePayload) {
+    setConnected(payload.connected);
+    const nextKeys: string[] = [];
+    const seen = new Set<string>();
+
+    for (const item of payload.items) {
+      seen.add(item.key);
+      nextKeys.push(item.key);
+      const nextValue = item.value?.trim() || "";
+      const existing = rows.get(item.key);
+      if (existing) {
+        if (existing.label() !== item.label) existing.setLabel(item.label);
+        if (existing.value() !== nextValue) existing.setValue(nextValue);
+        if (existing.color() !== item.color) existing.setColor(item.color);
+      } else {
+        const [label, setLabel] = createSignal(item.label);
+        const [value, setValue] = createSignal(nextValue);
+        const [color, setColor] = createSignal<WidgetColor>(item.color);
+        rows.set(item.key, { label, setLabel, value, setValue, color, setColor });
+      }
+    }
+
+    for (const key of rows.keys()) {
+      if (!seen.has(key)) rows.delete(key);
+    }
+
+    const currentKeys = keys();
+    const sameOrder =
+      currentKeys.length === nextKeys.length &&
+      currentKeys.every((key, idx) => key === nextKeys[idx]);
+    if (!sameOrder) {
+      setKeys(nextKeys);
+    }
   }
-  return width;
+
+  function markOffline() {
+    if (connected() !== null) {
+      setConnected(false);
+    }
+  }
+
+  return {
+    keys,
+    connected,
+    getRow: (key: string) => rows.get(key),
+    apply,
+    markOffline,
+  };
 }
 
 function isStatePayload(raw: unknown): raw is WidgetStatePayload {
@@ -46,11 +74,7 @@ function isStatePayload(raw: unknown): raw is WidgetStatePayload {
   return typeof record.connected === "boolean" && typeof record.revision === "string" && Array.isArray(record.items);
 }
 
-function GrootSidebarSection(props: {
-  context: Plugin.Context;
-  state: () => WidgetStatePayload | null;
-}) {
-  const [width, setWidth] = createSignal(DEFAULT_SIDEBAR_WIDTH);
+function GrootSidebarRow(props: { context: Plugin.Context; row: RowSignals }) {
   const theme = props.context.theme;
 
   const itemFg = (color: WidgetColor) => {
@@ -59,87 +83,78 @@ function GrootSidebarSection(props: {
     return theme.text.feedback.success.base;
   };
 
-  const renderRow = (item: WidgetItem, availableWidth: number) => {
-    const fg = itemFg(item.color);
-    const textValue = item.value?.trim() || "";
-    if (!textValue) {
-      return (
-        <box flexDirection="row" minWidth={0}>
-          <text fg={fg} wrapMode="none" truncate minWidth={0}>
-            <b>{item.label}</b>
-          </text>
-        </box>
-      );
-    }
+  const labelNode = createMemo(() => (
+    <text fg={theme.text.base} wrapMode="none" flexShrink={0}>
+      {props.row.label()}
+    </text>
+  ));
 
-    const singleLineCells = cellWidth(item.label) + 1 + cellWidth(textValue);
-    if (singleLineCells <= availableWidth) {
-      return (
-        <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
-          <text fg={fg} wrapMode="none" flexShrink={0}>
-            <b>{item.label}</b>
-          </text>
-          <text fg={fg} wrapMode="none" flexShrink={0}>
-            {textValue}
-          </text>
-        </box>
-      );
-    }
-
+  const valueNode = createMemo(() => {
+    const val = props.row.value();
+    const fg = itemFg(props.row.color());
     return (
-      <box flexDirection="column" minWidth={0}>
-        <text fg={fg} wrapMode="none" truncate minWidth={0}>
-          <b>{item.label}</b>
-        </text>
-        <box flexDirection="row" justifyContent="flex-end" minWidth={0}>
-          <text fg={fg} wrapMode="none" truncate minWidth={0}>
-            {textValue}
-          </text>
-        </box>
-      </box>
-    );
-  };
-
-  const content = createMemo(() => {
-    const snapshot = props.state();
-    if (!snapshot) return null;
-    if (snapshot.connected && snapshot.items.length === 0) return null;
-
-    const availableWidth = width();
-
-    return (
-      <box flexDirection="column">
-        {!snapshot.connected ? (
-          <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
-            <text fg={theme.text.feedback.warning.base} wrapMode="none" flexShrink={0}>
-              <b>GROOT</b>
-            </text>
-            <text fg={theme.text.feedback.warning.base} wrapMode="none" flexShrink={0}>
-              offline
-            </text>
-          </box>
-        ) : null}
-        {snapshot.items.map(item => renderRow(item, availableWidth))}
-      </box>
+      <text fg={fg} wrapMode="none" truncate flexShrink={1} minWidth={0}>
+        {val || "●"}
+      </text>
     );
   });
 
   return (
-    <box
-      flexDirection="column"
-      onSizeChange={function (this: { width: number }) {
-        if (this.width > 0 && this.width !== width()) setWidth(this.width);
-      }}
-    >
-      {content as unknown as JSX.Element}
+    <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
+      {labelNode as unknown as JSX.Element}
+      {valueNode as unknown as JSX.Element}
     </box>
   );
 }
 
+function GrootSidebarSection(props: {
+  context: Plugin.Context;
+  store: ReturnType<typeof createWidgetStore>;
+}) {
+  const theme = props.context.theme;
+
+  const offlineNode = createMemo(() => {
+    const status = props.store.connected();
+    if (status !== false) return null;
+    return (
+      <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
+        <text fg={theme.text.base} wrapMode="none" flexShrink={0}>
+          GROOT
+        </text>
+        <text fg={theme.text.feedback.warning.base} wrapMode="none" truncate flexShrink={1} minWidth={0}>
+          offline
+        </text>
+      </box>
+    );
+  });
+
+  const rowsNode = createMemo(() => {
+    const status = props.store.connected();
+    const orderedKeys = props.store.keys();
+    if (status === null) return null;
+    if (status && orderedKeys.length === 0) return null;
+
+    return (
+      <box flexDirection="column" minWidth={0}>
+        {offlineNode as unknown as JSX.Element}
+        {orderedKeys.map((key: string) => {
+          const row = props.store.getRow(key);
+          return row ? <GrootSidebarRow context={props.context} row={row} /> : null;
+        })}
+      </box>
+    );
+  });
+
+  return <box flexDirection="column" minWidth={0}>{rowsNode as unknown as JSX.Element}</box>;
+}
+
+export { createWidgetStore };
+export type { WidgetItem };
+
 export default Plugin.define({
   id: "groot",
   setup(context) {
-    const [state, setState] = createSignal<WidgetStatePayload | null>(null);
+    const store = createWidgetStore();
     const rpc = context.client.rpc(GrootWidgetRpc);
     let disposed = false;
     let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -148,12 +163,12 @@ export default Plugin.define({
       try {
         const result = await rpc.snapshot({});
         if (!disposed && isStatePayload(result)) {
-          setState(result);
+          store.apply(result);
         }
       } catch (error) {
         if (!disposed) {
-          setState(prev => (prev ? { ...prev, connected: false } : null));
-          if (state() === null && retryAttempt < 3) {
+          store.markOffline();
+          if (store.connected() === null && retryAttempt < 3) {
             initRetryTimer = setTimeout(() => {
               void syncSnapshot(false, retryAttempt + 1);
             }, 400 * (retryAttempt + 1));
@@ -186,13 +201,13 @@ export default Plugin.define({
 
     const disposeSlot = context.ui.slot({
       append: "sidebar.content",
-      render: () => <GrootSidebarSection context={context} state={state} />,
+      render: () => <GrootSidebarSection context={context} store={store} />,
     });
 
     void syncSnapshot();
     const unsubscribe = rpc.events.on("updated", event => {
       if (!disposed && isStatePayload(event?.data)) {
-        setState(event.data);
+        store.apply(event.data);
       }
     });
     const timer = setInterval(() => {
