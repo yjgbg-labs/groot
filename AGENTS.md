@@ -28,7 +28,7 @@
 
 - 正常构建和部署操作统一通过 `mise run <task>` 执行，JDK 由 `mise exec java@temurin-<version> -- <command>` 选择。
 - Kubernetes YAML 固定放在项目根目录的 `./k8s`。
-- 禁止使用 `kubectl apply` 绕过 `groot k8s` 的资源跟踪。
+- 禁止使用 `kubectl apply` 绕过 `groot kube`（`kube.app`）的资源跟踪。
 
 ## 代码修改工作流（MANDATORY）
 
