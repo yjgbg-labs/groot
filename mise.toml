@@ -10,64 +10,6 @@ export CHROME_TEST=1
 mise exec "java@$JDK_VERSION" -- scala-cli test server/project.scala server/src --jvm system --server=false --test-only groot.chrome.ChromeSuite
 '''
 
-[tasks.widget-windows-test]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/windows.ts test
-'''
-
-[tasks.widget-windows-build]
-depends = ["widget-windows-test"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/windows.ts build
-'''
-
-[tasks.widget-windows-deploy]
-depends = ["widget-windows-build"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/windows.ts deploy
-'''
-
-[tasks.widget-test]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/macos.ts test
-'''
-
-[tasks.widget-build]
-depends = ["widget-test"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/macos.ts build
-'''
-
-[tasks.widget-deploy]
-depends = ["widget-build"]
-run = '''
-set -eu
-set -a
-. ./config.env
-set +a
-bun widget/scripts/macos.ts deploy
-'''
-
 [tasks.server-test]
 run = '''
 set -eu
@@ -215,18 +157,48 @@ if [ "${INSTALL_ONLY:-0}" != 1 ]; then
   bun test plugins/opencode/test
 fi
 test -s plugins/opencode/dist/index.js
+test -s plugins/opencode/src/tui.tsx
+test -s plugins/opencode/src/rpc.ts
 [ "${CHECK_ONLY:-0}" != 1 ] || exit 0
-target="$OPENCODE_PLUGIN_DIR/groot.ts"
+target="$OPENCODE_PLUGIN_DIR/groot"
+legacy="$OPENCODE_PLUGIN_DIR/groot.ts"
+if [ -e "$legacy" ]; then
+  grep -q 'Managed by groot-http deployment' "$legacy" || { echo "Unmanaged plugin: $legacy" >&2; exit 1; }
+fi
 if [ -e "$target" ]; then
-  grep -q 'Managed by groot-http deployment' "$target" || { echo "Unmanaged plugin: $target" >&2; exit 1; }
+  if [ ! -d "$target" ] || [ ! -f "$target/index.js" ] || ! grep -q 'Managed by groot-http deployment' "$target/index.js"; then
+    echo "Unmanaged plugin: $target" >&2
+    exit 1
+  fi
 fi
 mkdir -p "$OPENCODE_PLUGIN_DIR"
 stage=$(mktemp -d "$OPENCODE_PLUGIN_DIR/.install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
-printf '// Managed by groot-http deployment\n' > "$stage/groot.ts"
-cat plugins/opencode/dist/index.js >> "$stage/groot.ts"
-chmod 644 "$stage/groot.ts"
-mv -Tf "$stage/groot.ts" "$target"
+mkdir -p "$stage/groot"
+cat > "$stage/groot/package.json" <<'EOF'
+{
+  "name": "opencode-groot-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./tui": "./tui.tsx",
+    "./rpc": "./rpc.ts"
+  }
+}
+EOF
+printf '// Managed by groot-http deployment\n' > "$stage/groot/index.js"
+cat plugins/opencode/dist/index.js >> "$stage/groot/index.js"
+printf '// Managed by groot-http deployment\n' > "$stage/groot/tui.tsx"
+cat plugins/opencode/src/tui.tsx >> "$stage/groot/tui.tsx"
+printf '// Managed by groot-http deployment\n' > "$stage/groot/rpc.ts"
+cat plugins/opencode/src/rpc.ts >> "$stage/groot/rpc.ts"
+chmod 644 "$stage/groot/package.json" "$stage/groot/index.js" "$stage/groot/tui.tsx" "$stage/groot/rpc.ts"
+if [ -d "$target" ]; then
+  mv "$target" "$stage/old-groot"
+fi
+mv "$stage/groot" "$target"
+rm -f "$legacy"
 printf 'Installed OpenCode plugin %s\n' "$target"
 '''
 

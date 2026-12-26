@@ -33,27 +33,11 @@ case class WidgetUpdate(
 case class WidgetItem(key: String, label: String, value: Option[String], color: WidgetColor,
     order: Int, updatedAt: String) derives JsonModel
 
-@contract[WidgetSettings](
-  s => s.x.isDefined == s.y.isDefined && s.rowHeight >= math.max(24, s.fontSize + 8),
-  "x and y must be supplied together, and rowHeight must be at least max(24, fontSize + 8)"
-)
-case class WidgetSettings(
-    @range(-65536, 65536) x: Option[Int] = None,
-    @range(-65536, 65536) y: Option[Int] = None,
-    @range(240, 1600) width: Int = 440,
-    topMost: Boolean = true,
-    @minDouble(0.2) @maxDouble(1.0) opacity: Double = 0.96,
-    @range(8, 32) fontSize: Int = 14,
-    @range(24, 120) rowHeight: Int = 40
-) derives JsonModel, Validator
-
-case class WidgetSnapshot(revision: String, serverTime: String, items: Vector[WidgetItem],
-    settings: WidgetSettings) derives JsonModel
+case class WidgetSnapshot(revision: String, serverTime: String, items: Vector[WidgetItem]) derives JsonModel
 
 private[widget] case class WidgetState(
     @nonNegative revision: Long = 0,
-    items: Vector[WidgetItem] = Vector.empty,
-    settings: WidgetSettings = WidgetSettings()
+    items: Vector[WidgetItem] = Vector.empty
 ) derives JsonModel, Validator
 
 case class InvalidWidget(message: String) extends RuntimeException(message)

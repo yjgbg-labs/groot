@@ -21,14 +21,12 @@ class WidgetSuite extends CatsEffectSuite:
   })
   private def snapshot(service: WidgetService): IO[WidgetSnapshot] = service.subscribe.take(1).compile.lastOrError.timeout(3.seconds)
 
-  test("items and complete settings survive reopening; order, normalization and delete are deterministic") {
+  test("items survive reopening and legacy settings in KV are ignored; order, normalization and delete are deterministic") {
     temporary.use { home =>
-      val settings = WidgetSettings(Some(-100), Some(80), width = 320, topMost = false)
       for
         before <- WidgetService.resource(home).use { service => for
           _ <- service.set(WidgetUpdate("z", " 状态 ", Some("  "), WidgetColor.yellow, 10))
           _ <- service.set(WidgetUpdate("a", "下载", Some("完成"), order = -1))
-          _ <- service.writeConfig(settings)
           absent <- service.delete("absent")
           _ = assertEquals(absent, false)
           current <- snapshot(service)
@@ -36,15 +34,22 @@ class WidgetSuite extends CatsEffectSuite:
         after <- WidgetService.resource(home).use { service => for
           loaded <- snapshot(service)
           _ = assertEquals(loaded.copy(serverTime = before.serverTime), before)
-          _ = assertEquals(loaded.revision, "3")
+          _ = assertEquals(loaded.revision, "2")
           _ = assertEquals(loaded.items.map(_.key), Vector("a", "z"))
           _ = assertEquals(loaded.items.last.value, None)
           removed <- service.delete("a")
           _ = assert(removed)
           current <- snapshot(service)
         yield current }
-        _ = assertEquals(after.revision, "4")
+        _ = assertEquals(after.revision, "3")
         _ = assertEquals(after.items.map(_.key), Vector("z"))
+        _ <- groot.core.kv.KvService.forHome(home).set(
+          WidgetService.StateKey,
+          """{"revision":9,"items":[{"key":"legacy","label":"旧数据","value":"OK","color":"green","order":1,"updatedAt":"2026-12-25T00:00:00Z"}],"settings":{"x":100,"y":200,"width":440,"topMost":true,"opacity":1.0,"fontSize":15,"rowHeight":40}}"""
+        )
+        migrated <- WidgetService.resource(home).use(snapshot)
+        _ = assertEquals(migrated.revision, "9")
+        _ = assertEquals(migrated.items.map(_.key), Vector("legacy"))
       yield ()
     }
   }
@@ -69,9 +74,6 @@ class WidgetSuite extends CatsEffectSuite:
         WidgetUpdate("valid", "🙂" * 25), WidgetUpdate("valid", "a", Some("x" * 40)),
         WidgetUpdate("valid", "a\nb")).traverse(service.set(_).attempt)
       _ = assert(invalid.forall(_.swap.toOption.exists(_.isInstanceOf[InvalidWidget])))
-      configErrors <- List(WidgetSettings(x = Some(0)), WidgetSettings(width = 1), WidgetSettings(opacity = Double.NaN),
-        WidgetSettings(fontSize = 32, rowHeight = 24)).traverse(service.writeConfig(_).attempt)
-      _ = assert(configErrors.forall(_.isLeft))
       unchanged <- snapshot(service)
       _ = assertEquals(unchanged.revision, initial.revision)
       _ <- (1 until WidgetService.maxItems).toList.traverse_(i => service.set(WidgetUpdate(s"key-$i", "x")))
@@ -130,24 +132,23 @@ class WidgetSuite extends CatsEffectSuite:
     yield () })
   }
 
-  test("ordinary body-only SDK commands, complete config replacement and CLI-only SSE declaration") {
+  test("ordinary body-only SDK commands and CLI-only SSE declaration") {
     temporary.use(home => WidgetService.resource(home).use { service =>
       val app = httpApp { WidgetModule.routes(service) }
       val sdk = GraalCommandSdk(app)
       assert(!sdk.commands.contains("widget.subscribe"))
+      assert(!sdk.commands.contains("widget.config.read"))
+      assert(!sdk.commands.contains("widget.config.write"))
       assertEquals(app.endpoints.find(_.path == "/widget/subscribe").get.exposedOn, Set(cli))
       for
         set <- sdk.call("widget.set", Json.obj("key" -> Json.fromString("test"), "label" -> Json.fromString("测试")))
         _ = assertEquals(set.hcursor.get[Int]("status"), Right(200))
-        _ <- sdk.call("widget.config.write", Json.obj("width" -> Json.fromInt(300), "topMost" -> Json.False))
-        _ <- sdk.call("widget.config.write", Json.obj())
-        config <- service.config
-        _ = assertEquals(config, WidgetSettings())
         response <- app.httpApp(Request[IO](Method.GET, Uri.unsafeFromString("/widget/subscribe")))
         line <- response.body.through(fs2.text.utf8.decode).through(fs2.text.lines).take(1).compile.lastOrError.timeout(3.seconds)
         _ = assertEquals(response.status, Status.Ok)
         value = io.circe.parser.parse(line.stripPrefix("data: ")).toOption.get
-        _ = assertEquals(value.hcursor.get[String]("revision"), Right("3"))
+        _ = assertEquals(value.hcursor.get[String]("revision"), Right("1"))
+        _ = assert(!value.noSpaces.contains("settings"))
         _ = assert(!value.noSpaces.contains("ttl"))
       yield ()
     })
