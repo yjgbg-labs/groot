@@ -215,7 +215,7 @@ test("TUI plugin measures CJK/emoji widths and registers sidebar.content slot, c
   let unsubscribed = false;
   let layerFactory: (() => any) | undefined;
   let eventListener: ((event: any) => void) | undefined;
-  const viewState = { open: true };
+  let snapshotCalls = 0;
 
   const rgba = "#ffffff" as any;
   const cleanup = tuiPlugin.setup({
@@ -230,17 +230,6 @@ test("TUI plugin measures CJK/emoji widths and registers sidebar.content slot, c
           error: { base: rgba, muted: rgba },
           info: { base: rgba, muted: rgba },
         },
-      },
-    },
-    storage: {
-      store: (_key: string, opts: { initial: { open: boolean } }) => {
-        viewState.open = opts.initial.open;
-        return [
-          viewState,
-          async (mutate: (draft: { open: boolean }) => void) => {
-            mutate(viewState);
-          },
-        ] as const;
       },
     },
     keymap: {
@@ -261,12 +250,15 @@ test("TUI plugin measures CJK/emoji widths and registers sidebar.content slot, c
       rpc: (def: any) => {
         expect(def.id).toBe("groot");
         return {
-          snapshot: async () => ({
-            connected: true,
-            revision: "1",
-            serverTime: "2026-12-26T00:00:00Z",
-            items: [{ key: "sys", label: "COVID19", value: "6%/41C", color: "green", order: 1, updatedAt: "t" }],
-          }),
+          snapshot: async () => {
+            snapshotCalls++;
+            return {
+              connected: true,
+              revision: "1",
+              serverTime: "2026-12-26T00:00:00Z",
+              items: [{ key: "sys", label: "COVID19", value: "6%/41C", color: "green", order: 1, updatedAt: "t" }],
+            };
+          },
           events: {
             on: (name: string, handler: (ev: any) => void) => {
               expect(name).toBe("updated");
@@ -281,16 +273,14 @@ test("TUI plugin measures CJK/emoji widths and registers sidebar.content slot, c
     },
   } as unknown as TuiPlugin.Context);
 
-  expect(slotClaim.prepend).toBe("sidebar.content");
+  expect(slotClaim.append).toBe("sidebar.content");
   expect(typeof slotClaim.render).toBe("function");
   expect(layerFactory).toBeDefined();
   const layer = layerFactory!();
-  expect(layer.commands.map((c: any) => c.id)).toEqual(["groot.widget.toggle", "groot.widget.refresh"]);
+  expect(layer.commands.map((c: any) => c.id)).toEqual(["groot.widget.refresh"]);
 
   await layer.commands[0].run();
-  expect(viewState.open).toBe(false);
-  await layer.commands[0].run();
-  expect(viewState.open).toBe(true);
+  expect(snapshotCalls).toBeGreaterThanOrEqual(2);
 
   expect(eventListener).toBeDefined();
   eventListener!({

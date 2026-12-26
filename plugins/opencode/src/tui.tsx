@@ -4,7 +4,7 @@ import type { JSX } from "@opentui/solid";
 import { createMemo, createSignal } from "solid-js";
 import { GrootWidgetRpc, type WidgetColor, type WidgetItem, type WidgetStatePayload } from "./rpc";
 
-const DEFAULT_SIDEBAR_WIDTH = 37;
+const DEFAULT_SIDEBAR_WIDTH = 38;
 
 function codePointWidth(code: number): number {
   if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0;
@@ -49,69 +49,37 @@ function isStatePayload(raw: unknown): raw is WidgetStatePayload {
 function GrootSidebarSection(props: {
   context: Plugin.Context;
   state: () => WidgetStatePayload | null;
-  view: { readonly open: boolean };
-  toggle: () => void;
 }) {
   const [width, setWidth] = createSignal(DEFAULT_SIDEBAR_WIDTH);
   const theme = props.context.theme;
 
-  const dotFg = (color: WidgetColor) => {
+  const itemFg = (color: WidgetColor) => {
     if (color === "red") return theme.text.feedback.error.base;
     if (color === "yellow") return theme.text.feedback.warning.base;
     return theme.text.feedback.success.base;
   };
 
-  const valueFg = (color: WidgetColor) => {
-    if (color === "red") return theme.text.feedback.error.base;
-    if (color === "yellow") return theme.text.feedback.warning.base;
-    return theme.text.muted;
-  };
-
-  const renderLamps = (active: WidgetColor) => (
-    <box flexDirection="row" gap={1} flexShrink={0}>
-      <text fg={active === "red" ? theme.text.feedback.error.base : theme.text.muted}>
-        {active === "red" ? "●" : "○"}
-      </text>
-      <text fg={active === "yellow" ? theme.text.feedback.warning.base : theme.text.muted}>
-        {active === "yellow" ? "●" : "○"}
-      </text>
-      <text fg={active === "green" ? theme.text.feedback.success.base : theme.text.muted}>
-        {active === "green" ? "●" : "○"}
-      </text>
-    </box>
-  );
-
   const renderRow = (item: WidgetItem, availableWidth: number) => {
+    const fg = itemFg(item.color);
     const textValue = item.value?.trim() || "";
     if (!textValue) {
       return (
-        <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
-          <box flexDirection="row" gap={1} minWidth={0} flexShrink={1}>
-            <text fg={dotFg(item.color)} flexShrink={0}>
-              •
-            </text>
-            <text fg={theme.text.base} wrapMode="none" truncate minWidth={0}>
-              <b>{item.label}</b>
-            </text>
-          </box>
-          {renderLamps(item.color)}
+        <box flexDirection="row" minWidth={0}>
+          <text fg={fg} wrapMode="none" truncate minWidth={0}>
+            <b>{item.label}</b>
+          </text>
         </box>
       );
     }
 
-    const singleLineCells = 2 + cellWidth(item.label) + 1 + cellWidth(textValue);
+    const singleLineCells = cellWidth(item.label) + 1 + cellWidth(textValue);
     if (singleLineCells <= availableWidth) {
       return (
         <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
-          <box flexDirection="row" gap={1} flexShrink={0}>
-            <text fg={dotFg(item.color)} flexShrink={0}>
-              •
-            </text>
-            <text fg={theme.text.base} wrapMode="none">
-              <b>{item.label}</b>
-            </text>
-          </box>
-          <text fg={valueFg(item.color)} wrapMode="none" flexShrink={0}>
+          <text fg={fg} wrapMode="none" flexShrink={0}>
+            <b>{item.label}</b>
+          </text>
+          <text fg={fg} wrapMode="none" flexShrink={0}>
             {textValue}
           </text>
         </box>
@@ -120,16 +88,11 @@ function GrootSidebarSection(props: {
 
     return (
       <box flexDirection="column" minWidth={0}>
-        <box flexDirection="row" gap={1} minWidth={0}>
-          <text fg={dotFg(item.color)} flexShrink={0}>
-            •
-          </text>
-          <text fg={theme.text.base} wrapMode="none" truncate minWidth={0}>
-            <b>{item.label}</b>
-          </text>
-        </box>
-        <box paddingLeft={2} minWidth={0}>
-          <text fg={valueFg(item.color)} wrapMode="none" truncate minWidth={0}>
+        <text fg={fg} wrapMode="none" truncate minWidth={0}>
+          <b>{item.label}</b>
+        </text>
+        <box flexDirection="row" justifyContent="flex-end" minWidth={0}>
+          <text fg={fg} wrapMode="none" truncate minWidth={0}>
             {textValue}
           </text>
         </box>
@@ -142,55 +105,21 @@ function GrootSidebarSection(props: {
     if (!snapshot) return null;
     if (snapshot.connected && snapshot.items.length === 0) return null;
 
-    const isOpen = props.view.open;
     const availableWidth = width();
-    const reds = snapshot.items.filter(i => i.color === "red").length;
-    const yellows = snapshot.items.filter(i => i.color === "yellow").length;
-    const greens = snapshot.items.length - reds - yellows;
-    const summaryParts: string[] = [];
-    if (greens > 0) summaryParts.push(`${greens} ok`);
-    if (yellows > 0) summaryParts.push(`${yellows} warn`);
-    if (reds > 0) summaryParts.push(`${reds} err`);
-    const summaryText = summaryParts.join(", ") || "0";
-    const summaryColor =
-      reds > 0
-        ? theme.text.feedback.error.base
-        : yellows > 0
-          ? theme.text.feedback.warning.base
-          : theme.text.muted;
 
     return (
       <box flexDirection="column">
-        <box
-          flexDirection="row"
-          justifyContent="space-between"
-          gap={1}
-          onMouseDown={() => props.toggle()}
-        >
-          <box flexDirection="row" gap={1} minWidth={0}>
-            <text fg={theme.text.base} flexShrink={0}>
-              {isOpen ? "▼" : "▶"}
+        {!snapshot.connected ? (
+          <box flexDirection="row" justifyContent="space-between" gap={1} minWidth={0}>
+            <text fg={theme.text.feedback.warning.base} wrapMode="none" flexShrink={0}>
+              <b>GROOT</b>
             </text>
-            <text fg={theme.text.base} flexShrink={0}>
-              <b>Groot</b>
-            </text>
-            {!isOpen && snapshot.items.length > 0 ? (
-              <text fg={summaryColor} wrapMode="none" truncate>
-                {`(${summaryText})`}
-              </text>
-            ) : null}
-          </box>
-          {!snapshot.connected ? (
-            <text fg={theme.text.feedback.warning.base} flexShrink={0}>
+            <text fg={theme.text.feedback.warning.base} wrapMode="none" flexShrink={0}>
               offline
             </text>
-          ) : null}
-        </box>
-        {isOpen && snapshot.items.length > 0 ? (
-          <box flexDirection="column">
-            {snapshot.items.map(item => renderRow(item, availableWidth))}
           </box>
         ) : null}
+        {snapshot.items.map(item => renderRow(item, availableWidth))}
       </box>
     );
   });
@@ -210,19 +139,9 @@ function GrootSidebarSection(props: {
 export default Plugin.define({
   id: "groot",
   setup(context) {
-    const [view, updateView] = context.storage.store("widget", {
-      initial: { open: true },
-    });
     const [state, setState] = createSignal<WidgetStatePayload | null>(null);
     const rpc = context.client.rpc(GrootWidgetRpc);
     let disposed = false;
-
-    const toggle = () => {
-      void updateView(draft => {
-        draft.open = !draft.open;
-      }).catch(() => {});
-    };
-
     let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
     const syncSnapshot = async (notifyOnError = false, retryAttempt = 0) => {
@@ -254,14 +173,6 @@ export default Plugin.define({
       mode: "global",
       commands: [
         {
-          id: "groot.widget.toggle",
-          title: "Toggle Groot sidebar status",
-          group: "Groot",
-          palette: true,
-          slash: { name: "groot" },
-          run: () => toggle(),
-        },
-        {
           id: "groot.widget.refresh",
           title: "Refresh Groot sidebar status",
           group: "Groot",
@@ -274,15 +185,8 @@ export default Plugin.define({
     }));
 
     const disposeSlot = context.ui.slot({
-      prepend: "sidebar.content",
-      render: () => (
-        <GrootSidebarSection
-          context={context}
-          state={state}
-          view={view}
-          toggle={toggle}
-        />
-      ),
+      append: "sidebar.content",
+      render: () => <GrootSidebarSection context={context} state={state} />,
     });
 
     void syncSnapshot();
