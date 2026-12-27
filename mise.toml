@@ -75,7 +75,6 @@ Environment=MISE_EXEC_AUTO_INSTALL=false
 Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=$(printf '%s' "$env_file" | sed 's/%/%%/g')
 ExecStart=$java_exec -jar $(exec_quote "$target")
-CPUQuota=100%
 UMask=0077
 Restart=on-failure
 RestartSec=3

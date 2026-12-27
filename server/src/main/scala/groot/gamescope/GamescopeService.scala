@@ -170,7 +170,7 @@ final class GamescopeService private (
     val winClass = GamescopeValidation.windowClassFor(req.name)
     val cmd = buildCommandArgs(cfg.binary.trim, req, outW, outH, hideMs)
 
-    val pb = new ProcessBuilder().redirectErrorStream(true)
+    val pb = new ProcessBuilder(cmd.asJava).redirectErrorStream(true)
     cwdOpt.foreach(p => pb.directory(p.toFile))
     val env = pb.environment()
 
@@ -189,7 +189,6 @@ final class GamescopeService private (
     env.put("SDL_VIDEO_X11_WMCLASS", winClass)
     env.put("GROOT_WINDOW_CLASS", winClass)
     env.put("GROOT_GAMESCOPE_NAME", req.name)
-    pb.command(SwayIpc.wrapSystemdUserScope(cmd, env).asJava)
 
     val proc =
       try pb.start()

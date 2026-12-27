@@ -354,7 +354,7 @@ private[chrome] object ChromeStore:
         })).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure chrome.display/chrome.waylandDisplay in application.conf"))
       env.put(if chosen._1 == "wayland" then "WAYLAND_DISPLAY" else "DISPLAY", chosen._2)
       val headedCmd = Vector(executable, s"--ozone-platform=${chosen._1}") ++ baseArgs
-      builder.command(groot.sway.SwayIpc.wrapSystemdUserScope(headedCmd, env).asJava)
+      builder.command(headedCmd.asJava)
     else
       builder.command((executable +: baseArgs).asJava)
     val process = builder.start()
