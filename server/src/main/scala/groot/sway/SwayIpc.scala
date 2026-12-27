@@ -115,6 +115,32 @@ private[groot] object SwayIpc:
         else None
       }
 
+  /** Place heavy GUI/game child processes into their own transient `systemd --user` scope (`app.slice`)
+    * so they do not inherit `groot-http.service`'s `CPUQuota=100%` single-core throttle.
+    * `systemd-run --scope` moves its own PID into the transient scope and `exec`s the target binary in-place,
+    * preserving PID, stdio pipes and ProcessHandle lifecycle.
+    */
+  def wrapSystemdUserScope(cmd: Vector[String], env: java.util.Map[String, String]): Vector[String] =
+    val isLinux = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux")
+    val systemdRun = Path.of("/usr/bin/systemd-run")
+    if !isLinux || !Files.isExecutable(systemdRun) then cmd
+    else
+      resolveRuntimeDir().filter(dir => Files.exists(dir.resolve("bus"))) match
+        case Some(dir) =>
+          if !env.containsKey("XDG_RUNTIME_DIR") then env.put("XDG_RUNTIME_DIR", dir.toString)
+          if !env.containsKey("DBUS_SESSION_BUS_ADDRESS") then
+            env.put("DBUS_SESSION_BUS_ADDRESS", s"unix:path=${dir.resolve("bus")}")
+          Vector(
+            systemdRun.toString,
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--expand-environment=no",
+            "--"
+          ) ++ cmd
+        case None => cmd
+
   private def openChannel(socketPath: Path): Resource[IO, SocketChannel] =
     Resource.make(IO.blocking {
       if !Files.exists(socketPath) then

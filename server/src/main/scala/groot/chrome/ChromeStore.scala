@@ -328,12 +328,12 @@ private[chrome] object ChromeStore:
           if state.extraArgs.contains("--disable-backgrounding-occluded-windows") then Vector.empty
           else Vector("--disable-backgrounding-occluded-windows")
         classArg ++ occludedArg
-    val args = Vector(executable, s"--user-data-dir=$profile", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+    val baseArgs = Vector(s"--user-data-dir=$profile", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
       "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble", "--window-size=1280,800") ++
       sandboxArg ++ headedDefaults ++
       (if state.headless then Vector("--headless=new") else if state.kiosk then Vector("--kiosk") else Vector.empty) ++
       state.extraArgs ++ Vector("about:blank")
-    val builder = new ProcessBuilder(new java.util.ArrayList(args.asJava)).redirectErrorStream(true)
+    val builder = new ProcessBuilder().redirectErrorStream(true)
       .redirectOutput(ProcessBuilder.Redirect.appendTo(store.directory(state.instanceName).resolve("chrome.log").toFile))
     if !state.headless then
       val env = builder.environment()
@@ -353,7 +353,10 @@ private[chrome] object ChromeStore:
           else None
         })).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure chrome.display/chrome.waylandDisplay in application.conf"))
       env.put(if chosen._1 == "wayland" then "WAYLAND_DISPLAY" else "DISPLAY", chosen._2)
-      builder.command().add(1, s"--ozone-platform=${chosen._1}")
+      val headedCmd = Vector(executable, s"--ozone-platform=${chosen._1}") ++ baseArgs
+      builder.command(groot.sway.SwayIpc.wrapSystemdUserScope(headedCmd, env).asJava)
+    else
+      builder.command((executable +: baseArgs).asJava)
     val process = builder.start()
     process.getOutputStream.close()
     process.toHandle

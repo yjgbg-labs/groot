@@ -308,7 +308,9 @@ object SwayService:
   private def destParent(p: Path): Path = p.getParent
 
   private def isStageWindow(w: SwayWindow, stageWs: String, outputs: Vector[SwayOutput]): Boolean =
-    w.workspace == stageWs || (w.floating && w.sticky && outputs.exists(_.currentWorkspace.contains(stageWs)))
+    val activeWorkspaces = outputs.filter(_.active).flatMap(_.currentWorkspace).toSet
+    val onActiveWorkspace = if activeWorkspaces.nonEmpty then activeWorkspaces.contains(w.workspace) else w.workspace == stageWs
+    onActiveWorkspace || (w.floating && w.sticky && w.output != "__i3")
 
   private def moveBackstageCmd(conId: Long, backstageWs: String): String =
     s"[con_id=$conId] fullscreen disable, sticky disable, floating disable, move container to workspace ${swayQuote(backstageWs)}"
