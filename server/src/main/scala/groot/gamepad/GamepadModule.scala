@@ -10,7 +10,7 @@ import groot.{GrootModule, ServerContext}
 
 object GamepadModule extends GrootModule[GamepadService, GamepadConfig]("gamepad", GamepadConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, GamepadConfig]): Resource[IO, GamepadService] =
-    GamepadService.resource(ctx.kv, ctx.graaljs, cfg.get)
+    GamepadService.resource(ctx.kv, ctx.graaljs, cfg.get, streams = ctx.streams)
 
   override def routes(service: GamepadService): CommandsScope ?=> Unit = commands("gamepad") {
     description("Non-grabbing Linux evdev gamepad button-chord and charging-dock triggers with cached GraalJS handlers (zero interference with in-game controller input)")

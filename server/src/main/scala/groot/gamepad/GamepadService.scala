@@ -5,6 +5,7 @@ import cats.effect.std.{Dispatcher, Mutex, Supervisor}
 import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.Contracts
+import groot.BlockingStreamPool
 import groot.core.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
 import groot.core.kv.KvService
 import io.circe.Json
@@ -38,6 +39,7 @@ final class GamepadService private (
     supervisor: Supervisor[IO],
     dispatcher: Dispatcher[IO],
     scheduler: ScheduledExecutorService,
+    streams: BlockingStreamPool,
     opener: EvdevStreamOpener
 ):
   import GamepadService.*
@@ -394,7 +396,7 @@ final class GamepadService private (
   }
 
   private def startDevicePump(dev: OpenDevice, sysUsbRoot: Path): Unit =
-    Thread.ofVirtual().name(s"groot-gamepad-${dev.eventName}").start(() => {
+    val _ = streams.submit(s"gamepad-${dev.eventName}") {
       val buf = new Array[Byte](24 * 16)
       var pendingBytes = 0
       try
@@ -418,7 +420,7 @@ final class GamepadService private (
             if openDevices.isEmpty then
               handleAllDisconnected(dev.name, dev.path.toString, sysUsbRoot)
           }
-    })
+    }
 
   private def handleAllDisconnected(lastName: String, lastPath: String, sysUsbRoot: Path): Unit =
     chordEngine.resetInputs()
@@ -641,7 +643,8 @@ object GamepadService:
       kv: KvService,
       graaljs: GraalManager,
       config: IO[GamepadConfig] = IO.pure(GamepadConfig()),
-      opener: EvdevStreamOpener = EvdevStreamOpener.System
+      opener: EvdevStreamOpener = EvdevStreamOpener.System,
+      streams: BlockingStreamPool = BlockingStreamPool.shared
   ): Resource[IO, GamepadService] =
     for
       mutex <- Resource.eval(Mutex[IO])
@@ -657,6 +660,6 @@ object GamepadService:
         )
       )(ex => IO.blocking { ex.shutdownNow(); () })
       svc <- Resource.make(
-        IO(new GamepadService(kv, graaljs, config, mutex, supervisor, dispatcher, scheduler, opener)).flatTap(_.initialize)
+        IO(new GamepadService(kv, graaljs, config, mutex, supervisor, dispatcher, scheduler, streams, opener)).flatTap(_.initialize)
       )(_.shutdownAll)
     yield svc

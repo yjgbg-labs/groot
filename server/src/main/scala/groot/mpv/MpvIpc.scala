@@ -1,6 +1,7 @@
 package groot.mpv
 
 import cats.effect.IO
+import groot.BlockingStreamPool
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.{BufferedReader, InputStreamReader}
@@ -31,8 +32,8 @@ private[mpv] final class MpvIpcClient private (
 
   def isOpen: Boolean = !closed.get() && channel.isOpen
 
-  private def startReaderLoop(): Unit =
-    Thread.ofVirtual().name(s"groot-mpv-ipc-$instanceName").start(() => {
+  private def startReaderLoop(streams: BlockingStreamPool): Unit =
+    val _ = streams.submit(s"mpv-ipc-$instanceName") {
       try
         val reader = new BufferedReader(new InputStreamReader(Channels.newInputStream(channel), UTF_8))
         var line = reader.readLine()
@@ -42,7 +43,7 @@ private[mpv] final class MpvIpcClient private (
           line = reader.readLine()
       catch case _: Throwable => ()
       finally close()
-    })
+    }
 
   private def handleLine(rawLine: String): Unit =
     parse(rawLine) match
@@ -166,6 +167,7 @@ private[mpv] object MpvIpcClient:
       socketPath: Path,
       onExit: IO[Unit],
       timeout: FiniteDuration,
+      streams: BlockingStreamPool,
       onEvent: MpvInstanceEvent => Unit
   ): IO[MpvIpcClient] =
     def tryOpen: IO[SocketChannel] = IO.blocking {
@@ -193,7 +195,7 @@ private[mpv] object MpvIpcClient:
       case Right(ch) =>
         IO.blocking {
           val client = new MpvIpcClient(instanceName, socketPath, ch, onEvent)
-          client.startReaderLoop()
+          client.startReaderLoop(streams)
           client.observeDefaultProperties()
           client
         }

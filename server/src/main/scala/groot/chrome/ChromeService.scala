@@ -22,12 +22,14 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
     .liftTo[IO](ChromeFailure("chrome_not_found", s"Unknown instance: $name")))
   private def save(e: Entry, state: SavedInstance): IO[Unit] = store.save(state) *> IO { e.state = state }
   private def process(e: Entry): Option[ProcessHandle] =
-    e.running.map(_._1.process).filter(_.isAlive).orElse(store.owned(e.state))
+    val st = e.state
+    e.running.map(_._1.process).filter(_.isAlive).orElse(store.owned(st))
   private def info(e: Entry): ChromeInstance =
-    val handle = process(e)
-    ChromeInstance(e.state.instanceName, if handle.nonEmpty then "running" else "stopped",
-      e.state.kiosk, e.state.headless, handle.map(_.pid()), store.profile(e.state.instanceName).toString,
-      e.state.extraArgs, ChromeStore.effectiveWindowClass(e.state))
+    val st = e.state
+    val handle = e.running.map(_._1.process).filter(_.isAlive).orElse(store.owned(st))
+    ChromeInstance(st.instanceName, if handle.nonEmpty then "running" else "stopped",
+      st.kiosk, st.headless, handle.map(_.pid()), store.profile(st.instanceName).toString,
+      st.extraArgs, ChromeStore.effectiveWindowClass(st))
 
   private def connect(name: String, process: ProcessHandle): Resource[IO, Live] = for
     endpoint <- Resource.eval(store.endpoint(name, process))
@@ -53,9 +55,8 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
     e.gate.permit.use(_ => live(e).flatMap(value => f(e, value)))
   }
 
-  def list: IO[Vector[ChromeInstance]] = entries.get.flatMap(_.values.toVector.traverse { e =>
-    e.gate.permit.use(_ => IO.blocking(info(e)))
-  }).map(_.sortBy(_.instanceName))
+  def list: IO[Vector[ChromeInstance]] =
+    entries.get.flatMap(_.values.toVector.traverse(e => IO.blocking(info(e)))).map(_.sortBy(_.instanceName))
 
   def start(name: String, kiosk: Boolean, headless: Boolean, extraArgs: Vector[String] = Vector.empty): IO[ChromeInstance] =
     IO {
@@ -173,8 +174,8 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
   private def close: IO[Unit] = entries.get.flatMap(_.values.toVector.parTraverse_(e => e.gate.permit.use(_ => stopEntry(e)).attempt.void))
 
 object ChromeService:
-  private class Entry(var state: SavedInstance, val gate: Semaphore[IO]):
-    var running: Option[(Live, IO[Unit])] = None
+  private class Entry(@volatile var state: SavedInstance, val gate: Semaphore[IO]):
+    @volatile var running: Option[(Live, IO[Unit])] = None
   private class Live(val process: ProcessHandle, val cdp: Cdp):
     val pages = mutable.Map.empty[String, ChromePage]
   def resource(home: Path = null, executable: () => String = () => ChromeStore.binary,

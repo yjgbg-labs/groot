@@ -4,6 +4,7 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
+import groot.BlockingStreamPool
 import groot.sway.{SwayIpc, SwayWindow}
 import io.circe.Json
 import java.io.{BufferedReader, InputStream, InputStreamReader}
@@ -58,6 +59,7 @@ final class MpvService private (
     gate: Semaphore[IO],
     config: IO[MpvConfig],
     launcher: MpvProcessLauncher,
+    streams: BlockingStreamPool,
     listeners: ConcurrentHashMap[String, CopyOnWriteArrayList[MpvInstanceEvent => Unit]]
 ):
   import MpvService.*
@@ -333,13 +335,14 @@ final class MpvService private (
       startedAt = Instant.now().toString
       holder = new Array[ManagedInstance](1)
       onExitIO = IO.fromCompletableFuture(IO(procHandle.onExit.copy()))
-      logPump = startLogReader(procHandle.inputStream, cfg.maxLogLines)
+      logPump = startLogReader(req.name, procHandle.inputStream, cfg.maxLogLines, streams)
       ipcClient <- MpvIpcClient
         .connect(
           instanceName = req.name,
           socketPath = sockPath,
           onExit = onExitIO,
           timeout = ipcTimeout,
+          streams = streams,
           onEvent = ev => {
             val inst = holder(0)
             if inst != null then inst.applyEvent(ev)
@@ -528,7 +531,11 @@ object MpvService:
   private var sharedByHome = Map.empty[Path, SharedHandle]
 
   /** Shared ref-counted MpvService per ServerContext.home so `groot.mpv` and `groot.cast` coordinate directly in-process. */
-  private[groot] def sharedResource(grootHome: Path, config: IO[MpvConfig]): Resource[IO, MpvService] =
+  private[groot] def sharedResource(
+      grootHome: Path,
+      config: IO[MpvConfig],
+      streams: BlockingStreamPool = BlockingStreamPool.shared
+  ): Resource[IO, MpvService] =
     val key = grootHome.toAbsolutePath.normalize()
     Resource.make(
       IO.defer {
@@ -538,7 +545,7 @@ object MpvService:
               sharedByHome = sharedByHome.updated(key, existing.copy(refCount = existing.refCount + 1))
               IO.pure(existing.service)
             case None =>
-              createRaw(key, config, MpvProcessLauncher.System).flatMap { (svc, closeIO) =>
+              createRaw(key, config, MpvProcessLauncher.System, streams).flatMap { (svc, closeIO) =>
                 IO {
                   sharedLock.synchronized {
                     sharedByHome.get(key) match
@@ -575,20 +582,22 @@ object MpvService:
   private[groot] def resource(
       grootHome: Path,
       config: IO[MpvConfig],
-      launcher: MpvProcessLauncher = MpvProcessLauncher.System
+      launcher: MpvProcessLauncher = MpvProcessLauncher.System,
+      streams: BlockingStreamPool = BlockingStreamPool.shared
   ): Resource[IO, MpvService] =
-    Resource.make(createRaw(grootHome, config, launcher))((_, closeIO) => closeIO).map(_._1)
+    Resource.make(createRaw(grootHome, config, launcher, streams))((_, closeIO) => closeIO).map(_._1)
 
   private def createRaw(
       grootHome: Path,
       config: IO[MpvConfig],
-      launcher: MpvProcessLauncher
+      launcher: MpvProcessLauncher,
+      streams: BlockingStreamPool
   ): IO[(MpvService, IO[Unit])] =
     for
       entries <- Ref.of[IO, Map[String, ManagedInstance]](Map.empty)
       gate <- Semaphore[IO](1)
       listeners = new ConcurrentHashMap[String, CopyOnWriteArrayList[MpvInstanceEvent => Unit]]()
-      svc = new MpvService(grootHome, entries, gate, config, launcher, listeners)
+      svc = new MpvService(grootHome, entries, gate, config, launcher, streams, listeners)
     yield (svc, svc.closeAll)
 
   private[mpv] def buildCommandArgs(
@@ -683,9 +692,14 @@ object MpvService:
       buf.iterator().asScala.toVector
     }
 
-  private def startLogReader(in: InputStream, maxLines: Int): RingLogBuffer =
+  private def startLogReader(
+      instanceName: String,
+      in: InputStream,
+      maxLines: Int,
+      streams: BlockingStreamPool
+  ): RingLogBuffer =
     val ring = new RingLogBuffer(maxLines)
-    Thread.ofVirtual().name("groot-mpv-log").start(() => {
+    val _ = streams.submit(s"mpv-log-$instanceName") {
       try
         val reader = new BufferedReader(new InputStreamReader(in, UTF_8))
         var line = reader.readLine()
@@ -693,7 +707,7 @@ object MpvService:
           ring.append(line)
           line = reader.readLine()
       catch case _: Throwable => ()
-    })
+    }
     ring
 
   private final class ManagedInstance(

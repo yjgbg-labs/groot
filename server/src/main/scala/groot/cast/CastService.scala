@@ -1174,7 +1174,7 @@ object CastService:
   def resource(ctx: ServerContext, config: IO[CastConfig]): Resource[IO, CastService] =
     val sway = new SwayService(ctx.home, ctx.config(SwayModule.config))
     for
-      mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config))
+      mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config), ctx.streams)
       svc <- resourceWith(ctx.kv, mpv, CastOrchestratorHooks.live(ctx, sway), config)
     yield svc
 
