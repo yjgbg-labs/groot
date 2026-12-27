@@ -9,7 +9,7 @@ import groot.{GrootModule, ServerContext}
 
 object GamescopeModule extends GrootModule[GamescopeService, GamescopeConfig]("gamescope", GamescopeConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, GamescopeConfig]): Resource[IO, GamescopeService] =
-    GamescopeService.resource(cfg.get)
+    GamescopeService.resource(cfg.get, Some(ctx.home))
 
   override def routes(service: GamescopeService): CommandsScope ?=> Unit = commands("gamescope") {
     description("Run GUI apps and games inside isolated single-window gamescope virtual screens with deterministic groot-gamescope-<name> window classes")

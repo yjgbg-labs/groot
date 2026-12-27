@@ -309,18 +309,21 @@ private[groot] object SwayIpc:
         case Left(_)            => IO.pure(None)
         case Right(None) =>
           val watch = openChannel(socketPath).use { subCh =>
-            def waitNextEvent: IO[Unit] = IO.blocking {
-              val _ = readFrame(subCh)
-            }
-            def loop: IO[SwayWindow] =
-              checkNow.flatMap {
-                case Some(w) => IO.pure(w)
-                case None    => waitNextEvent *> loop
+            val closer = IO.blocking { try subCh.close() catch case _: Throwable => () }
+            (IO.sleep(budget) *> closer).background.use { _ =>
+              def waitNextEvent: IO[Unit] = IO.interruptible {
+                val _ = readFrame(subCh)
               }
-            IO.blocking {
-              writeFrame(subCh, MsgSubscribe, """["window"]""")
-              val _ = readFrame(subCh)
-            } *> loop
+              def loop: IO[SwayWindow] =
+                checkNow.flatMap {
+                  case Some(w) => IO.pure(w)
+                  case None    => waitNextEvent *> loop
+                }
+              (IO.interruptible {
+                writeFrame(subCh, MsgSubscribe, """["window"]""")
+                val _ = readFrame(subCh)
+              } *> loop).onCancel(closer)
+            }
           }
-          watch.map(Some(_)).timeoutTo(budget, checkNow.recover(_ => None)).recover(_ => None)
+          watch.map(Some(_)).timeoutTo(budget + 200.millis, IO.pure(None)).recoverWith(_ => checkNow.recover(_ => None))
       }

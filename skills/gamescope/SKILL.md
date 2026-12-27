@@ -47,6 +47,10 @@ description: 通过Groot在gamescope虚拟屏幕容器中托管游戏与图形�
 - **《胡闹厨房》（Overcooked，Steam 已安装游戏，AppID `448510`）**：
   - `name` 设为 `overcooked`（对应 `windowClass` 为 `groot-gamescope-overcooked`），`steamIntegration` 设为 `true`。
   - `command` 设为 `/usr/games/steam`，`args` 依次传入 `-applaunch` 与 `448510`。
+- **手柄大屏版哔哩哔哩客户端 `wiliwili`（主动刷 B 站首页与 4K 弹幕场景；手机无线投屏归属 `cast` skill）**：
+  - `name` 固定设为 `wiliwili`（对应 `windowClass` 为 `groot-gamescope-wiliwili`）。
+  - `command` 设为 `/usr/bin/bwrap`，`args` 依次传入 `--tmpfs`、`/`、`--dev-bind`、`/dev`、`/dev`、`--proc`、`/proc`、`--ro-bind`、`/sys`、`/sys`、`--ro-bind`、`/usr`、`/usr`、`--symlink`、`usr/lib`、`/lib`、`--symlink`、`usr/lib64`、`/lib64`、`--symlink`、`usr/bin`、`/bin`、`--ro-bind`、`/etc`、`/etc`、`--bind`、`/run`、`/run`、`--bind`、`/tmp`、`/tmp`、`--bind`、`/var`、`/var`、`--bind`、`/home/yjgbg`、`/home/yjgbg`、`--ro-bind`、`/home/yjgbg/.local/share/wiliwili/app/files`、`/app` 以及 `/app/bin/wiliwili`。
+  - `exposeWayland` 保持 `false`；`env` 中将 `LD_LIBRARY_PATH` 设为 `/home/yjgbg/.local/share/wiliwili/syslibs/usr/lib/x86_64-linux-gnu`，并将 `XDG_CONFIG_HOME` 设为 `/home/yjgbg/.config`。
 
 ## 错误码与排障建议
 

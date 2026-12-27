@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 25 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 25)
+  test("ModuleMacros.discover finds all 27 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 27)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -69,10 +69,12 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("resend"))
     assert(keys.contains("sway"))
     assert(keys.contains("gamescope"))
+    assert(keys.contains("mpv"))
+    assert(keys.contains("cast"))
 
     tempDir.use { dir =>
       (for
-        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "webhook { enabled = false }\n")))
+        _ <- Resource.eval(IO.blocking(Files.writeString(dir.resolve("application.conf"), "webhook { enabled = false }\ncast { enabled = false }\n")))
         configs <- ConfigLoader.sectionsResource(
           resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
           sections = Main.configSections
@@ -114,6 +116,10 @@ class ConfigSuite extends CatsEffectSuite:
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/sway/present"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamescope/start"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamescope/list"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mpv/play"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mpv/control"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/cast/status"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/cast/receiver"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
         yield ()
       }

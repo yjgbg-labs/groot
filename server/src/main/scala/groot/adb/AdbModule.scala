@@ -11,7 +11,7 @@ import io.circe.Json
 
 object AdbModule extends GrootModule[AdbService, AdbConfig]("adb", AdbConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, AdbConfig]): Resource[IO, AdbService] =
-    AdbService.resource(ctx.kv, config = cfg.get)
+    AdbService.resource(ctx.kv, config = cfg.get, home = Some(ctx.home))
 
   override def routes(service: AdbService): CommandsScope ?=> Unit = commands("adb") {
     description("Control Android and Android TV devices over native ADB TCP wire protocol without external adb binaries or local shells")

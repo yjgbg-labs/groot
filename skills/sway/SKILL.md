@@ -5,15 +5,15 @@ description: 通过Groot编排Sway工作区上下屏、分屏画中画与屏幕�
 
 # Sway 大屏导播与合成控制
 
-当用户要求查看物理显示器与 Sway 窗口状态、将后台准备好的浏览器或应用窗口切换上屏、编排全屏/分屏/画中画（PiP）布局、撤下或关闭台面窗口、以及截取屏幕或单窗口画面时，使用本 skill。启动网页浏览器归属 `chrome` skill，启动受隔离的游戏或通用图形应用归属 `gamescope` skill，控制电视物理电源与输入源归属 `adb` skill。
+当用户要求查看物理显示器与 Sway 窗口状态、将后台准备好的浏览器或应用窗口切换上屏、编排全屏/分屏/画中画（PiP）布局、撤下或关闭台面窗口、以及截取屏幕或单窗口画面时，使用本 skill。启动网页浏览器归属 `chrome` skill，启动受隔离的游戏或通用图形应用归属 `gamescope` skill，音视频流播放归属 `mpv` skill，手机无线投屏控制归属 `cast` skill，控制电视物理电源与输入源归属 `adb` skill。
 
 ## 核心导播模型与职责边界
 
 - 统一通过 Groot 服务端的 `sway` 命名空间（`status`、`present`、`dismiss`、`screenshot`、`command`）执行，调用前按需检索最新工具签名。
 - **后台预备与前台切播分离**：所有新创建的图形窗口默认静默落入隐藏的 `backstage` 工作区，不会直接抢占屏幕；待画面加载或交互准备就绪后，统一由 `present` 推上 `stage` 前台工作区，由 `dismiss` 撤回 `backstage` 保活或关闭。
-- **`sway` 不托管任何应用进程生命周期**：网页实例由 `chrome` 自管，游戏与多窗口桌面应用由 `gamescope` 封装为单窗口容器自管，二者仅以窗口节点身份接受 `sway` 排布与切屏。
+- **`sway` 不托管任何应用进程生命周期**：网页实例由 `chrome` 自管，音视频播放与投屏窗口由 `mpv` / `cast` 自管，游戏与多窗口桌面应用由 `gamescope` 封装为单窗口容器自管，它们仅以窗口节点身份接受 `sway` 排布与切屏。
 - **通用窗口定位符（`target` 与 `secondaryTarget`）**：
-  - 直接传入窗口类名或应用标识（大小写不敏感，例如 `chrome` 有头实例默认生成的 `groot-chrome-<instanceName>`，或 `gamescope` 实例固定生成的 `groot-gamescope-<name>`），也可带显式前缀 `class:` 或 `app:`。
+  - 直接传入窗口类名或应用标识（大小写不敏感，例如 `chrome` 有头实例默认生成的 `groot-chrome-<instanceName>`、`gamescope` 实例固定生成的 `groot-gamescope-<name>`，以及 `mpv` 视频实例固定生成的 `groot-mpv-<name>` / 投屏实例 `groot-mpv-cast`），也可带显式前缀 `class:` 或 `app:`。
   - 支持按进程号 `pid:<pid>`（自动覆盖子孙进程）、按 Sway 全局唯一节点编号 `con:<conId>`（或纯数字）以及按自定义标签 `mark:<mark>` 匹配。
 
 ## 关键参数、默认值与配置边界
