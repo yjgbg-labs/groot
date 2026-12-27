@@ -30,6 +30,24 @@ description: 通过Groot在gamescope虚拟屏幕容器中托管游戏与图形�
   - `list` 的 `includeExited` 与 `includeLogs` 默认均为 `false`，平时仅返回当前存活实例的紧凑状态；排查启动崩溃时再按需开启。
   - `signal` 对整棵容器及子孙进程树递归执行 `freeze`（挂起暂停占用）或 `resume`（无缝恢复运行）；`stop`（`force` 默认 `false`）会自动先解冻再递归清理整棵进程树，防止残留孤儿进程。
 
+## 本机已安装游戏启动约定
+
+当用户直接点名打开以下本机游戏时，禁止调用各自目录下耦合了已下线旧桌面环境与旧虚拟声卡的 `bin/launch` 包装脚本，统一按下列参数直接通过 `start` 拉起容器，再将生成的 `windowClass` 交给 `sway` 模块切播上屏：
+
+- **《塞尔达传说：时之笛》（Triforce 原生重制版）**：
+  - `name` 固定设为 `ocarina`（对应 `windowClass` 为 `groot-gamescope-ocarina`）。
+  - `command` 设为 `/home/yjgbg/.local/share/triforce/game/bin/triforce`，`cwd` 设为 `/home/yjgbg/.local/share/triforce/game`。
+  - `args` 依次传入 `--user` 与 `/home/yjgbg/.local/share/triforce/user`。
+  - `exposeWayland` 设为 `true`；`env` 中将 `HOS_FULLSCREEN`、`HOS_LOG_FILE`、`HOOKSHOT_NO_UPDATE_CHECK` 均设为 `1`，并将 `SDL_AUDIODRIVER` 设为 `pulseaudio`。
+- **《塞尔达传说：旷野之息》（Cemu Wii U 增强版）**：
+  - `name` 固定设为 `botw`（对应 `windowClass` 为 `groot-gamescope-botw`）。若刚切换过新的无线手柄，启动前可先通过本机脚本环境执行 `/home/yjgbg/.local/share/cemu-botw/bin/controller.ts` 刷新手柄映射文件。
+  - `command` 设为 `/home/yjgbg/.local/share/cemu-botw/bin/cemu-run`，`cwd` 设为 `/home/yjgbg/.local/share/cemu-botw/data`。
+  - `args` 依次传入 `--mlc`、`/home/yjgbg/.local/share/cemu-botw/data/mlc01`、`--game`、`/home/yjgbg/.local/share/cemu-botw/data/Games/Base Games/The Legend of Zelda Breath of the Wild [ALZJ01]/code/U-King.rpx` 以及 `--fullscreen`。
+  - `exposeWayland` 保持 `false`（走容器内置 XWayland 以规避 Cemu 在原生 Wayland 下的初始画布尺寸缺陷）；`env` 中将 `CEMU_HOME` 设为 `/home/yjgbg/.local/share/cemu-botw`，并将 `CEMU_GDK_BACKEND` 设为 `x11`。
+- **《胡闹厨房》（Overcooked，Steam 已安装游戏，AppID `448510`）**：
+  - `name` 设为 `overcooked`（对应 `windowClass` 为 `groot-gamescope-overcooked`），`steamIntegration` 设为 `true`。
+  - `command` 设为 `/usr/games/steam`，`args` 依次传入 `-applaunch` 与 `448510`。
+
 ## 错误码与排障建议
 
 - `400`（`invalid_gamescope`）：实例名不合法、`cwd` 目录不存在、分辨率或参数越界。
