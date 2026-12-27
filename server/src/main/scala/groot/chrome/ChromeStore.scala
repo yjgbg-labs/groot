@@ -302,6 +302,15 @@ private[chrome] object ChromeStore:
       }
     catch case _: Throwable => false
 
+  def effectiveWindowClass(state: SavedInstance): Option[String] =
+    if state.headless then None
+    else
+      val custom = state.extraArgs.collectFirst {
+        case arg if arg.startsWith("--class=") && arg.length > "--class=".length =>
+          arg.substring("--class=".length)
+      }
+      Some(custom.getOrElse(s"groot-chrome-${state.instanceName}"))
+
   def launch(executable: String, store: ChromeStore, state: SavedInstance, cfg: ChromeConfig = ChromeConfig()): IO[ProcessHandle] = IO.blocking {
     ChromeValidation.extraArgs(state.extraArgs)
     val profile = store.profile(state.instanceName)
@@ -309,9 +318,19 @@ private[chrome] object ChromeStore:
     val sandboxArg =
       if !state.extraArgs.contains("--no-sandbox") && needsNoSandbox(executable) then Vector("--no-sandbox")
       else Vector.empty
+    val headedDefaults =
+      if state.headless then Vector.empty
+      else
+        val classArg =
+          if state.extraArgs.exists(a => a == "--class" || a.startsWith("--class=")) then Vector.empty
+          else Vector(s"--class=groot-chrome-${state.instanceName}")
+        val occludedArg =
+          if state.extraArgs.contains("--disable-backgrounding-occluded-windows") then Vector.empty
+          else Vector("--disable-backgrounding-occluded-windows")
+        classArg ++ occludedArg
     val args = Vector(executable, s"--user-data-dir=$profile", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
       "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble", "--window-size=1280,800") ++
-      sandboxArg ++
+      sandboxArg ++ headedDefaults ++
       (if state.headless then Vector("--headless=new") else if state.kiosk then Vector("--kiosk") else Vector.empty) ++
       state.extraArgs ++ Vector("about:blank")
     val builder = new ProcessBuilder(new java.util.ArrayList(args.asJava)).redirectErrorStream(true)
@@ -320,13 +339,19 @@ private[chrome] object ChromeStore:
       val env = builder.environment()
       def cfgOption(value: String, platform: String) = Option(value).map(_.trim).filter(_.nonEmpty).map(platform -> _)
       def envOption(key: String, platform: String) = sys.env.get(key).filter(_.nonEmpty).map(platform -> _)
+      val runtimeDirs = sys.env.get("XDG_RUNTIME_DIR").map(Path.of(_)).toVector ++ groot.sway.SwayIpc.resolveRuntimeDir().toVector
       val chosen = cfgOption(cfg.waylandDisplay, "wayland").orElse(cfgOption(cfg.display, "x11"))
         .orElse(envOption("DISPLAY", "x11")).orElse(envOption("WAYLAND_DISPLAY", "wayland"))
         .orElse(Option.when(Files.exists(Path.of("/tmp/.X11-unix/X0")))(("x11", ":0")))
-        .orElse(sys.env.get("XDG_RUNTIME_DIR").flatMap { dir =>
-          Using.resource(Files.list(Path.of(dir)))(_.iterator().asScala.map(_.getFileName.toString)
-            .filter(_.matches("wayland-[0-9]+")).toVector.sorted.headOption.map("wayland" -> _))
-        }).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure chrome.display/chrome.waylandDisplay in application.conf"))
+        .orElse(runtimeDirs.distinct.collectFirst(Function.unlift { dir =>
+          if Files.isDirectory(dir) then
+            Using.resource(Files.list(dir))(_.iterator().asScala.map(_.getFileName.toString)
+              .filter(_.matches("wayland-[0-9]+")).toVector.sorted.headOption.map { wl =>
+                env.put("XDG_RUNTIME_DIR", dir.toString)
+                "wayland" -> wl
+              })
+          else None
+        })).getOrElse(throw ChromeFailure("chrome_unavailable", "No graphical session found; use headless=true or configure chrome.display/chrome.waylandDisplay in application.conf"))
       env.put(if chosen._1 == "wayland" then "WAYLAND_DISPLAY" else "DISPLAY", chosen._2)
       builder.command().add(1, s"--ozone-platform=${chosen._1}")
     val process = builder.start()

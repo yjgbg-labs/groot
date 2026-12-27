@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 23 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 23)
+  test("ModuleMacros.discover finds all 25 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 25)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -67,6 +67,8 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("okx"))
     assert(keys.contains("webhook"))
     assert(keys.contains("resend"))
+    assert(keys.contains("sway"))
+    assert(keys.contains("gamescope"))
 
     tempDir.use { dir =>
       (for
@@ -108,6 +110,10 @@ class ConfigSuite extends CatsEffectSuite:
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/schedule/list"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/notify/send"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/fxTwitter/status"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/sway/status"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/sway/present"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamescope/start"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamescope/list"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
         yield ()
       }

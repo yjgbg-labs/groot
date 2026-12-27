@@ -26,7 +26,8 @@ final class ChromeService private (store: ChromeStore, client: HttpClient,
   private def info(e: Entry): ChromeInstance =
     val handle = process(e)
     ChromeInstance(e.state.instanceName, if handle.nonEmpty then "running" else "stopped",
-      e.state.kiosk, e.state.headless, handle.map(_.pid()), store.profile(e.state.instanceName).toString, e.state.extraArgs)
+      e.state.kiosk, e.state.headless, handle.map(_.pid()), store.profile(e.state.instanceName).toString,
+      e.state.extraArgs, ChromeStore.effectiveWindowClass(e.state))
 
   private def connect(name: String, process: ProcessHandle): Resource[IO, Live] = for
     endpoint <- Resource.eval(store.endpoint(name, process))

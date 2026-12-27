@@ -187,6 +187,9 @@ class ChromeSuite extends CatsEffectSuite:
     assertEquals(decoded.extraArgs, Vector.empty)
     val configured = decoded.copy(extraArgs = Vector("--user-agent=Groot test agent"))
     assertEquals(JsonModel[SavedInstance].decoder.decodeJson(JsonModel[SavedInstance].encoder(configured)), Right(configured))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = true, headless = false)), Some("groot-chrome-bilibili"))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = false, headless = false, extraArgs = Vector("--class=my-bili"))), Some("my-bili"))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = false, headless = true)), None)
   }
 
   test("snapshot hierarchy is parent-first across ignored nodes, projections and truncation") {
