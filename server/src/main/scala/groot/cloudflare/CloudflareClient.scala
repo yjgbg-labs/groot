@@ -237,7 +237,7 @@ final class CloudflareClient private (
 object CloudflareClient:
   private val allowedMethods = Set("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
   private val reservedHeaders = Set("authorization", "host", "content-length")
-  private val tokenAllowedChars = "^[A-Za-z0-9_.-]{10,512}$".r
+  private val tokenAllowedChars = "^[A-Za-z0-9_.-]{10,4096}$".r
   private val notFoundCodes = Set(1003, 7003, 10007, 81044, 8000007)
   private val conflictCodes = Set(81053, 81057, 81058, 10026, 8000009)
   private val unauthCodes = Set(6003, 9103, 9106, 9109, 1000, 1001)
