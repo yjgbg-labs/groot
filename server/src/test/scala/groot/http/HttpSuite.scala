@@ -96,10 +96,10 @@ class HttpSuite extends CatsEffectSuite:
   test("redirects resolve relative URLs, rewrite POST, retain 307 bodies, strip cross-origin credentials and reject loops") {
     serve(echo).use { target =>
       val app = HttpApp[IO] { request => request.uri.path.renderString match
-        case "/post" => IO.pure(Response[IO](Status.Found).putHeaders(header("Location", "./echo")))
-        case "/keep" => IO.pure(Response[IO](Status.TemporaryRedirect).putHeaders(header("Location", "/echo")))
-        case "/cross" => IO.pure(Response[IO](Status.Found).putHeaders(header("Location", target)))
-        case "/loop" => IO.pure(Response[IO](Status.Found).putHeaders(header("Location", "/loop")))
+        case "/post" => request.body.compile.drain.as(Response[IO](Status.Found).putHeaders(header("Location", "./echo")))
+        case "/keep" => request.body.compile.drain.as(Response[IO](Status.TemporaryRedirect).putHeaders(header("Location", "/echo")))
+        case "/cross" => request.body.compile.drain.as(Response[IO](Status.Found).putHeaders(header("Location", target)))
+        case "/loop" => request.body.compile.drain.as(Response[IO](Status.Found).putHeaders(header("Location", "/loop")))
         case _ => echo(request)
       }
       (serve(app), HttpService.resource()).tupled.use { (url, service) =>
