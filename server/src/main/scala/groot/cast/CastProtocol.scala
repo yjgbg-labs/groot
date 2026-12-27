@@ -439,7 +439,8 @@ private[cast] object CastProtocol:
             if st.equalsIgnoreCase("ssdp:all") then all
             else all.filter(_.equalsIgnoreCase(st))
 
-  private val IgnoredIfacesPattern = """(?i)^(lo|docker|veth|br-|cni|flannel|cali|tun|tap|tailscale|wg).*""".r
+  private val IgnoredIfacesPattern =
+    """(?i)^(lo|docker|veth|br-|virbr|cni|flannel|cali|cilium|lxc|kube|dummy|tun|tap|tailscale|wg|zt).*""".r
 
   def detectPrimaryLanIpv4(configured: String = ""): (String, Option[NetworkInterface]) =
     val explicit = Option(configured).map(_.trim).filter(_.nonEmpty)
@@ -448,19 +449,41 @@ private[cast] object CastProtocol:
         val ifaceOpt = scala.util.Try(NetworkInterface.getByInetAddress(java.net.InetAddress.getByName(ip))).toOption.flatMap(Option(_))
         (ip, ifaceOpt)
       case None =>
-        val interfaces = scala.util.Try(NetworkInterface.getNetworkInterfaces.asScala.toVector).getOrElse(Vector.empty)
-        val candidates = interfaces.filter { ni =>
-          scala.util.Try(ni.isUp && !ni.isLoopback).getOrElse(false) &&
-          IgnoredIfacesPattern.findFirstIn(ni.getName).isEmpty
-        }
-        candidates.iterator
-          .flatMap { ni =>
-            ni.getInetAddresses.asScala.collect {
-              case a: Inet4Address if !a.isLoopbackAddress => (a.getHostAddress, Some(ni))
+        // 1. Ask kernel routing table which outbound local IPv4 & NIC carries default LAN/WAN traffic (zero packets sent).
+        val routedOpt: Option[(String, Option[NetworkInterface])] = scala.util.Try {
+          val probe = new java.net.DatagramSocket()
+          try
+            probe.connect(java.net.InetAddress.getByName("223.5.5.5"), 53)
+            probe.getLocalAddress match
+              case a: Inet4Address if !a.isLoopbackAddress && !a.isAnyLocalAddress =>
+                val niOpt = Option(NetworkInterface.getByInetAddress(a))
+                if niOpt.exists(ni => IgnoredIfacesPattern.findFirstIn(ni.getName).isEmpty) then
+                  Some((a.getHostAddress, niOpt))
+                else None
+              case _ => None
+          finally probe.close()
+        }.toOption.flatten
+
+        routedOpt.getOrElse {
+          // 2. Fallback: scan up non-virtual interfaces, preferring physical NIC prefixes and subnet masks < /32.
+          val interfaces = scala.util.Try(NetworkInterface.getNetworkInterfaces.asScala.toVector).getOrElse(Vector.empty)
+          val candidates = interfaces
+            .filter { ni =>
+              scala.util.Try(ni.isUp && !ni.isLoopback && !ni.isPointToPoint).getOrElse(false) &&
+              IgnoredIfacesPattern.findFirstIn(ni.getName).isEmpty
             }
-          }
-          .nextOption()
-          .getOrElse(("127.0.0.1", None))
+            .flatMap { ni =>
+              val name = ni.getName.toLowerCase(Locale.ROOT)
+              val physRank = if name.startsWith("en") || name.startsWith("eth") || name.startsWith("wl") then 0 else 1
+              ni.getInterfaceAddresses.asScala.collect {
+                case ia if ia.getAddress.isInstanceOf[Inet4Address] && !ia.getAddress.isLoopbackAddress =>
+                  val prefixRank = if ia.getNetworkPrefixLength > 0 && ia.getNetworkPrefixLength < 32 then 0 else 1
+                  ((physRank, prefixRank, ni.getIndex), (ia.getAddress.getHostAddress, Some(ni)))
+              }
+            }
+            .sortBy(_._1)
+          candidates.headOption.map(_._2).getOrElse(("127.0.0.1", None))
+        }
 
   def isSafeLanCallbackUrl(rawUrl: String): Boolean =
     scala.util.Try {

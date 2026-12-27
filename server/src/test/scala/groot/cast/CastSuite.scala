@@ -141,6 +141,10 @@ class CastSuite extends CatsEffectSuite:
     assert(!CastProtocol.isSafeLanCallbackUrl("http://169.254.169.254/latest/meta-data"))
     assert(!CastProtocol.isSafeLanCallbackUrl("https://evil.example.com/cb"))
 
+    // LAN IPv4 detector ignores Cilium/CNI virtual interfaces
+    val (_, detectedNicOpt) = CastProtocol.detectPrimaryLanIpv4()
+    assert(detectedNicOpt.forall(ni => !ni.getName.toLowerCase.startsWith("cilium") && !ni.getName.toLowerCase.startsWith("lxc")))
+
     // NVA binary frame roundtrip
     val (evBytes, nextVer) = CastProtocol.encodeNvaServerEvent(4, "PlayUrl", Json.obj("url" -> Json.fromString("https://bili.example/1.mp4")))
     assertEquals(nextVer, 5)
