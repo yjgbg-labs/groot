@@ -318,6 +318,11 @@ private[chrome] object ChromeStore:
     val sandboxArg =
       if !state.extraArgs.contains("--no-sandbox") && needsNoSandbox(executable) then Vector("--no-sandbox")
       else Vector.empty
+    val infobarArgs =
+      (if state.extraArgs.contains("--disable-infobars") then Vector.empty else Vector("--disable-infobars")) ++
+        (if state.extraArgs.contains("--test-type") then Vector.empty else Vector("--test-type")) ++
+        (if state.extraArgs.exists(a => a == "--simulate-outdated-no-au" || a.startsWith("--simulate-outdated-no-au=")) then Vector.empty
+         else Vector("--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT"))
     val headedDefaults =
       if state.headless then Vector.empty
       else
@@ -330,7 +335,7 @@ private[chrome] object ChromeStore:
         classArg ++ occludedArg
     val baseArgs = Vector(s"--user-data-dir=$profile", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
       "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble", "--window-size=1280,800") ++
-      sandboxArg ++ headedDefaults ++
+      infobarArgs ++ sandboxArg ++ headedDefaults ++
       (if state.headless then Vector("--headless=new") else if state.kiosk then Vector("--kiosk") else Vector.empty) ++
       state.extraArgs ++ Vector("about:blank")
     val builder = new ProcessBuilder().redirectErrorStream(true)
