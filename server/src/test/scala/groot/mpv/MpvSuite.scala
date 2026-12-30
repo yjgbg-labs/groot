@@ -166,7 +166,7 @@ class MpvSuite extends CatsEffectSuite:
     assert(!audioArgs.exists(_.startsWith("--wayland-app-id=")))
   }
 
-  test("play accepts urls list, reuses running instance without window recreation, supports combined control options, status, list, ipc and stop") {
+  test("play accepts items list, reuses running instance without window recreation, supports combined control options, status, list, ipc and stop") {
     tempDir.use { dir =>
       val servers = new CopyOnWriteArrayList[MockMpvServer]()
       val mockLauncher = new MpvProcessLauncher:
@@ -184,17 +184,22 @@ class MpvSuite extends CatsEffectSuite:
       MpvService.resource(dir, IO.pure(cfg), mockLauncher).use { svc =>
         val sdk = GraalCommandSdk(httpApp { MpvModule.routes(svc) })
         for
-          // Empty urls list rejected with 400
-          badPlay <- sdk.call("mpv.play", Json.obj("urls" -> Json.arr()))
+          // Missing or empty items list rejected with 400
+          missingPlay <- sdk.call("mpv.play", Json.obj())
+          _ = assertEquals(missingPlay.hcursor.get[Int]("status"), Right(400))
+          badPlay <- sdk.call("mpv.play", Json.obj("items" -> Json.arr()))
           _ = assertEquals(badPlay.hcursor.get[Int]("status"), Right(400))
 
-          // Play multi-item urls list on video instance
+          // Play multi-item list on video instance (plain items with default ytdl=true emit 3-arg loadfile)
           played <- svc.play(
             MpvPlayRequest(
               name = "anime",
-              urls = Vector("https://cdn.example/ep1.mp4", "https://cdn.example/ep2.mp4"),
+              items = Vector(
+                MpvPlayItem("https://cdn.example/ep1.mp4"),
+                MpvPlayItem("https://cdn.example/ep2.mp4")
+              ),
               video = true,
-              ytdl = false,
+              ytdl = true,
               title = Some("Episode 1"),
               headers = Map("Referer" -> "https://www.bilibili.com/"),
               waitWindowMs = 0
@@ -203,13 +208,15 @@ class MpvSuite extends CatsEffectSuite:
           _ = assertEquals(played.windowClass, Some("groot-mpv-anime"))
           _ = assertEquals(played.playlistCount, 2)
           _ = assertEquals(servers.size(), 1)
+          firstLoadCmd = servers.get(0).commands.asScala.toVector.filter(_.headOption.flatMap(_.asString).contains("loadfile")).head
+          _ = assertEquals(firstLoadCmd.size, 3)
           firstPid = played.pid
 
           // Reusing same instance name keeps exact same process PID (zero window recreation!) and clears stale headers
           reused <- svc.play(
             MpvPlayRequest(
               name = "anime",
-              urls = Vector("https://qq.example/movie.m3u8"),
+              items = Vector(MpvPlayItem("https://qq.example/movie.m3u8")),
               video = true,
               ytdl = false,
               waitWindowMs = 0

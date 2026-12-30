@@ -104,19 +104,14 @@ final case class MpvPlayItem(
     options: Map[String, String] = Map.empty
 ) derives JsonModel, Validator
 
-@contract[MpvPlayRequest](
-  r => (r.urls.size + r.items.size) >= 1 && (r.urls.size + r.items.size) <= 256,
-  "Provide 1..256 total media entries across urls and items"
-)
 final case class MpvPlayRequest(
     @pattern("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     name: String = "main",
-    @contract[Vector[String]](
-      v => v.size <= 256 && v.forall(u => u != null && Contracts.nonBlank(u)),
-      "urls must contain non-blank media URLs or file paths without NUL"
+    @contract[Vector[MpvPlayItem]](
+      v => v.nonEmpty && v.size <= 256 && v.forall(i => i != null && Contracts.nonBlank(i.url)),
+      "items must contain 1..256 valid media entries"
     )
-    urls: Vector[String] = Vector.empty,
-    items: Vector[MpvPlayItem] = Vector.empty,
+    items: Vector[MpvPlayItem],
     append: Boolean = false,
     video: Boolean = true,
     ytdl: Boolean = true,

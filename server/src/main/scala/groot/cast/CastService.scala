@@ -513,7 +513,7 @@ final class CastService private (
         .play(
           MpvPlayRequest(
             name = mpvName,
-            urls = Vector(urlStr),
+            items = Vector(MpvPlayItem(url = urlStr)),
             append = false,
             video = true,
             ytdl = false,

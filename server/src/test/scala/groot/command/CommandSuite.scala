@@ -101,7 +101,7 @@ class CommandSuite extends CatsEffectSuite:
                 IO {
                   val r = req.value
                   val _ = mpvCalls.add(r)
-                  val firstPath = r.urls.headOption.orElse(r.items.headOption.map(_.url))
+                  val firstPath = r.items.headOption.map(_.url)
                   MpvInstanceStatus(
                     name = r.name,
                     windowClass = Option.when(r.video)(MpvValidation.windowClassFor(r.name)),
@@ -119,7 +119,7 @@ class CommandSuite extends CatsEffectSuite:
                     speed = r.speed.getOrElse(1.0),
                     loop = r.loop.getOrElse(MpvLoopMode.none),
                     playlistPos = 0,
-                    playlistCount = r.urls.size + r.items.size,
+                    playlistCount = r.items.size,
                     startedAt = "2026-12-30T12:00:00Z"
                   )
                 }
@@ -362,7 +362,7 @@ class CommandSuite extends CatsEffectSuite:
           _ = assertEquals(bAnthSt, 200, bAnthJson.noSpaces)
           _ = assertEquals(bAnthJson.hcursor.get[Int]("queuedCount"), Right(3))
           _ = assertEquals(
-            mpvCalls.get(1).urls,
+            mpvCalls.get(1).items.map(_.url),
             Vector(
               "https://www.bilibili.com/video/BV1akWw6REaC?p=1",
               "https://www.bilibili.com/video/BV1zzZZ6oEaa?p=1",

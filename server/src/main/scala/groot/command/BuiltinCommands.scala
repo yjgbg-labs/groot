@@ -254,7 +254,7 @@ private[command] object BuiltinCommands:
         |
         |const mpvReq = {
         |  name: mpvName,
-        |  urls: queuedUrls,
+        |  items: queuedUrls.map(url => ({ url })),
         |  append: false,
         |  video,
         |  ytdl: true,
@@ -449,7 +449,6 @@ private[command] object BuiltinCommands:
         |
         |const mpvReq = {
         |  name: mpvName,
-        |  urls: [],
         |  items: streams.map(s => ({
         |    url: s.url,
         |    title: s.artist ? `${s.name} - ${s.artist}` : s.name,

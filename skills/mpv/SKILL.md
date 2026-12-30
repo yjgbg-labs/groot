@@ -25,7 +25,7 @@ description: 通过Groot托管mpv播放音视频流、加密单曲歌单或控�
   - `maxInstances` / `maxLogLines` / `ipcTimeout` / `stopTimeout`：并发实例上限默认 `16`（范围 `1`–`128`），环形日志缓存默认 `128` 行（范围 `8`–`2000`），单次 IPC 超时默认 `5s`，停止等待超时默认 `3s`。
 - **播放与队列加载（`play`）**：
   - `name` 默认 `main`（`1`–`64` 位字母、数字、点、下划线或连字符，以字母或数字开头；手机投屏固定占用名称 `cast`）。
-  - 媒体输入通过 `urls`（普通地址字符串列表）和/或 `items`（单曲级精细配置列表）提供，两者合计 `1`–`256` 项：`items` 中每项除必填 `url` 外，支持按单曲独立指定显示标题 `title`、`32` 位十六进制 `AES-128` CENC 解密密钥 `decryptionKey`（自动挂载至解封装器直接流式硬解加密无损音频）、单曲级 `ytdl` 开关及最多 `16` 项底层单文件属性映射 `options`。
+  - `items` 为必填非空列表（`1`–`256` 项）：每项必填媒体路径或流地址 `url`，普通媒体仅传该字段即可；加密或分集歌单可按单曲附加显示标题 `title`、`32` 位十六进制 `AES-128` CENC 解密密钥 `decryptionKey`（自动挂载至解封装器直接流式硬解加密无损音频）、单曲级 `ytdl` 开关及最多 `16` 项底层单文件属性映射 `options`。
   - `append` 默认 `false`（首项立即替换当前播放，其余项按序入队）；设为 `true` 时整批追加到现有播放队列末尾。
   - `ytdl` 默认 `true`（直链或已知流媒体可设为 `false` 跳过解析探测以加速起播）；可选 `title`、`startSec`（`>= 0`）、`volume`（`0`–`150`）、`muted`、`speed`（`0.25`–`4.0`）、`loop`（`none`、`track`、`playlist`）、`userAgent`、`headers`（最多 `64` 项防盗链请求头映射，如 `Referer`）、外挂字幕 `subFile` 及窗口就绪等待 `waitWindowMs`（默认 `5000` 毫秒，范围 `0`–`30000`）。
 - **平级组合式控制（`control`）**：
@@ -42,7 +42,7 @@ description: 通过Groot托管mpv播放音视频流、加密单曲歌单或控�
 
 ## 错误码与排障建议
 
-- `400`（`invalid_mpv`）：`urls` 为空、`seek` 或 `volume` 表达式格式非法、倍速越界，或 `control` 未传任何控制项。
+- `400`（`invalid_mpv`）：`items` 缺失、为空或超过 `256` 项，`seek` 或 `volume` 表达式格式非法，倍速越界，或 `control` 未传任何控制项。
 - `404`（`mpv_not_found`）：指定 `name` 的播放器实例未在运行。
 - `409`（`mpv_conflict`）：并发运行实例数已达 `maxInstances` 上限。
 - `502` / `504`（`mpv_start_failed` / `mpv_ipc_error` / `mpv_timeout`）：进程启动即退出、流打开失败或 IPC Socket 响应超时（开启 `includeLogs` 检查输出日志）。

@@ -84,22 +84,21 @@ final class MpvService private (
 
   def play(req: MpvPlayRequest): IO[MpvInstanceStatus] =
     val normalizedEntries: Vector[(String, Map[String, String])] =
-      req.urls.map(u => (u.trim, Map.empty[String, String])) ++
-        req.items.map { item =>
-          val perFile = scala.collection.mutable.LinkedHashMap.from(item.options)
-          item.title.map(_.trim).filter(_.nonEmpty).foreach(t => perFile.put("force-media-title", t))
-          item.decryptionKey.map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty).foreach { hex =>
-            val existingLavf = perFile.get("demuxer-lavf-o").filter(_.nonEmpty)
-            val nextLavf = existingLavf.fold(s"decryption_key=$hex")(prev => s"$prev,decryption_key=$hex")
-            perFile.put("demuxer-lavf-o", nextLavf)
-          }
-          item.ytdl.orElse(Option.when(!req.ytdl)(false)).foreach { y =>
-            perFile.put("ytdl", if y then "yes" else "no")
-          }
-          (item.url.trim, perFile.toMap)
+      req.items.map { item =>
+        val perFile = scala.collection.mutable.LinkedHashMap.from(item.options)
+        item.title.map(_.trim).filter(_.nonEmpty).foreach(t => perFile.put("force-media-title", t))
+        item.decryptionKey.map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty).foreach { hex =>
+          val existingLavf = perFile.get("demuxer-lavf-o").filter(_.nonEmpty)
+          val nextLavf = existingLavf.fold(s"decryption_key=$hex")(prev => s"$prev,decryption_key=$hex")
+          perFile.put("demuxer-lavf-o", nextLavf)
         }
+        item.ytdl.orElse(Option.when(!req.ytdl)(false)).foreach { y =>
+          perFile.put("ytdl", if y then "yes" else "no")
+        }
+        (item.url.trim, perFile.toMap)
+      }
     if normalizedEntries.isEmpty || normalizedEntries.size > 256 then
-      IO.raiseError(MpvFailure("invalid_mpv", "Provide 1..256 media entries in urls or items"))
+      IO.raiseError(MpvFailure("invalid_mpv", "Provide 1..256 media entries in items"))
     else
       gate.permit.use { _ =>
         for
@@ -474,7 +473,9 @@ final class MpvService private (
         if !req.append || req.title.isDefined then
           val forced = req.title.map(_.trim).getOrElse("")
           inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("force-media-title"), Json.fromString(forced)), ipcTimeout) *>
-            IO { inst.title = req.title.map(_.trim) }
+            IO {
+              inst.title = req.title.map(_.trim).orElse(req.items.headOption.flatMap(_.title).map(_.trim).filter(_.nonEmpty))
+            }
         else IO.unit
       _ <- req.volume.traverse_ { v =>
         inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("volume"), Json.fromInt(v)), ipcTimeout) *>
