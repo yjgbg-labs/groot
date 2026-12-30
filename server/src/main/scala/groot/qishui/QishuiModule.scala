@@ -6,25 +6,24 @@ import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.{GrootModule, ServerContext}
-import groot.mpv.{MpvLoopMode, MpvValidation}
 
 object QishuiModule extends GrootModule[QishuiService, QishuiConfig]("qishui", QishuiConfig()):
   override def service(ctx: ServerContext, cfg: Signal[IO, QishuiConfig]): Resource[IO, QishuiService] =
     QishuiService.liveResource(ctx, cfg.get)
 
   override def routes(service: QishuiService): CommandsScope ?=> Unit = commands("qishui") {
-    description("Search Qishui Music (汽水音乐) via Car OpenSDK protocol, log in via Douyin QR code, browse recommendations/playlists/recent tracks, and stream up to 24-bit Lossless FLAC with native CENC decryption on groot.mpv")
+    description("Search Qishui Music (汽水音乐) via Car OpenSDK protocol, log in via Douyin QR code, browse recommendations/playlists/recent tracks, and resolve up to 24-bit Lossless FLAC stream URLs and AES-128 CENC decryption keys")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid Qishui ID, playback target or parameter") }
+    val invalid = response.json[ErrorBody](400) { description("Invalid Qishui ID or parameter") }
     val unauthorized = response.json[ErrorBody](401) { description("Not logged in to Qishui Music or Car ticket expired") }
     val forbidden = response.json[ErrorBody](403) { description("Qishui authorization refused or VIP permission required") }
     val missing = response.json[ErrorBody](404) { description("Qishui track, playlist or stream not found") }
     val unprocessable = response.json[ErrorBody](422) { description("Selected track has no playable audio stream") }
     val large = response.json[ErrorBody](413) { description("Qishui upstream response exceeds configured maxResponseBytes") }
     val rateLimited = response.json[ErrorBody](429) { description("Qishui upstream rate limit triggered") }
-    val upstream = response.json[ErrorBody](502) { description("Qishui upstream API or mpv playback failed") }
-    val unavailable = response.json[ErrorBody](503) { description("Local mpv or decision service unavailable") }
+    val upstream = response.json[ErrorBody](502) { description("Qishui upstream API failed") }
+    val unavailable = response.json[ErrorBody](503) { description("Qishui service unavailable") }
     val timedOut = response.json[ErrorBody](504) { description("Qishui upstream request or QR scan timed out") }
 
     recover { case e: QishuiFailure =>
@@ -126,61 +125,12 @@ object QishuiModule extends GrootModule[QishuiService, QishuiConfig]("qishui", Q
       handle { service.like(id.value, liked.value) }
     }
 
-    command[QishuiPlayResult]("play") {
-      description("Play Qishui Music on groot.mpv (headless background audio by default, native CENC decryption up to 24-bit Lossless FLAC) by track/playlist ID ('liked'/'recent'), one-click search query (judged by groot.decide), or recommendation feed/sceneId")
-      val id = param[Option[String]]("id", "Track ID, share URL, 'liked' ('我的喜欢'), 'recent' (最近播放), or 'playlist:<id>'") {
-        constraint("Must be 3..512 non-blank characters")(_.forall(s => s.trim.length >= 3 && s.trim.length <= 512))
-      }
-      val playlistId = param[Option[String]]("playlistId", "Playlist ID, share URL, or 'liked' to queue multiple playlist tracks") {
-        constraint("Must be 3..512 non-blank characters")(_.forall(s => s.trim.length >= 3 && s.trim.length <= 512))
-      }
-      val query = param[Option[String]]("query", "One-click song search keyword judged by groot.decide") {
-        constraint("Must be 1..128 non-blank characters")(_.forall(s => s.trim.nonEmpty && s.trim.length <= 128))
-      }
-      val feed = param[Boolean]("feed", "Queue songs from Qishui's algorithmic recommendation FM stream") {
-        default(false)
-      }
-      val sceneId = param[Option[Int]]("sceneId", "Queue songs from a specific Qishui scene radio mode ID (from qishui.modes)")
-      val model = param[Option[String]]("model", "Optional decision model override when query is used") {
-        constraint("Must not be blank")(_.forall(_.trim.nonEmpty))
+    command[QishuiStreamResult]("stream") {
+      description("Resolve 1..50 Qishui track IDs or share URLs into playable stream URLs and decoded 32-hex AES-128 CENC decryption keys (up to 24-bit Lossless FLAC when logged in)")
+      val ids = param[List[String]]("ids", "1..50 Qishui track IDs or share URLs") {
+        constraint("Must contain 1..50 non-blank track IDs or URLs")(xs => xs.nonEmpty && xs.size <= 50 && xs.forall(s => s != null && s.trim.nonEmpty))
       }
       val quality = param[Option[QishuiAudioQuality]]("quality", "Preferred audio quality ceiling: standard, high, lossless or hires (defaults to qishui.defaultQuality)")
-      val count = param[Int]("count", "Maximum tracks to queue when playing a playlist, liked, recent or feed/scene") {
-        default(15)
-        minimum(1)
-        maximum(50)
-      }
-      val append = param[Boolean]("append", "Append to existing mpv queue instead of replacing current playback") {
-        default(false)
-      }
-      val mpvName = param[Option[String]]("mpvName", "Target groot.mpv instance name (defaults to qishui.defaultMpvName = 'music')") {
-        constraint("Must match valid mpv instance name")(_.forall(_.trim.matches(MpvValidation.NamePattern)))
-      }
-      val video = param[Boolean]("video", "Create mpv video window (defaults to false for headless background music)") {
-        default(false)
-      }
-      val volume = param[Option[Int]]("volume", "Optional initial mpv volume (0..150)") {
-        constraint("Must be between 0 and 150")(_.forall(v => v >= 0 && v <= 150))
-      }
-      val loop = param[Option[MpvLoopMode]]("loop", "Optional mpv loop mode: none, track or playlist")
-      handle {
-        service.play(
-          QishuiPlayOptions(
-            id = id.value,
-            playlistId = playlistId.value,
-            query = query.value,
-            feed = feed.value,
-            sceneId = sceneId.value,
-            model = model.value,
-            quality = quality.value,
-            count = count.value,
-            append = append.value,
-            mpvName = mpvName.value,
-            video = video.value,
-            volume = volume.value,
-            loop = loop.value
-          )
-        )
-      }
+      handle { service.stream(ids.value, quality.value) }
     }
   }

@@ -128,17 +128,22 @@ final class GraalManager private (
    * while its declared `resource` claims are added into `reserved` so skipped tasks are never starved.
    */
   private def dispatch: IO[Unit] = config.get.flatMap { cfg =>
-    if !accepting || running.size >= cfg.maxConcurrent then IO.unit
+    if !accepting then IO.unit
     else
       store.active.flatMap { activeTasks =>
         val queuedList = activeTasks.filter(_.state == "queued")
         val initialUsed = running.values.toList.flatMap(_.resource).groupMapReduce(_._1)(_._2)(_ + _)
+        val topLevelRunning = running.keys.count { id =>
+          !contexts.get(id).flatMap(_.get("parentTaskId")).exists(running.contains)
+        }
         def step(remaining: List[GraalTask], slotsUsed: Int, reserved: Map[String, Double]): IO[Unit] =
           remaining match
             case Nil => IO.unit
-            case _ if !accepting || slotsUsed >= cfg.maxConcurrent => IO.unit
+            case _ if !accepting => IO.unit
             case queued :: tail =>
-              val fits = queued.resource.forall { case (k, req) =>
+              val isNestedChild = contexts.get(queued.id).flatMap(_.get("parentTaskId")).exists(running.contains)
+              val hasSlot = isNestedChild || slotsUsed < cfg.maxConcurrent
+              val fits = hasSlot && queued.resource.forall { case (k, req) =>
                 req <= 0d || reserved.getOrElse(k, 0d) + req <= cfg.resources.getOrElse(k, 0d)
               }
               val nextReserved = GraalManager.addResources(reserved, queued.resource)
@@ -163,10 +168,11 @@ final class GraalManager private (
                         done <- Deferred[IO, Unit]
                         _ <- IO { running += task.id -> Running(execution, done, task.resource) }
                         _ <- supervisor.supervise(watch(task, execution, startClock + task.timeoutMs.millis).guarantee(done.complete(()).void))
-                      yield (slotsUsed + 1, nextReserved)
+                        nextSlots = if isNestedChild then slotsUsed else slotsUsed + 1
+                      yield (nextSlots, nextReserved)
                   _ <- step(tail, nextState._1, nextState._2)
                 yield ()
-        step(queuedList, running.size, initialUsed)
+        step(queuedList, topLevelRunning, initialUsed)
       }
   }
 

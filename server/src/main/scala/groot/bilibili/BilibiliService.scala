@@ -7,9 +7,6 @@ import framework.validation.Contracts
 import fs2.compression.{Compression, InflateParams}
 import groot.ServerContext
 import groot.core.http.JdkHttp
-import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideFailure, DecideModule, DecideOption, DecideService}
-import groot.mpv.{MpvFailure, MpvInstanceStatus, MpvModule, MpvPlayRequest, MpvService, MpvValidation}
-import groot.sway.{PresentMode, SwayFailure, SwayModule, SwayService}
 import io.circe.{ACursor, HCursor, Json}
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
@@ -20,63 +17,9 @@ import org.http4s.client.Client
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
-private[bilibili] trait BilibiliPlayerBridge:
-  def playOnMpv(req: MpvPlayRequest): IO[MpvInstanceStatus]
-  def presentOnSway(windowClass: String): IO[Vector[Long]]
-
-private[bilibili] object BilibiliPlayerBridge:
-  val Unavailable: BilibiliPlayerBridge = new BilibiliPlayerBridge:
-    override def playOnMpv(req: MpvPlayRequest): IO[MpvInstanceStatus] =
-      IO.raiseError(BilibiliFailure("bilibili_unavailable", "MpvService bridge is not attached to BilibiliService"))
-    override def presentOnSway(windowClass: String): IO[Vector[Long]] =
-      IO.pure(Vector.empty)
-
-  def live(mpv: MpvService, sway: SwayService): BilibiliPlayerBridge = new BilibiliPlayerBridge:
-    override def playOnMpv(req: MpvPlayRequest): IO[MpvInstanceStatus] =
-      mpv.play(req).adaptError {
-        case e: MpvFailure =>
-          val mapped = e.code match
-            case "invalid_mpv"     => "invalid_bilibili"
-            case "mpv_unavailable" => "bilibili_unavailable"
-            case "mpv_timeout"     => "bilibili_timeout"
-            case _                 => "bilibili_upstream"
-          BilibiliFailure(mapped, s"mpv playback failed (${e.code}): ${e.getMessage}")
-      }
-
-    override def presentOnSway(windowClass: String): IO[Vector[Long]] =
-      sway
-        .present(target = windowClass, mode = PresentMode.fullscreen, replaceStage = true)
-        .map(_.presentedConIds)
-        .adaptError {
-          case e: SwayFailure =>
-            BilibiliFailure("bilibili_unavailable", s"Sway present failed (${e.code}): ${e.getMessage}")
-        }
-
-private[bilibili] trait BilibiliDecideBridge:
-  def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult]
-
-private[bilibili] object BilibiliDecideBridge:
-  val Unavailable: BilibiliDecideBridge = new BilibiliDecideBridge:
-    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
-      IO.raiseError(BilibiliFailure("bilibili_unavailable", "Local DecideService is not attached to BilibiliService"))
-
-  def live(decide: DecideService): BilibiliDecideBridge = new BilibiliDecideBridge:
-    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
-      decide.choice(req).adaptError {
-        case e: DecideFailure =>
-          val mapped = e.code match
-            case "invalid_decide"     => "invalid_bilibili"
-            case "decide_unavailable" => "bilibili_unavailable"
-            case "decide_timeout"     => "bilibili_timeout"
-            case _                    => "bilibili_upstream"
-          BilibiliFailure(mapped, s"Decision model failed (${e.code}): ${e.getMessage}")
-      }
-
 final class BilibiliService private (
     http: Client[IO],
     cookieStore: BilibiliCookieStore,
-    playerBridge: BilibiliPlayerBridge,
-    decideBridge: BilibiliDecideBridge,
     wbiRef: Ref[IO, Option[BilibiliService.CachedWbi]],
     wbiGate: Semaphore[IO],
     config: IO[BilibiliConfig],
@@ -132,127 +75,14 @@ final class BilibiliService private (
       cookies <- cookieStore.loadCookies(cfg)
       authed = BilibiliCookieStore.hasLogin(cookies)
       resolved <- resolveVideoTarget(rawId, cfg, cookies)
-      (target, _) = resolved
+      (target, urlPageOpt) = resolved
       result <- fetchVideoByTarget(target, cfg, cookies, authed)
-    yield result
-
-  def play(opts: BilibiliPlayOptions): IO[BilibiliPlayResult] =
-    val cleanMpvName = Option(opts.mpvName).map(_.trim).getOrElse("")
-    val cleanIdOpt = opts.id.map(_.trim).filter(_.nonEmpty)
-    val cleanQueryOpt = opts.query.map(_.trim).filter(_.nonEmpty)
-    if cleanIdOpt.isDefined == cleanQueryOpt.isDefined then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "Provide either id (e.g. BV.../ss...) OR query (search keyword), not both"))
-    else if !cleanMpvName.matches(MpvValidation.NamePattern) then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", s"Invalid mpvName '$cleanMpvName'"))
-    else if cleanMpvName == "cast" then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "mpvName 'cast' is reserved for mobile casting; use 'main' or another name"))
-    else if opts.page.exists(_ < 1) then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "page must be >= 1"))
-    else if opts.startSec.exists(s => !s.isFinite || s < 0.0) then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "startSec must be >= 0"))
-    else if opts.volume.exists(v => v < 0 || v > 150) then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "volume must be between 0 and 150"))
-    else if opts.speed.exists(s => !s.isFinite || s < 0.25 || s > 4.0) then
-      IO.raiseError(BilibiliFailure("invalid_bilibili", "speed must be between 0.25 and 4.0"))
-    else
-      for
-        cfg <- config
-        cookies <- cookieStore.loadCookies(cfg)
-        authed = BilibiliCookieStore.hasLogin(cookies)
-        selection <- cleanIdOpt match
-          case Some(explicitId) =>
-            IO.pure((explicitId, None, None, None))
-          case None =>
-            selectTargetByQuery(cleanQueryOpt.get, opts.model).map { (chosenId, conf, mdl) =>
-              (chosenId, cleanQueryOpt, Some(conf), Some(mdl))
-            }
-        (effectiveTargetId, matchedQueryOpt, matchedConfOpt, decisionModelOpt) = selection
-        resolved <- resolveVideoTarget(effectiveTargetId, cfg, cookies)
-        (target, urlPageOpt) = resolved
-        videoInfo <- fetchVideoByTarget(target, cfg, cookies, authed)
-        plan <- IO.fromEither(buildPlaybackPlan(videoInfo, target, urlPageOpt, opts))
-        mpvStatus <- playerBridge.playOnMpv(
-          MpvPlayRequest(
-            name = cleanMpvName,
-            urls = plan.queuedUrls,
-            append = false,
-            video = opts.video,
-            ytdl = true,
-            startSec = Option.when(plan.startSec > 0.0)(plan.startSec),
-            volume = opts.volume,
-            speed = opts.speed
-          )
-        )
-        winClassOpt = mpvStatus.windowClass.orElse(Option.when(opts.video)(MpvValidation.windowClassFor(cleanMpvName)))
-        presentedConIds <- (winClassOpt, opts.video && opts.present) match
-          case (Some(wc), true) => playerBridge.presentOnSway(wc)
-          case _                => IO.pure(Vector.empty[Long])
-      yield BilibiliPlayResult(
-        kind = videoInfo.kind,
-        title = videoInfo.title,
-        partTitle = plan.selectedPart.title,
-        bvid = plan.selectedPart.bvid.orElse(videoInfo.bvid),
-        aid = plan.selectedPart.aid.orElse(videoInfo.aid),
-        seasonId = videoInfo.seasonId,
-        epId = plan.selectedPart.epId.orElse(videoInfo.epId),
-        ugcSeasonId = videoInfo.ugcSeasonId,
-        ugcSeasonTitle = videoInfo.ugcSeasonTitle,
-        selectedPage = plan.selectedPart.page,
-        totalPages = plan.totalPages,
-        resumedFromHistory = plan.resumedFromHistory,
-        startSec = plan.startSec,
-        currentUrl = plan.queuedUrls.head,
-        queuedCount = plan.queuedUrls.size,
-        mpvName = cleanMpvName,
-        windowClass = winClassOpt,
-        presented = presentedConIds.nonEmpty,
-        presentedConIds = presentedConIds,
-        matchedQuery = matchedQueryOpt,
-        matchedConfidence = matchedConfOpt,
-        decisionModel = decisionModelOpt
-      )
-
-  private def selectTargetByQuery(
-      queryText: String,
-      modelOverride: Option[String]
-  ): IO[(String, Double, String)] =
-    val coreQuery = stripGenreQualifiers(queryText)
-    for
-      recalls <- (
-        search(coreQuery, BilibiliSearchKind.media, BilibiliSearchOrder.totalrank, page = 1, limit = 5).attempt,
-        search(coreQuery, BilibiliSearchKind.bangumi, BilibiliSearchOrder.totalrank, page = 1, limit = 5).attempt,
-        search(queryText, BilibiliSearchKind.video, BilibiliSearchOrder.totalrank, page = 1, limit = 12).attempt
-      ).parTupled
-      (mediaEi, bangumiEi, videoEi) = recalls
-      _ <-
-        if mediaEi.isLeft && bangumiEi.isLeft && videoEi.isLeft then
-          IO.raiseError(videoEi.swap.toOption.get)
-        else IO.unit
-      officialItems = sortOfficialSeasons(
-        mediaEi.toOption.toVector.flatMap(_.items) ++ bangumiEi.toOption.toVector.flatMap(_.items)
-      )
-      merged = officialItems ++ videoEi.toOption.toVector.flatMap(_.items)
-      options = buildCandidateOptions(merged)
-      _ <- IO.raiseWhen(options.isEmpty)(
-        BilibiliFailure("bilibili_not_found", s"No Bilibili search results found for '$queryText'")
-      )
-      decision <- decideBridge.chooseCandidate(
-        DecideChoiceRequest(
-          question = SearchPlayDecisionPrompt,
-          context = Some(s"用户搜索词：$queryText"),
-          options = options,
-          allowNone = true,
-          minConfidence = 0.2,
-          model = modelOverride.map(_.trim).filter(_.nonEmpty)
-        )
-      )
-      chosenId <- IO.fromOption(decision.selectedId)(
-        BilibiliFailure(
-          "bilibili_not_found",
-          s"No candidate matched '$queryText' with sufficient confidence (noneProbability=${decision.noneProbability})"
-        )
-      )
-    yield (chosenId, decision.confidence, decision.model)
+      reqPageOpt = urlPageOpt.orElse {
+        target match
+          case VideoTarget.Episode(ep) => result.pages.find(_.epId.contains(ep)).map(_.page)
+          case _                       => None
+      }
+    yield result.copy(requestedPage = reqPageOpt)
 
   def history(
       limit: Int,
@@ -715,14 +545,6 @@ final class BilibiliService private (
 object BilibiliService:
   private final case class CachedWbi(mixinKey: String, expiresAtMs: Long)
 
-  private[bilibili] final case class PlaybackPlan(
-      selectedPart: BilibiliVideoPage,
-      totalPages: Int,
-      startSec: Double,
-      resumedFromHistory: Boolean,
-      queuedUrls: Vector[String]
-  )
-
   private[bilibili] enum VideoTarget:
     case Bvid(value: String)
     case Aid(value: Long)
@@ -741,141 +563,25 @@ object BilibiliService:
   private val UrlSsRe = "(?i)/ss(\\d{1,20})(?:[/?#]|$)".r
   private val UrlPageParamRe = "(?:\\?|&)p=(\\d{1,5})(?:[&#]|$)".r
 
-  private val SearchPlayDecisionPrompt =
-    "选出最匹配用户搜索词的原版完整正片：优先官方正版剧集或电影（用户未指定第几季时，第一季优先于第二季）；若无官方正版，则选完整正片投稿；绝不选解说剪辑、速看、短片或极短无效视频（若用户未主动搜解说/短片且无完整正片，则选 0）。"
-
-  private val GenreQualifierTokens = Set(
-    "美剧", "英剧", "日剧", "韩剧", "泰剧", "国产剧", "电视剧", "网剧", "电影", "番剧",
-    "动漫", "动画", "国漫", "日漫", "新番", "纪录片", "综艺", "正片", "全集", "完整版",
-    "未删减版", "未删减", "中英字幕", "中字", "国语", "粤语", "超清", "高清", "蓝光",
-    "4k", "1080p", "hdr", "imax"
-  )
-
-  private val RecapTitleKeywords = Vector(
-    "一口气看完", "分钟看完", "影视解说", "电影解说", "解说", "速看", "混剪", "盘点", "弃用片段", "预告", "花絮"
-  )
-
-  private val SpamTitleKeywords = Vector(
-    "需要自取", "主页自取", "主页领取", "评论区自取", "置顶自取", "无偿分享"
-  )
-
-  /** Strips generic genre/quality qualifiers (e.g. '美剧 洛基' -> '洛基') so Bilibili's exact-title PGC search recalls official seasons. */
-  private[bilibili] def stripGenreQualifiers(rawQuery: String): String =
-    val trimmed = Option(rawQuery).map(_.trim).getOrElse("")
-    if trimmed.isEmpty then ""
-    else
-      val tokens = trimmed.split("[\\s,，/]+").filter(_.nonEmpty)
-      val filtered = tokens.filterNot(t => GenreQualifierTokens.contains(t.toLowerCase(Locale.ROOT)))
-      val joined =
-        if filtered.nonEmpty && !(tokens.length == 1 && filtered.length == 1) then filtered.mkString(" ")
-        else
-          val candidate = if filtered.nonEmpty then filtered.head else trimmed
-          GenreQualifierTokens
-            .filter(_.length >= 2)
-            .toVector
-            .sortBy(-_.length)
-            .collectFirst {
-              case prefix if candidate.toLowerCase(Locale.ROOT).startsWith(prefix) && candidate.length > prefix.length =>
-                candidate.drop(prefix.length).trim
-            }
-            .getOrElse(if filtered.nonEmpty then filtered.mkString(" ") else trimmed)
-      if joined.nonEmpty then joined else trimmed
-
-  private def seasonOrderRank(title: String): Int =
-    if title.contains("第一季") || title.contains("第1季") || title.contains("第一部") then 1
-    else if title.contains("第二季") || title.contains("第2季") || title.contains("第二部") then 2
-    else if title.contains("第三季") || title.contains("第3季") || title.contains("第三部") then 3
-    else if title.contains("第四季") || title.contains("第4季") || title.contains("第四部") then 4
-    else if title.contains("第五季") || title.contains("第5季") || title.contains("第五部") then 5
-    else 50
-
-  private def sortOfficialSeasons(items: Vector[BilibiliSearchItem]): Vector[BilibiliSearchItem] =
-    items.zipWithIndex.sortBy { (it, idx) =>
-      (seasonOrderRank(it.title), idx)
-    }.map(_._1)
-
   def liveResource(ctx: ServerContext, config: IO[BilibiliConfig]): Resource[IO, BilibiliService] =
-    val sway = new SwayService(ctx.home, ctx.config(SwayModule.config))
-    for
-      mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config), ctx.streams)
-      decide <- DecideService.resource(
-        grootHome = ctx.home,
-        config = ctx.config(DecideModule.config),
-        httpClient = Some(ctx.http),
-        registerGlobal = false
-      )
-      svc <- resource(
-        grootHome = ctx.home,
-        config = config,
-        httpClient = Some(ctx.http),
-        playerBridge = BilibiliPlayerBridge.live(mpv, sway),
-        decideBridge = BilibiliDecideBridge.live(decide)
-      )
-    yield svc
+    resource(
+      grootHome = ctx.home,
+      config = config,
+      httpClient = Some(ctx.http)
+    )
 
   def resource(
       grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,
       config: IO[BilibiliConfig] = IO.pure(BilibiliConfig()),
       httpClient: Option[java.net.http.HttpClient] = None,
-      clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis),
-      playerBridge: BilibiliPlayerBridge = BilibiliPlayerBridge.Unavailable,
-      decideBridge: BilibiliDecideBridge = BilibiliDecideBridge.Unavailable
+      clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis)
   ): Resource[IO, BilibiliService] =
     for
       jdk <- JdkHttp.sharedOrManaged(httpClient)
       wbiRef <- Resource.eval(Ref.of[IO, Option[CachedWbi]](None))
       wbiGate <- Resource.eval(Semaphore[IO](1))
       cookieStore = new BilibiliCookieStore(grootHome)
-    yield new BilibiliService(JdkHttp.fromJdkClient(jdk), cookieStore, playerBridge, decideBridge, wbiRef, wbiGate, config, clockEpochMs)
-
-  private[bilibili] def buildCandidateOptions(items: Vector[BilibiliSearchItem]): Vector[DecideOption] =
-    val seen = scala.collection.mutable.HashSet.empty[String]
-    val out = Vector.newBuilder[DecideOption]
-    items.foreach { item =>
-      val targetIdOpt =
-        item.seasonId
-          .filter(_ > 0L)
-          .map(ss => s"ss$ss")
-          .orElse(item.bvid.map(_.trim).filter(_.nonEmpty))
-          .orElse(item.aid.filter(_ > 0L).map(av => s"av$av"))
-      targetIdOpt.foreach { tid =>
-        if !seen.contains(tid) && seen.size < 18 then
-          seen += tid
-          val label = item.kind match
-            case "media" | "bangumi" =>
-              val tagKind = if item.kind == "media" then "官方正版影视" else "官方正版番剧"
-              val parts = Vector(
-                Some(s"[$tagKind] 《${item.title}》"),
-                item.subtitle.map(s => s"类型:$s"),
-                item.episodeCount.map(n => s"共${n}集"),
-                item.score.map(sc => f"评分:$sc%.1f"),
-                item.badge.map(b => s"标签:$b")
-              ).flatten
-              parts.mkString(" | ")
-            case _ =>
-              val durSec = item.durationSec.getOrElse(0L)
-              val durText = item.durationSec match
-                case Some(sec) => s"${sec / 60}分${sec % 60}秒"
-                case None      => "未知"
-              val ugcTag =
-                if (durSec > 0L && durSec < 60L) || SpamTitleKeywords.exists(item.title.contains) then "UP主投稿·极短无效"
-                else if RecapTitleKeywords.exists(item.title.contains) then "UP主投稿·解说剪辑"
-                else if durSec > 0L && durSec < 600L then "UP主投稿·短片"
-                else "UP主投稿视频"
-              val parts = Vector(
-                Some(s"[$ugcTag] 《${item.title}》"),
-                Some(s"时长:$durText"),
-                item.views.map(v => s"播放:$v"),
-                item.danmaku.map(d => s"弹幕:$d"),
-                item.favorites.map(f => s"收藏:$f"),
-                item.author.map(a => s"UP主:$a"),
-                item.subtitle.map(s => s"分区:$s")
-              ).flatten
-              parts.mkString(" | ")
-          out += DecideOption(id = tid, label = label)
-      }
-    }
-    out.result()
+    yield new BilibiliService(JdkHttp.fromJdkClient(jdk), cookieStore, wbiRef, wbiGate, config, clockEpochMs)
 
   private[bilibili] def extractUrlPageOpt(raw: String): Option[Int] =
     val t = Option(raw).map(_.trim).getOrElse("")
@@ -901,120 +607,6 @@ object BilibiliService:
             .orElse(UrlBvidRe.findFirstMatchIn(s).map(m => VideoTarget.Bvid("BV" + m.group(1).drop(2))))
             .orElse(UrlAvRe.findFirstMatchIn(s).flatMap(_.group(1).toLongOption.filter(_ > 0L).map(VideoTarget.Aid.apply)))
         case _ => None
-
-  private[bilibili] def buildPlaybackPlan(
-      videoInfo: BilibiliVideo,
-      target: VideoTarget,
-      urlPageOpt: Option[Int],
-      opts: BilibiliPlayOptions
-  ): Either[BilibiliFailure, PlaybackPlan] =
-    val pages =
-      if videoInfo.pages.nonEmpty then videoInfo.pages
-      else
-        Vector(
-          BilibiliVideoPage(
-            page = 1,
-            cid = videoInfo.cid.getOrElse(0L),
-            title = videoInfo.title,
-            durationSec = videoInfo.durationSec,
-            bvid = videoInfo.bvid,
-            aid = videoInfo.aid,
-            epId = videoInfo.epId,
-            playUrl = videoInfo.playUrl
-          )
-        )
-
-    def unfinishedHistorySec(part: BilibiliVideoPage): Option[Double] =
-      videoInfo.progressSec.filter { sec =>
-        sec > 0L && (part.durationSec <= 30L || sec < part.durationSec - 15L)
-      }.map(_.toDouble)
-
-    val requestedEpPageOpt = target match
-      case VideoTarget.Episode(ep) => pages.find(_.epId.contains(ep)).map(_.page)
-      case _                       => None
-
-    val explicitPageOpt = opts.page.orElse(urlPageOpt).orElse(requestedEpPageOpt)
-
-    val selectionEither: Either[BilibiliFailure, (BilibiliVideoPage, Double, Boolean)] =
-      explicitPageOpt match
-        case Some(reqPage) =>
-          pages.find(_.page == reqPage).orElse(pages.lift(reqPage - 1)) match
-            case None =>
-              Left(BilibiliFailure("invalid_bilibili", s"Requested page $reqPage is out of range (1..${pages.size})"))
-            case Some(part) =>
-              val (sec, resumed) = opts.startSec match
-                case Some(s) => (s, false)
-                case None if opts.resume && videoInfo.lastPlayPage.contains(part.page) =>
-                  unfinishedHistorySec(part).map(s => (s, true)).getOrElse((0.0, false))
-                case None => (0.0, false)
-              Right((part, sec, resumed))
-
-        case None =>
-          opts.startSec match
-            case Some(s) =>
-              Right((pages.head, s, false))
-            case None if opts.resume =>
-              val histPageOpt = videoInfo.lastPlayPage.flatMap(lp => pages.find(_.page == lp).orElse(pages.lift(lp - 1)))
-              histPageOpt match
-                case Some(histPart) =>
-                  val prog = videoInfo.progressSec.getOrElse(0L)
-                  val alreadyFinished = histPart.durationSec > 30L && prog >= histPart.durationSec - 15L
-                  if alreadyFinished then
-                    val idx = pages.indexWhere(_.page == histPart.page)
-                    if opts.autoNext && idx >= 0 && idx + 1 < pages.size then
-                      Right((pages(idx + 1), 0.0, true))
-                    else
-                      Right((pages.head, 0.0, false))
-                  else if prog > 0L then
-                    Right((histPart, prog.toDouble, true))
-                  else
-                    Right((histPart, 0.0, histPart.page > 1))
-                case None =>
-                  unfinishedHistorySec(pages.head) match
-                    case Some(s) => Right((pages.head, s, true))
-                    case None    => Right((pages.head, 0.0, false))
-            case None =>
-              Right((pages.head, 0.0, false))
-
-    selectionEither.map { (selectedPart, effectiveStartSec, resumed) =>
-      def directPartUrl(p: BilibiliVideoPage): String =
-        if videoInfo.kind == "video" then
-          p.bvid
-            .map(bv => s"https://www.bilibili.com/video/$bv?p=${p.page}")
-            .orElse(p.aid.map(av => s"https://www.bilibili.com/video/av$av?p=${p.page}"))
-            .getOrElse(p.playUrl)
-        else p.playUrl
-
-      val startIdx = math.max(0, pages.indexWhere(_.page == selectedPart.page))
-      val currentVideoUrls =
-        if opts.autoNext then pages.drop(startIdx).map(directPartUrl)
-        else Vector(directPartUrl(selectedPart))
-
-      val subsequentSeasonUrls =
-        if opts.autoNext && opts.includeSeason && videoInfo.seasonEpisodes.nonEmpty then
-          val curSeasonIdx = videoInfo.seasonEpisodes.indexWhere(_.current)
-          if curSeasonIdx >= 0 then
-            videoInfo.seasonEpisodes.drop(curSeasonIdx + 1).flatMap { ep =>
-              val count = math.max(1, ep.pageCount)
-              (1 to count).toVector.map { pg =>
-                ep.bvid
-                  .map(bv => s"https://www.bilibili.com/video/$bv?p=$pg")
-                  .orElse(ep.aid.map(av => s"https://www.bilibili.com/video/av$av?p=$pg"))
-                  .getOrElse(ep.playUrl)
-              }
-            }
-          else Vector.empty
-        else Vector.empty
-
-      val queuedUrls = (currentVideoUrls ++ subsequentSeasonUrls).take(256)
-      PlaybackPlan(
-        selectedPart = selectedPart,
-        totalPages = pages.size,
-        startSec = effectiveStartSec,
-        resumedFromHistory = resumed,
-        queuedUrls = queuedUrls
-      )
-    }
 
   private def parseUgcSeason(
       seasonCursor: ACursor,

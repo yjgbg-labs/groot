@@ -11,8 +11,6 @@ import fs2.compression.{Compression, InflateParams}
 import groot.ServerContext
 import groot.core.http.JdkHttp
 import groot.core.kv.KvService
-import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideFailure, DecideModule, DecideOption, DecideService}
-import groot.mpv.{MpvFailure, MpvLoopMode, MpvModule, MpvPlayRequest, MpvService, MpvValidation}
 import io.circe.{ACursor, HCursor, Json}
 import io.circe.parser.parse as parseJson
 import java.net.{URLDecoder, URLEncoder}
@@ -27,49 +25,6 @@ import org.http4s.client.Client
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
-private[qishui] trait QishuiPlayerBridge:
-  def playQueue(
-      req: MpvPlayRequest,
-      itemOptions: Vector[Map[String, String]]
-  ): IO[Unit]
-
-private[qishui] object QishuiPlayerBridge:
-  val Unavailable: QishuiPlayerBridge = new QishuiPlayerBridge:
-    override def playQueue(req: MpvPlayRequest, itemOptions: Vector[Map[String, String]]): IO[Unit] =
-      IO.raiseError(QishuiFailure("qishui_unavailable", "Local mpv service is not attached to QishuiService"))
-
-  def live(mpv: MpvService): QishuiPlayerBridge = new QishuiPlayerBridge:
-    override def playQueue(req: MpvPlayRequest, itemOptions: Vector[Map[String, String]]): IO[Unit] =
-      mpv.playWithItemOptions(req, itemOptions).void.adaptError {
-        case e: MpvFailure =>
-          val mapped = e.code match
-            case "invalid_mpv"     => "invalid_qishui"
-            case "mpv_unavailable" => "qishui_unavailable"
-            case "mpv_timeout"     => "qishui_timeout"
-            case _                 => "qishui_upstream"
-          QishuiFailure(mapped, s"mpv playback failed (${e.code}): ${e.getMessage}")
-      }
-
-private[qishui] trait QishuiDecideBridge:
-  def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult]
-
-private[qishui] object QishuiDecideBridge:
-  val Unavailable: QishuiDecideBridge = new QishuiDecideBridge:
-    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
-      IO.raiseError(QishuiFailure("qishui_unavailable", "Local DecideService is not attached to QishuiService"))
-
-  def live(decide: DecideService): QishuiDecideBridge = new QishuiDecideBridge:
-    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
-      decide.choice(req).adaptError {
-        case e: DecideFailure =>
-          val mapped = e.code match
-            case "invalid_decide"     => "invalid_qishui"
-            case "decide_unavailable" => "qishui_unavailable"
-            case "decide_timeout"     => "qishui_timeout"
-            case _                    => "qishui_upstream"
-          QishuiFailure(mapped, s"Decision model failed (${e.code}): ${e.getMessage}")
-      }
-
 final class QishuiService private (
     grootHome: Path,
     kv: KvService,
@@ -78,11 +33,10 @@ final class QishuiService private (
     likedCacheRef: Ref[IO, Option[(String, String)]],
     feedCounters: ConcurrentHashMap[String, (Int, Long)],
     playerInfoCache: ConcurrentHashMap[String, (Json, Long)],
+    trackMetaCache: ConcurrentHashMap[String, (QishuiTrackItem, Long)],
     authMutex: Mutex[IO],
     tokenMutex: Mutex[IO],
     http: Client[IO],
-    playerBridge: QishuiPlayerBridge,
-    decideBridge: QishuiDecideBridge,
     config: IO[QishuiConfig],
     clockEpochMs: IO[Long]
 ):
@@ -241,7 +195,7 @@ final class QishuiService private (
           updatedAt = Some(Instant.ofEpochMilli(nowMs).toString)
         )
         _ <- kv.putJson(StateKey, nextState) *> stateRef.set(nextState)
-        _ <- likedCacheRef.set(None) *> IO(feedCounters.clear()) *> IO(playerInfoCache.clear())
+        _ <- likedCacheRef.set(None) *> IO(feedCounters.clear()) *> IO(playerInfoCache.clear()) *> IO(trackMetaCache.clear())
       yield finalCred
     }
 
@@ -252,7 +206,7 @@ final class QishuiService private (
         nowMs <- clockEpochMs
         next = cur.copy(credentials = None, updatedAt = Some(Instant.ofEpochMilli(nowMs).toString))
         _ <- kv.putJson(StateKey, next) *> stateRef.set(next)
-        _ <- likedCacheRef.set(None) *> IO(feedCounters.clear()) *> IO(playerInfoCache.clear())
+        _ <- likedCacheRef.set(None) *> IO(feedCounters.clear()) *> IO(playerInfoCache.clear()) *> IO(trackMetaCache.clear())
       yield QishuiLogoutResult(loggedOut = true, deviceId = cur.deviceId)
     }
 
@@ -541,197 +495,49 @@ final class QishuiService private (
       _ <- callPlatformAccount(subpath, payload, deviceId, cred, allowRenew = true, allowRetry = false, cfg)
     yield QishuiLikeResult(id = trackId, liked = liked)
 
-  // --- Playback on groot.mpv with native per-track CENC decryption ---
+  // --- Stream Resolution (Inline video_model -> mget -> exact search -> VOD url_player_info -> H5 SEO) ---
 
-  def play(opts: QishuiPlayOptions): IO[QishuiPlayResult] =
-    val cleanIdOpt = opts.id.map(_.trim).filter(_.nonEmpty)
-    val cleanPlOpt = opts.playlistId.map(_.trim).filter(_.nonEmpty)
-    val cleanQueryOpt = opts.query.map(_.trim).filter(_.nonEmpty)
-    val feedRequested = opts.feed || opts.sceneId.isDefined
-    val sourceCount =
-      (if cleanIdOpt.isDefined then 1 else 0) +
-        (if cleanPlOpt.isDefined then 1 else 0) +
-        (if cleanQueryOpt.isDefined then 1 else 0) +
-        (if feedRequested then 1 else 0)
-
-    if sourceCount == 0 then
-      IO.raiseError(
-        QishuiFailure("invalid_qishui", "Provide one playback target: id (track ID / URL / 'liked' / 'recent'), playlistId, query, or feed=true / sceneId")
-      )
-    else if sourceCount > 1 then
-      IO.raiseError(
-        QishuiFailure("invalid_qishui", "Provide only one primary target among id, playlistId, query, and feed/sceneId")
-      )
-    else if opts.count < 1 || opts.count > 50 then
-      IO.raiseError(QishuiFailure("invalid_qishui", "count must be between 1 and 50"))
-    else if opts.volume.exists(v => v < 0 || v > 150) then
-      IO.raiseError(QishuiFailure("invalid_qishui", "volume must be between 0 and 150"))
+  def stream(rawIds: List[String], qualityOverride: Option[QishuiAudioQuality]): IO[QishuiStreamResult] =
+    if rawIds.isEmpty || rawIds.size > 50 then
+      IO.raiseError(QishuiFailure("invalid_qishui", "ids must contain 1..50 track IDs or URLs"))
     else
       for
+        trackIds <- rawIds.toVector.traverse(raw => IO.fromEither(extractTrackIdEither(raw)))
         cfg <- config
         nowMs <- clockEpochMs
-        targetMpv = opts.mpvName.map(_.trim).filter(_.nonEmpty).getOrElse(cfg.defaultMpvName.trim)
-        _ <- IO.raiseWhen(!targetMpv.matches(MpvValidation.NamePattern))(
-          QishuiFailure("invalid_qishui", s"Invalid mpvName '$targetMpv'")
-        )
-        _ <- IO.raiseWhen(targetMpv == "cast")(
-          QishuiFailure("invalid_qishui", "mpvName 'cast' is reserved for mobile wireless casting")
-        )
-        wantedQuality = opts.quality.getOrElse(cfg.defaultQuality)
-        recalled <- recallTracksForPlay(cleanIdOpt, cleanPlOpt, cleanQueryOpt, feedRequested, opts, cfg, nowMs)
-        (sourceLabel, candidateTracks, matchedQueryOpt, matchedConfOpt, decisionModelOpt) = recalled
-        _ <- IO.raiseWhen(candidateTracks.isEmpty)(
-          QishuiFailure("qishui_not_found", s"No Qishui tracks found for $sourceLabel")
-        )
-        resolvedPairs <- candidateTracks.parTraverseN(4) { item =>
-          resolvePlayableStream(item, wantedQuality, cfg, nowMs).attempt.map(_.toOption)
+        wantedQuality = qualityOverride.getOrElse(cfg.defaultQuality)
+        outcomes <- trackIds.parTraverseN(4) { tid =>
+          val itemIO: IO[QishuiTrackItem] = getCachedTrackMeta(tid, nowMs) match
+            case Some(cached) => IO.pure(cached)
+            case None =>
+              fetchTrackEntityWithFallback(tid, cfg, nowMs).flatMap { te =>
+                IO.fromOption(parseTrackItem(te))(
+                  QishuiFailure("qishui_not_found", s"Track '$tid' not found on Qishui")
+                )
+              }
+          itemIO.flatMap(item => resolvePlayableStream(item, wantedQuality, cfg, nowMs)).attempt.map(tid -> _)
         }
-        playable = resolvedPairs.flatten
-        _ <- IO.raiseWhen(playable.isEmpty)(
-          QishuiFailure("qishui_not_playable", s"None of the selected Qishui tracks ($sourceLabel) returned a playable audio stream")
-        )
-        urls = playable.map(_.url)
-        itemOpts = playable.map { rt =>
-          val displayTitle =
-            if rt.meta.artist.nonEmpty then s"${rt.meta.name} - ${rt.meta.artist}"
-            else rt.meta.name
-          val base = Map("force-media-title" -> displayTitle, "ytdl" -> "no")
-          rt.spadeKeyHex match
-            case Some(hex) => base + ("demuxer-lavf-o" -> s"decryption_key=$hex")
-            case None      => base
-        }
-        _ <- playerBridge.playQueue(
-          req = MpvPlayRequest(
-            name = targetMpv,
-            urls = urls,
-            append = opts.append,
-            video = opts.video,
-            ytdl = false,
-            volume = opts.volume,
-            loop = opts.loop
-          ),
-          itemOptions = itemOpts
-        )
-        queuedMetas = playable.map(_.meta)
-      yield QishuiPlayResult(
-        source = sourceLabel,
-        mpvName = targetMpv,
-        video = opts.video,
-        append = opts.append,
-        queuedCount = queuedMetas.size,
-        nowPlaying = queuedMetas.head,
-        tracks = queuedMetas,
-        matchedQuery = matchedQueryOpt,
-        matchedConfidence = matchedConfOpt,
-        decisionModel = decisionModelOpt
+        resolved = outcomes.collect { case (_, Right(s)) => s }
+        skipped = outcomes.collect { case (tid, Left(_)) => tid }
+        _ <-
+          if resolved.nonEmpty then IO.unit
+          else
+            outcomes.collectFirst { case (_, Left(err)) => err } match
+              case Some(err) => IO.raiseError(err)
+              case None      => IO.raiseError(QishuiFailure("qishui_not_playable", "No playable Qishui audio stream resolved"))
+      yield QishuiStreamResult(
+        requestedCount = trackIds.size,
+        resolvedCount = resolved.size,
+        streams = resolved,
+        skippedIds = skipped
       )
-
-  private def recallTracksForPlay(
-      idOpt: Option[String],
-      playlistIdOpt: Option[String],
-      queryOpt: Option[String],
-      feedRequested: Boolean,
-      opts: QishuiPlayOptions,
-      cfg: QishuiConfig,
-      nowMs: Long
-  ): IO[(String, Vector[QishuiTrackItem], Option[String], Option[Double], Option[String])] =
-    if feedRequested then
-      feed(opts.sceneId, math.min(opts.count, 30), reset = false).map { res =>
-        val label = opts.sceneId.fold("feed")(sid => s"feed:scene:$sid")
-        (label, res.tracks.take(opts.count), None, None, None)
-      }
-    else if playlistIdOpt.isDefined then
-      val rawPl = playlistIdOpt.get
-      playlist(rawPl, ownerId = None, limit = opts.count, offset = 0).map { res =>
-        val label = if isLikedAlias(rawPl) then "liked" else s"playlist:${res.playlist.map(_.id).getOrElse(rawPl)}"
-        (label, res.tracks.take(opts.count), None, None, None)
-      }
-    else if idOpt.isDefined then
-      val raw = idOpt.get
-      if isLikedAlias(raw) then
-        playlist("liked", ownerId = None, limit = opts.count, offset = 0).map { res =>
-          ("liked", res.tracks.take(opts.count), None, None, None)
-        }
-      else if raw.equalsIgnoreCase("recent") then
-        recent(limit = opts.count, offset = 0).map { res =>
-          ("recent", res.tracks.take(opts.count), None, None, None)
-        }
-      else if raw.toLowerCase(Locale.ROOT).startsWith("playlist:") || extractExplicitPlaylistUrlId(raw).isDefined then
-        val plTarget = if raw.toLowerCase(Locale.ROOT).startsWith("playlist:") then raw.drop("playlist:".length).trim else raw
-        playlist(plTarget, ownerId = None, limit = opts.count, offset = 0).map { res =>
-          (s"playlist:${res.playlist.map(_.id).getOrElse(plTarget)}", res.tracks.take(opts.count), None, None, None)
-        }
-      else
-        for
-          tid <- IO.fromEither(extractTrackIdEither(raw))
-          te <- fetchTrackEntityWithFallback(tid, cfg, nowMs)
-          item <- IO.fromOption(parseTrackItem(te))(
-            QishuiFailure("qishui_not_found", s"Track '$tid' not found on Qishui")
-          )
-        yield (s"track:$tid", Vector(item), None, None, None)
-    else
-      selectTrackByQuery(queryOpt.get, opts.model, cfg, nowMs)
-
-  private def selectTrackByQuery(
-      queryText: String,
-      modelOverride: Option[String],
-      cfg: QishuiConfig,
-      nowMs: Long
-  ): IO[(String, Vector[QishuiTrackItem], Option[String], Option[Double], Option[String])] =
-    val searchId = UUID.randomUUID().toString
-    val payload = Json.obj(
-      "q" -> Json.fromString(queryText),
-      "cursor" -> Json.fromString("0"),
-      "search_id" -> Json.fromString(searchId),
-      "from_search_id" -> Json.fromString(searchId),
-      "search_method" -> Json.fromString("input"),
-      "search_type" -> Json.fromString("track"),
-      "search_scene" -> Json.fromString("normal"),
-      "scene_name" -> Json.fromString("search"),
-      "ab_param" -> Json.fromString(""),
-      "last_viewed_media" -> Json.obj()
-    )
-    for
-      data <- callPlatformRead("/search/", payload, cfg)
-      groups = arr(data.hcursor.downField("result_groups").focus.getOrElse(Json.arr()))
-      grpOpt = groups.find(g => str(g.hcursor, "id") == "tracks").orElse(groups.headOption)
-      rawRows = grpOpt.toVector.flatMap(g => arr(g.hcursor.downField("data").focus.getOrElse(Json.arr()))).take(15)
-      candidates = rawRows.flatMap { row =>
-        extractTrackEntity(row).flatMap { te =>
-          cachePlayerInfoFromEntity(te, nowMs)
-          parseTrackItem(te).map(item => (item, te))
-        }
-      }
-      _ <- IO.raiseWhen(candidates.isEmpty)(
-        QishuiFailure("qishui_not_found", s"No Qishui songs found for '$queryText'")
-      )
-      decideOpts = buildSongDecideOptions(candidates)
-      decision <- decideBridge.chooseCandidate(
-        DecideChoiceRequest(
-          question = SongDecisionPrompt,
-          context = Some(s"用户搜歌关键词：$queryText"),
-          options = decideOpts,
-          allowNone = true,
-          minConfidence = 0.15,
-          model = modelOverride.map(_.trim).filter(_.nonEmpty)
-        )
-      )
-      chosenId <- IO.fromOption(decision.selectedId)(
-        QishuiFailure("qishui_not_found", s"No Qishui song matched '$queryText' with sufficient confidence")
-      )
-      chosenTrack <- IO.fromOption(candidates.find(_._1.id == chosenId).map(_._1))(
-        QishuiFailure("qishui_not_found", s"Selected track '$chosenId' missing from recall set")
-      )
-    yield (s"query:$queryText", Vector(chosenTrack), Some(queryText), Some(decision.confidence), Some(decision.model))
-
-  // --- Stream Resolution (Inline video_model -> mget -> exact search -> VOD url_player_info -> H5 SEO) ---
 
   private def resolvePlayableStream(
       trackItem: QishuiTrackItem,
       wantedQuality: QishuiAudioQuality,
       cfg: QishuiConfig,
       nowMs: Long
-  ): IO[ResolvedStream] =
+  ): IO[QishuiResolvedStream] =
     for
       st <- stateRef.get
       hasUser = st.credentials.exists(_.userId.nonEmpty)
@@ -752,19 +558,18 @@ final class QishuiService private (
       resolved <- resolvedOpt match
         case Some(ok) => IO.pure(ok)
         case None     => resolveFromH5SeoFallback(trackItem.id, wantedQuality, cfg)
-    yield ResolvedStream(
+    yield QishuiResolvedStream(
+      id = trackItem.id,
+      name = trackItem.name,
+      artist = trackItem.artist,
+      durationSec = trackItem.durationSec,
       url = resolved.url,
-      spadeKeyHex = resolved.spadeKeyHex,
-      meta = QishuiQueuedTrack(
-        id = trackItem.id,
-        name = trackItem.name,
-        artist = trackItem.artist,
-        quality = resolved.quality.toString,
-        bitrateKbps = math.max(1, (resolved.bitrateBps / 1000L).toInt),
-        codec = resolved.codec,
-        encrypted = resolved.spadeKeyHex.isDefined,
-        previewOnly = resolved.previewOnly
-      )
+      decryptionKey = resolved.spadeKeyHex,
+      quality = resolved.quality.toString,
+      bitrateKbps = math.max(1, (resolved.bitrateBps / 1000L).toInt),
+      codec = resolved.codec,
+      encrypted = resolved.spadeKeyHex.isDefined,
+      previewOnly = resolved.previewOnly
     )
 
   private def pickBestStreamFromPlayerInfo(
@@ -1445,6 +1250,10 @@ final class QishuiService private (
   private def cachePlayerInfoFromEntity(trackEntity: Json, nowMs: Long): Unit =
     val id = str(trackEntity.hcursor.downField("base_info"), "id")
     if id.nonEmpty then
+      parseTrackItem(trackEntity).foreach { item =>
+        if trackMetaCache.size() > 512 then trackMetaCache.clear()
+        trackMetaCache.put(id, (item, nowMs + 15L * 60_000L))
+      }
       extractPlayerInfo(trackEntity).foreach { pi =>
         if hasAnyPlayerGrant(pi) then
           if playerInfoCache.size() > 512 then playerInfoCache.clear()
@@ -1459,6 +1268,14 @@ final class QishuiService private (
             if !existingHasFull || hasFullPlayerGrant(pi) then
               playerInfoCache.put(id, (pi, expMs))
       }
+
+  private def getCachedTrackMeta(trackId: String, nowMs: Long): Option[QishuiTrackItem] =
+    Option(trackMetaCache.get(trackId)).flatMap { (item, expMs) =>
+      if expMs > nowMs then Some(item)
+      else
+        trackMetaCache.remove(trackId)
+        None
+    }
 
   private def getCachedPlayerInfo(trackId: String, nowMs: Long): Option[Json] =
     Option(playerInfoCache.get(trackId)).flatMap { (pi, expMs) =>
@@ -1481,9 +1298,6 @@ object QishuiService:
     "volcengineapi.com", "douyin.com", "qishui.com", "zijieapi.com"
   )
 
-  private val SongDecisionPrompt =
-    "选出最匹配用户搜歌关键词的歌曲：优先原唱官方完整可播版本（收藏与评论数高、时长正常），绝不选仅几十秒的试听残片或无关翻唱/DJ改版（除非用户明确搜翻唱/DJ）；若无匹配歌曲则选 0。"
-
   private final case class AccountProfile(
       userId: String,
       nickname: Option[String],
@@ -1500,39 +1314,20 @@ object QishuiService:
       previewOnly: Boolean
   )
 
-  private final case class ResolvedStream(
-      url: String,
-      spadeKeyHex: Option[String],
-      meta: QishuiQueuedTrack
-  )
-
   def liveResource(ctx: ServerContext, config: IO[QishuiConfig]): Resource[IO, QishuiService] =
-    for
-      mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config), ctx.streams)
-      decide <- DecideService.resource(
-        grootHome = ctx.home,
-        config = ctx.config(DecideModule.config),
-        httpClient = Some(ctx.http),
-        registerGlobal = false
-      )
-      svc <- resource(
-        kv = ctx.kv,
-        grootHome = ctx.home,
-        config = config,
-        httpClient = Some(ctx.http),
-        playerBridge = QishuiPlayerBridge.live(mpv),
-        decideBridge = QishuiDecideBridge.live(decide)
-      )
-    yield svc
+    resource(
+      kv = ctx.kv,
+      grootHome = ctx.home,
+      config = config,
+      httpClient = Some(ctx.http)
+    )
 
   def resource(
       kv: KvService,
       grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,
       config: IO[QishuiConfig] = IO.pure(QishuiConfig()),
       httpClient: Option[HttpClient] = None,
-      clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis),
-      playerBridge: QishuiPlayerBridge = QishuiPlayerBridge.Unavailable,
-      decideBridge: QishuiDecideBridge = QishuiDecideBridge.Unavailable
+      clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis)
   ): Resource[IO, QishuiService] =
     for
       jdk <- JdkHttp.sharedOrManaged(httpClient)
@@ -1552,6 +1347,7 @@ object QishuiService:
       tokenMutex <- Resource.eval(Mutex[IO])
       feedCounters = new ConcurrentHashMap[String, (Int, Long)]()
       playerInfoCache = new ConcurrentHashMap[String, (Json, Long)]()
+      trackMetaCache = new ConcurrentHashMap[String, (QishuiTrackItem, Long)]()
     yield new QishuiService(
       grootHome = grootHome,
       kv = kv,
@@ -1560,11 +1356,10 @@ object QishuiService:
       likedCacheRef = likedCacheRef,
       feedCounters = feedCounters,
       playerInfoCache = playerInfoCache,
+      trackMetaCache = trackMetaCache,
       authMutex = authMutex,
       tokenMutex = tokenMutex,
       http = JdkHttp.fromJdkClient(jdk),
-      playerBridge = playerBridge,
-      decideBridge = decideBridge,
       config = config,
       clockEpochMs = clockEpochMs
     )
@@ -1648,10 +1443,19 @@ object QishuiService:
       val playableCond = str(comm, "playable_condition").toLowerCase(Locale.ROOT)
       val payType = intOpt(comm, "payment_type").getOrElse(0)
       val vipReq = playableCond.contains("vip") || payType == 3
-      val bitRates = arr(c.downField("player_info").downField("full").downField("bit_rates").focus.getOrElse(Json.arr()))
+      val pi = c.downField("player_info")
+      val hasFull = pi.downField("full").downField("video_model_info").focus.exists(_.isObject)
+      val hasPreview = pi.downField("preview").downField("video_model_info").focus.exists(_.isObject)
+      val playableState =
+        if hasFull then "full"
+        else if hasPreview then "preview"
+        else if vipReq then "locked"
+        else "unknown"
+      val bitRates = arr(pi.downField("full").downField("bit_rates").focus.getOrElse(Json.arr()))
       val quals = bitRates
         .flatMap(b => opt(b.hcursor, "quality").map(normalizeQuality).map(_.toString))
         .distinct
+      val stats = c.downField("media_stats")
       QishuiTrackItem(
         id = id,
         name = name,
@@ -1662,7 +1466,10 @@ object QishuiService:
         durationSec = math.round(durMs / 10.0) / 100.0,
         coverUrl = coverOpt,
         vipRequired = vipReq,
-        qualities = quals
+        playable = playableState,
+        qualities = quals,
+        collectedCount = longOpt(stats, "count_collected"),
+        commentCount = longOpt(stats, "count_comment")
       )
     }
 
@@ -1700,37 +1507,6 @@ object QishuiService:
   private def deduplicatePlaylists(items: Vector[QishuiPlaylistItem]): Vector[QishuiPlaylistItem] =
     val seen = scala.collection.mutable.HashSet.empty[String]
     items.filter(p => seen.add(p.id))
-
-  private[qishui] def buildSongDecideOptions(candidates: Vector[(QishuiTrackItem, Json)]): Vector[DecideOption] =
-    val seen = scala.collection.mutable.HashSet.empty[String]
-    candidates.flatMap { (item, te) =>
-      if !seen.add(item.id) then None
-      else
-        val pi = te.hcursor.downField("player_info")
-        val hasFull = pi.downField("full").downField("video_model_info").focus.exists(_.isObject)
-        val hasPreview = pi.downField("preview").downField("video_model_info").focus.exists(_.isObject)
-        val playTag =
-          if hasFull then
-            val maxQ = if item.qualities.contains("lossless") then "无损FLAC" else "高音质"
-            s"完整可播·$maxQ"
-          else if hasPreview then "仅试听片段"
-          else if item.vipRequired then "需VIP"
-          else "歌曲"
-        val stats = te.hcursor.downField("media_stats")
-        val collectedOpt = longOpt(stats, "count_collected")
-        val commentOpt = longOpt(stats, "count_comment")
-        val durSec = item.durationSec.toLong
-        val durText = s"${durSec / 60}分${durSec % 60}秒"
-        val parts = Vector(
-          Some(s"[$playTag] 《${item.name}》"),
-          Option.when(item.artist.nonEmpty)(s"歌手:${item.artist}"),
-          item.album.map(a => s"专辑:$a"),
-          Some(s"时长:$durText"),
-          collectedOpt.map(v => s"收藏:$v"),
-          commentOpt.map(v => s"评论:$v")
-        ).flatten
-        Some(DecideOption(id = item.id, label = parts.mkString(" | ")))
-    }
 
   private def extractCandidatesFromVideoModel(
       vmFocusOpt: Option[Json],

@@ -3,6 +3,8 @@ package framework.http
 import cats.effect.IO
 import framework.model.JsonModel
 import fs2.Stream
+import org.http4s.Headers
+import org.typelevel.ci.CIString
 
 private[framework] final class InputKey[A]
 private[framework] final class ResponseKey[A]
@@ -18,10 +20,17 @@ final class Input[A] private[framework] (
     init(using config)
     this
 
-final class RequestContext private[framework] (slots: Map[InputKey[?], Int], values: Vector[Any]):
+final class RequestContext private[framework] (
+    slots: Map[InputKey[?], Int],
+    values: Vector[Any],
+    val headers: Headers = Headers.empty
+):
   def read[A](input: Input[A]): A =
     val slot = slots.getOrElse(input.key, throw new IllegalArgumentException("Input belongs to a different endpoint"))
     values(slot).asInstanceOf[A]
+
+  def header(name: String): Option[String] =
+    headers.get(CIString(name)).map(_.head.value)
 
 private[framework] enum ResponseBody:
   case Text(value: String)

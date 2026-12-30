@@ -8,8 +8,6 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.graaljs.GraalCommandSdk
 import groot.core.kv.KvService
-import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideOptionScore}
-import groot.mpv.MpvPlayRequest
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.io.ByteArrayOutputStream
@@ -19,7 +17,6 @@ import java.nio.file.{Files, Path}
 import java.security.{KeyFactory, Signature}
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import munit.CatsEffectSuite
 import scala.jdk.CollectionConverters.*
@@ -34,12 +31,6 @@ class QishuiSuite extends CatsEffectSuite:
         Using.resource(Files.walk(dir))(_.iterator().asScala.toVector.reverse.foreach(Files.deleteIfExists))
     }
   )
-
-  private final class RecordingPlayerBridge extends QishuiPlayerBridge:
-    val calls = new CopyOnWriteArrayList[(MpvPlayRequest, Vector[Map[String, String]])]()
-    override def playQueue(req: MpvPlayRequest, itemOptions: Vector[Map[String, String]]): IO[Unit] = IO {
-      val _ = calls.add((req, itemOptions))
-    }
 
   // Real verified Qishui spade_a token from live Car /feed/song-tab/
   private val SampleSpadeA = "nLwSy2mFIchrghHJXIUX+VqAIsxotBLkbZ0RzG6BPNG8rfRoaA=="
@@ -85,10 +76,9 @@ class QishuiSuite extends CatsEffectSuite:
     val b64 = Base64.getEncoder.encodeToString(certDer).grouped(64).mkString("\n")
     s"-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
 
-  test("QishuiConfig validates URLs, mpvName, durations, and bounds") {
+  test("QishuiConfig validates URLs, durations, and bounds") {
     assert(Validator[QishuiConfig].validate(QishuiConfig()).isRight)
     assert(Validator[QishuiConfig].validate(QishuiConfig(openDouyinHost = "ftp://bad")).isLeft)
-    assert(Validator[QishuiConfig].validate(QishuiConfig(defaultMpvName = "-invalid")).isLeft)
     assert(Validator[QishuiConfig].validate(QishuiConfig(timeout = "not-a-duration")).isLeft)
     assert(Validator[QishuiConfig].validate(QishuiConfig(maxResponseBytes = 1024)).isLeft)
   }
@@ -503,21 +493,6 @@ class QishuiSuite extends CatsEffectSuite:
         openClientHost = base,
         lunaHost = base
       )
-      val player = new RecordingPlayerBridge()
-      val decideRequests = new CopyOnWriteArrayList[DecideChoiceRequest]()
-      val decideBridge = new QishuiDecideBridge:
-        override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] = IO {
-          val _ = decideRequests.add(req)
-          DecideChoiceResult(
-            selectedId = Some(req.options.head.id),
-            selectedIndex = Some(0),
-            confidence = 0.99,
-            noneProbability = 0.001,
-            scores = req.options.zipWithIndex.map((o, i) => DecideOptionScore(o.id, if i == 0 then 0.99 else 0.01)),
-            model = "Qwen3-4B-Q4_K_M",
-            durationMs = 120L
-          )
-        }
 
       (for
         kv <- KvService.resource(dir)
@@ -525,9 +500,7 @@ class QishuiSuite extends CatsEffectSuite:
           kv = kv,
           grootHome = dir,
           config = IO.pure(cfg),
-          clockEpochMs = IO.pure(1_798_620_000_000L),
-          playerBridge = player,
-          decideBridge = decideBridge
+          clockEpochMs = IO.pure(1_798_620_000_000L)
         )
       yield (kv, svc)).use { (kv, svc) =>
         val app = httpApp {
@@ -546,13 +519,14 @@ class QishuiSuite extends CatsEffectSuite:
           logoutMissing <- sdk.call("qishui.logout", Json.obj()).attempt
           _ = assert(logoutMissing.isLeft, "qishui.logout must be CLI-only and hidden from GraalJS")
 
-          // 2. Unauthenticated public search + modes + feed work via client_token (SVIP tracks are previewOnly before login)
+          // 2. Unauthenticated public search + modes + stream work via client_token (SVIP tracks resolve previewOnly=true)
           who0 <- svc.whoami
           _ = assertEquals(who0.authenticated, false)
           modesRes <- sdk.call("qishui.modes", Json.obj())
           _ = assertEquals(modesRes.hcursor.get[Int]("status"), Right(200))
-          anonPlay <- svc.play(QishuiPlayOptions(id = Some("6726058371088123905")))
-          _ = assertEquals(anonPlay.nowPlaying.previewOnly, true, "Unauthenticated SVIP track should resolve to previewOnly=true")
+          anonStream <- svc.stream(List("6726058371088123905"), None)
+          _ = assertEquals(anonStream.streams.head.previewOnly, true)
+          _ = assertEquals(anonStream.streams.head.decryptionKey.map(_.length), Some(32))
 
           // 3. Complete QR login flow -> persists to KV qishui:state
           sse <- svc.login
@@ -562,23 +536,32 @@ class QishuiSuite extends CatsEffectSuite:
           savedKv <- kv.decodeJson[StoredQishuiState](QishuiService.StateKey).map(_.flatMap(_.toOption))
           _ = assert(savedKv.flatMap(_.credentials).exists(_.userId == "998877"))
 
-          // 3b. Logged-in play by id sends client_token + common_params.user_id and upgrades SVIP track to full lossless!
-          svipPlay <- svc.play(QishuiPlayOptions(id = Some("6726058371088123905")))
-          _ = assertEquals(svipPlay.nowPlaying.previewOnly, false, "Logged-in SVIP track must unlock full stream (previewOnly=false)")
-          _ = assertEquals(svipPlay.nowPlaying.quality, "lossless")
-          _ = assertEquals(svipPlay.nowPlaying.codec, "flac")
+          // 3b. Logged-in stream sends client_token + common_params.user_id and unlocks SVIP full lossless FLAC!
+          svipStreamRes <- sdk.call("qishui.stream", Json.obj("ids" -> Json.arr(Json.fromString("6726058371088123905"))))
+          _ = assertEquals(svipStreamRes.hcursor.get[Int]("status"), Right(200), svipStreamRes.noSpaces)
+          svipStream <- IO.fromEither(svipStreamRes.hcursor.downField("body").as[QishuiStreamResult](using JsonModel[QishuiStreamResult].decoder))
+          _ = assertEquals(svipStream.streams.head.previewOnly, false)
+          _ = assertEquals(svipStream.streams.head.quality, "lossless")
+          _ = assertEquals(svipStream.streams.head.codec, "flac")
+          _ = assertEquals(svipStream.streams.head.decryptionKey.map(_.length), Some(32))
 
           who1 <- svc.whoami
           _ = assertEquals(who1.authenticated, true)
           _ = assertEquals(who1.nickname, Some("车载测试员"))
           _ = assertEquals(who1.isVip, true)
 
-          // 4. Track metadata & LRC lyrics
+          // 4. Search exposes playable='full', collectedCount, and commentCount for downstream GraalJS decision scripts
+          sRes <- svc.search("富士山下", QishuiSearchKind.track, limit = 5, offset = 0)
+          _ = assertEquals(sRes.tracks.head.playable, "full")
+          _ = assertEquals(sRes.tracks.head.collectedCount, Some(180000L))
+          _ = assertEquals(sRes.tracks.head.commentCount, Some(5200L))
+
+          // 5. Track metadata & LRC lyrics
           td <- svc.track("https://qishui.douyin.com/s/test/?track_id=7524878557933471745", includeLyrics = true)
           _ = assertEquals(td.name, "富士山下")
           _ = assertEquals(td.lyricLrc, Some("[00:01.00]测试歌词"))
 
-          // 5. Playlists & 'liked' virtual alias + recent + like
+          // 6. Playlists & 'liked' virtual alias + recent + like + feed
           pls <- svc.playlists
           _ = assertEquals(pls.likedPlaylistId, Some("555001"))
           likedPl <- svc.playlist("liked", None, limit = 10, offset = 0)
@@ -587,40 +570,14 @@ class QishuiSuite extends CatsEffectSuite:
           _ = assertEquals(rec.tracks.size, 1)
           lk <- svc.like("7524878557933471745", liked = true)
           _ = assertEquals(lk.liked, true)
+          fd <- svc.feed(Some(34), limit = 5, reset = false)
+          _ = assertEquals(fd.tracks.size, 2)
 
-          // 6. One-click search + decide + Lossless FLAC CENC mpv playback
-          playQueryRes <- sdk.call("qishui.play", Json.obj("query" -> Json.fromString("富士山下 陈奕迅")))
-          _ = assertEquals(playQueryRes.hcursor.get[Int]("status"), Right(200), playQueryRes.noSpaces)
-          playQuery <- IO.fromEither(playQueryRes.hcursor.downField("body").as[QishuiPlayResult](using JsonModel[QishuiPlayResult].decoder))
-          _ = assertEquals(playQuery.mpvName, "music")
-          _ = assertEquals(playQuery.video, false)
-          _ = assertEquals(playQuery.nowPlaying.quality, "lossless")
-          _ = assertEquals(playQuery.nowPlaying.codec, "flac")
-          _ = assertEquals(playQuery.nowPlaying.encrypted, true)
-          _ = assertEquals(playQuery.decisionModel, Some("Qwen3-4B-Q4_K_M"))
-          _ = assert(!decideRequests.isEmpty)
-          _ = assert(decideRequests.get(0).options.head.label.contains("[完整可播·无损FLAC]"))
+          // 7. Validation errors on stream
+          badEmpty <- sdk.call("qishui.stream", Json.obj("ids" -> Json.arr()))
+          _ = assertEquals(badEmpty.hcursor.get[Int]("status"), Right(400))
 
-          (mpvReq1, itemOpts1) = player.calls.get(2)
-          _ = assertEquals(mpvReq1.name, "music")
-          _ = assertEquals(mpvReq1.video, false)
-          _ = assertEquals(mpvReq1.ytdl, false)
-          _ = assertEquals(itemOpts1.head("force-media-title"), "富士山下 - 陈奕迅")
-          _ = assert(itemOpts1.head("demuxer-lavf-o").startsWith("decryption_key="))
-          _ = assertEquals(itemOpts1.head("demuxer-lavf-o").drop("decryption_key=".length).length, 32)
-
-          // 7. Play scene radio feed (sceneId = 34) queues multiple tracks
-          playFeed <- svc.play(QishuiPlayOptions(sceneId = Some(34), count = 5))
-          _ = assertEquals(playFeed.queuedCount, 2)
-          _ = assertEquals(playFeed.source, "feed:scene:34")
-
-          // 8. Validation errors: mutual exclusion & reserved 'cast' mpvName
-          badBoth <- sdk.call("qishui.play", Json.obj("id" -> Json.fromString("7524878557933471745"), "query" -> Json.fromString("富士山下")))
-          _ = assertEquals(badBoth.hcursor.get[Int]("status"), Right(400))
-          badCast <- sdk.call("qishui.play", Json.obj("id" -> Json.fromString("7524878557933471745"), "mpvName" -> Json.fromString("cast")))
-          _ = assertEquals(badCast.hcursor.get[Int]("status"), Right(400))
-
-          // 9. Logout clears credentials while preserving deviceId
+          // 8. Logout clears credentials while preserving deviceId
           out <- svc.logout
           _ = assert(out.loggedOut)
           whoAfter <- svc.whoami
