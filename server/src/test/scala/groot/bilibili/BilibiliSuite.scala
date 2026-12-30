@@ -8,6 +8,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.GraalCommandSdk
+import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideOptionScore}
 import groot.mpv.{MpvInstanceStatus, MpvLoopMode, MpvPlayRequest, MpvValidation}
 import io.circe.Json
 import java.net.{InetSocketAddress, URI}
@@ -294,6 +295,20 @@ class BilibiliSuite extends CatsEffectSuite:
     (tempDir, mockUpstream).tupled.use { case (home, (_, baseUrl)) =>
       val cfg = BilibiliConfig(apiBaseUrl = baseUrl)
       val bridge = new RecordingPlayerBridge()
+      val decideRequests = new CopyOnWriteArrayList[DecideChoiceRequest]()
+      val decideBridge = new BilibiliDecideBridge:
+        override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] = IO {
+          decideRequests.add(req)
+          val mdl = req.model.getOrElse("Qwen3-1.7B-Q8_0")
+          if req.context.exists(_.contains("找不到任何匹配")) then
+            DecideChoiceResult(None, None, 0.95, 0.95, req.options.map(o => DecideOptionScore(o.id, 0.01)), mdl, 45L)
+          else
+            val idx = req.options.indexWhere(_.label.contains("[官方正版")) match
+              case i if i >= 0 => i
+              case _           => 0
+            val chosen = req.options(idx)
+            DecideChoiceResult(Some(chosen.id), Some(idx), 0.94, 0.02, req.options.map(o => DecideOptionScore(o.id, if o.id == chosen.id then 0.94 else 0.02)), mdl, 52L)
+        }
 
       val unauthedCheck = BilibiliService.resource(grootHome = home, config = IO.pure(cfg), playerBridge = bridge).use { svc =>
         val sdk = GraalCommandSdk(httpApp { BilibiliModule.routes(svc) })
@@ -313,7 +328,7 @@ class BilibiliSuite extends CatsEffectSuite:
             Vector((".bilibili.com", "SESSDATA", "vip-sessdata-value", true))
           )
         }
-        _ <- BilibiliService.resource(grootHome = home, config = IO.pure(cfg), playerBridge = bridge).use { svc =>
+        _ <- BilibiliService.resource(grootHome = home, config = IO.pure(cfg), playerBridge = bridge, decideBridge = decideBridge).use { svc =>
           val sdk = GraalCommandSdk(httpApp { BilibiliModule.routes(svc) })
           for
             // Search video (also exercises automatic WBI refresh after first -403 wbi error!)
@@ -404,6 +419,27 @@ class BilibiliSuite extends CatsEffectSuite:
                 "https://www.bilibili.com/bangumi/play/ep8890067"
               )
             )
+
+            // Play 5: One-click search + decide + play via query (and optional model override)
+            play5Res <- sdk.call(
+              "bilibili.play",
+              Json.obj("query" -> Json.fromString("林肯"), "model" -> Json.fromString("Qwen3-4B-Q4_K_M"))
+            )
+            _ = assertEquals(play5Res.hcursor.get[Int]("status"), Right(200), play5Res.noSpaces)
+            play5 <- IO.fromEither(play5Res.hcursor.downField("body").as[BilibiliPlayResult](using JsonModel[BilibiliPlayResult].decoder))
+            _ = assertEquals(play5.matchedQuery, Some("林肯"))
+            _ = assertEquals(play5.matchedConfidence, Some(0.94))
+            _ = assertEquals(play5.decisionModel, Some("Qwen3-4B-Q4_K_M"))
+            _ = assert(!decideRequests.isEmpty)
+            _ = assert(decideRequests.get(0).options.exists(_.label.contains("[UP主投稿视频]")))
+
+            // Play 6: Decision NONE rejection returns 404 bilibili_not_found, and mutual-exclusion returns 400
+            nonePlay <- sdk.call("bilibili.play", Json.obj("query" -> Json.fromString("找不到任何匹配")))
+            _ = assertEquals(nonePlay.hcursor.get[Int]("status"), Right(404))
+            bothIds <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq"), "query" -> Json.fromString("雷神4")))
+            _ = assertEquals(bothIds.hcursor.get[Int]("status"), Right(400))
+            neitherId <- sdk.call("bilibili.play", Json.obj())
+            _ = assertEquals(neitherId.hcursor.get[Int]("status"), Right(400))
 
             // Rejects reserved 'cast' mpvName and out-of-bounds page
             badCast <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq"), "mpvName" -> Json.fromString("cast")))

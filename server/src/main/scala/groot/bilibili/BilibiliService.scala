@@ -7,6 +7,7 @@ import framework.validation.Contracts
 import fs2.compression.{Compression, InflateParams}
 import groot.ServerContext
 import groot.core.http.JdkHttp
+import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideFailure, DecideModule, DecideOption, DecideService}
 import groot.mpv.{MpvFailure, MpvInstanceStatus, MpvModule, MpvPlayRequest, MpvService, MpvValidation}
 import groot.sway.{PresentMode, SwayFailure, SwayModule, SwayService}
 import io.circe.{ACursor, HCursor, Json}
@@ -51,10 +52,31 @@ private[bilibili] object BilibiliPlayerBridge:
             BilibiliFailure("bilibili_unavailable", s"Sway present failed (${e.code}): ${e.getMessage}")
         }
 
+private[bilibili] trait BilibiliDecideBridge:
+  def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult]
+
+private[bilibili] object BilibiliDecideBridge:
+  val Unavailable: BilibiliDecideBridge = new BilibiliDecideBridge:
+    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
+      IO.raiseError(BilibiliFailure("bilibili_unavailable", "Local DecideService is not attached to BilibiliService"))
+
+  def live(decide: DecideService): BilibiliDecideBridge = new BilibiliDecideBridge:
+    override def chooseCandidate(req: DecideChoiceRequest): IO[DecideChoiceResult] =
+      decide.choice(req).adaptError {
+        case e: DecideFailure =>
+          val mapped = e.code match
+            case "invalid_decide"     => "invalid_bilibili"
+            case "decide_unavailable" => "bilibili_unavailable"
+            case "decide_timeout"     => "bilibili_timeout"
+            case _                    => "bilibili_upstream"
+          BilibiliFailure(mapped, s"Decision model failed (${e.code}): ${e.getMessage}")
+      }
+
 final class BilibiliService private (
     http: Client[IO],
     cookieStore: BilibiliCookieStore,
     playerBridge: BilibiliPlayerBridge,
+    decideBridge: BilibiliDecideBridge,
     wbiRef: Ref[IO, Option[BilibiliService.CachedWbi]],
     wbiGate: Semaphore[IO],
     config: IO[BilibiliConfig],
@@ -116,7 +138,11 @@ final class BilibiliService private (
 
   def play(opts: BilibiliPlayOptions): IO[BilibiliPlayResult] =
     val cleanMpvName = Option(opts.mpvName).map(_.trim).getOrElse("")
-    if !cleanMpvName.matches(MpvValidation.NamePattern) then
+    val cleanIdOpt = opts.id.map(_.trim).filter(_.nonEmpty)
+    val cleanQueryOpt = opts.query.map(_.trim).filter(_.nonEmpty)
+    if cleanIdOpt.isDefined == cleanQueryOpt.isDefined then
+      IO.raiseError(BilibiliFailure("invalid_bilibili", "Provide either id (e.g. BV.../ss...) OR query (search keyword), not both"))
+    else if !cleanMpvName.matches(MpvValidation.NamePattern) then
       IO.raiseError(BilibiliFailure("invalid_bilibili", s"Invalid mpvName '$cleanMpvName'"))
     else if cleanMpvName == "cast" then
       IO.raiseError(BilibiliFailure("invalid_bilibili", "mpvName 'cast' is reserved for mobile casting; use 'main' or another name"))
@@ -133,7 +159,15 @@ final class BilibiliService private (
         cfg <- config
         cookies <- cookieStore.loadCookies(cfg)
         authed = BilibiliCookieStore.hasLogin(cookies)
-        resolved <- resolveVideoTarget(opts.id, cfg, cookies)
+        selection <- cleanIdOpt match
+          case Some(explicitId) =>
+            IO.pure((explicitId, None, None, None))
+          case None =>
+            selectTargetByQuery(cleanQueryOpt.get, opts.model).map { (chosenId, conf, mdl) =>
+              (chosenId, cleanQueryOpt, Some(conf), Some(mdl))
+            }
+        (effectiveTargetId, matchedQueryOpt, matchedConfOpt, decisionModelOpt) = selection
+        resolved <- resolveVideoTarget(effectiveTargetId, cfg, cookies)
         (target, urlPageOpt) = resolved
         videoInfo <- fetchVideoByTarget(target, cfg, cookies, authed)
         plan <- IO.fromEither(buildPlaybackPlan(videoInfo, target, urlPageOpt, opts))
@@ -172,8 +206,53 @@ final class BilibiliService private (
         mpvName = cleanMpvName,
         windowClass = winClassOpt,
         presented = presentedConIds.nonEmpty,
-        presentedConIds = presentedConIds
+        presentedConIds = presentedConIds,
+        matchedQuery = matchedQueryOpt,
+        matchedConfidence = matchedConfOpt,
+        decisionModel = decisionModelOpt
       )
+
+  private def selectTargetByQuery(
+      queryText: String,
+      modelOverride: Option[String]
+  ): IO[(String, Double, String)] =
+    for
+      recalls <- (
+        search(queryText, BilibiliSearchKind.media, BilibiliSearchOrder.totalrank, page = 1, limit = 4).attempt,
+        search(queryText, BilibiliSearchKind.bangumi, BilibiliSearchOrder.totalrank, page = 1, limit = 4).attempt,
+        search(queryText, BilibiliSearchKind.video, BilibiliSearchOrder.totalrank, page = 1, limit = 12).attempt
+      ).parTupled
+      (mediaEi, bangumiEi, videoEi) = recalls
+      _ <-
+        if mediaEi.isLeft && bangumiEi.isLeft && videoEi.isLeft then
+          IO.raiseError(videoEi.swap.toOption.get)
+        else IO.unit
+      merged = (
+        mediaEi.toOption.toVector.flatMap(_.items) ++
+          bangumiEi.toOption.toVector.flatMap(_.items) ++
+          videoEi.toOption.toVector.flatMap(_.items)
+      )
+      options = buildCandidateOptions(merged)
+      _ <- IO.raiseWhen(options.isEmpty)(
+        BilibiliFailure("bilibili_not_found", s"No Bilibili search results found for '$queryText'")
+      )
+      decision <- decideBridge.chooseCandidate(
+        DecideChoiceRequest(
+          question = SearchPlayDecisionPrompt,
+          context = Some(s"用户搜索词：$queryText"),
+          options = options,
+          allowNone = true,
+          minConfidence = 0.2,
+          model = modelOverride.map(_.trim).filter(_.nonEmpty)
+        )
+      )
+      chosenId <- IO.fromOption(decision.selectedId)(
+        BilibiliFailure(
+          "bilibili_not_found",
+          s"No candidate matched '$queryText' with sufficient confidence (noneProbability=${decision.noneProbability})"
+        )
+      )
+    yield (chosenId, decision.confidence, decision.model)
 
   def history(
       limit: Int,
@@ -662,15 +741,29 @@ object BilibiliService:
   private val UrlSsRe = "(?i)/ss(\\d{1,20})(?:[/?#]|$)".r
   private val UrlPageParamRe = "(?:\\?|&)p=(\\d{1,5})(?:[&#]|$)".r
 
+  private val SearchPlayDecisionPrompt =
+    "用户想在电视上直接观看与搜索词对应的目标正片或视频。请按以下规则选出最佳候选项：\n" +
+      "1. 若搜索的是电影、电视剧、美剧、动漫、纪录片（且搜索词未主动要求“解说/一口气看完/剪辑/盘点/预告/花絮”），优先选择【官方正版影视/番剧】；若无官方正版，再从【UP主投稿视频】中选择片名准确、时长符合完整正片（通常数十分钟至数小时）且画质清晰（如4K/超清/未删减）的条目。\n" +
+      "2. 严格区分季数与部数（如第一季与第二季、第3部与第4部；用户未指定季数时默认优先第一季或第一部）。\n" +
+      "3. 坚决剔除几十秒以内的引流广告（如“需要自取/主页领/扣1”）、无关视频，以及用户未要求时的“一口气看完/影视解说/混剪切片”。\n" +
+      "4. 若所有候选都不是用户想看的作品，选择 0。"
+
   def liveResource(ctx: ServerContext, config: IO[BilibiliConfig]): Resource[IO, BilibiliService] =
     val sway = new SwayService(ctx.home, ctx.config(SwayModule.config))
     for
       mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config), ctx.streams)
+      decide <- DecideService.resource(
+        grootHome = ctx.home,
+        config = ctx.config(DecideModule.config),
+        httpClient = Some(ctx.http),
+        registerGlobal = false
+      )
       svc <- resource(
         grootHome = ctx.home,
         config = config,
         httpClient = Some(ctx.http),
-        playerBridge = BilibiliPlayerBridge.live(mpv, sway)
+        playerBridge = BilibiliPlayerBridge.live(mpv, sway),
+        decideBridge = BilibiliDecideBridge.live(decide)
       )
     yield svc
 
@@ -679,14 +772,58 @@ object BilibiliService:
       config: IO[BilibiliConfig] = IO.pure(BilibiliConfig()),
       httpClient: Option[java.net.http.HttpClient] = None,
       clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis),
-      playerBridge: BilibiliPlayerBridge = BilibiliPlayerBridge.Unavailable
+      playerBridge: BilibiliPlayerBridge = BilibiliPlayerBridge.Unavailable,
+      decideBridge: BilibiliDecideBridge = BilibiliDecideBridge.Unavailable
   ): Resource[IO, BilibiliService] =
     for
       jdk <- JdkHttp.sharedOrManaged(httpClient)
       wbiRef <- Resource.eval(Ref.of[IO, Option[CachedWbi]](None))
       wbiGate <- Resource.eval(Semaphore[IO](1))
       cookieStore = new BilibiliCookieStore(grootHome)
-    yield new BilibiliService(JdkHttp.fromJdkClient(jdk), cookieStore, playerBridge, wbiRef, wbiGate, config, clockEpochMs)
+    yield new BilibiliService(JdkHttp.fromJdkClient(jdk), cookieStore, playerBridge, decideBridge, wbiRef, wbiGate, config, clockEpochMs)
+
+  private[bilibili] def buildCandidateOptions(items: Vector[BilibiliSearchItem]): Vector[DecideOption] =
+    val seen = scala.collection.mutable.HashSet.empty[String]
+    val out = Vector.newBuilder[DecideOption]
+    items.foreach { item =>
+      val targetIdOpt =
+        item.seasonId
+          .filter(_ > 0L)
+          .map(ss => s"ss$ss")
+          .orElse(item.bvid.map(_.trim).filter(_.nonEmpty))
+          .orElse(item.aid.filter(_ > 0L).map(av => s"av$av"))
+      targetIdOpt.foreach { tid =>
+        if !seen.contains(tid) && seen.size < 18 then
+          seen += tid
+          val label = item.kind match
+            case "media" | "bangumi" =>
+              val tagKind = if item.kind == "media" then "官方正版影视" else "官方正版番剧"
+              val parts = Vector(
+                Some(s"[$tagKind] 《${item.title}》"),
+                item.subtitle.map(s => s"类型:$s"),
+                item.episodeCount.map(n => s"共${n}集"),
+                item.score.map(sc => f"评分:$sc%.1f"),
+                item.badge.map(b => s"标签:$b")
+              ).flatten
+              parts.mkString(" | ")
+            case _ =>
+              val durText = item.durationSec match
+                case Some(sec) => s"${sec / 60}分${sec % 60}秒 (${sec}秒)"
+                case None      => "未知"
+              val parts = Vector(
+                Some(s"[UP主投稿视频] 《${item.title}》"),
+                Some(s"时长:$durText"),
+                item.views.map(v => s"播放:$v"),
+                item.danmaku.map(d => s"弹幕:$d"),
+                item.favorites.map(f => s"收藏:$f"),
+                item.author.map(a => s"UP主:$a"),
+                item.subtitle.map(s => s"分区:$s")
+              ).flatten
+              parts.mkString(" | ")
+          out += DecideOption(id = tid, label = label)
+      }
+    }
+    out.result()
 
   private[bilibili] def extractUrlPageOpt(raw: String): Option[Int] =
     val t = Option(raw).map(_.trim).getOrElse("")

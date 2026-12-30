@@ -128,7 +128,9 @@ final case class BilibiliVideo(
 ) derives JsonModel
 
 final case class BilibiliPlayOptions(
-    id: String,
+    id: Option[String] = None,
+    query: Option[String] = None,
+    model: Option[String] = None,
     page: Option[Int] = None,
     startSec: Option[Double] = None,
     resume: Boolean = true,
@@ -160,7 +162,10 @@ final case class BilibiliPlayResult(
     mpvName: String,
     windowClass: Option[String] = None,
     presented: Boolean,
-    presentedConIds: Vector[Long] = Vector.empty
+    presentedConIds: Vector[Long] = Vector.empty,
+    matchedQuery: Option[String] = None,
+    matchedConfidence: Option[Double] = None,
+    decisionModel: Option[String] = None
 ) derives JsonModel
 
 final case class BilibiliHistoryCursor(

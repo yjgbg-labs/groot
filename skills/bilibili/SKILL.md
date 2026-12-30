@@ -28,8 +28,8 @@ description: 搜索B站视频番剧、查询分P合集、读取历史动态或�
 - **视频、分 P 与合集详情（`video`）**：
   - `id` 支持 `BV` 号、`av` 号、纯数字 `aid`、番剧季号 `ss`、单集号 `ep`、`bilibili.com` 链接及 `b23.tv` 短链。
   - 返回总时长、计数评分、账号已看秒数 `progressSec` 与对应分集号 `lastPlayPage`、完整的 `pages` 分 P / 番剧剧集列表，以及 UP 主合集 `ugcSeasonId`、`ugcSeasonTitle` 与 `seasonEpisodes`。
-- **一键播放与分 P 自动连播（`play`）**：
-  - `id` 支持与 `video` 相同的全部标识符及带 `?p=N` 的链接。
+- **一键播放、关键词搜选播与分 P 自动连播（`play`）**：
+  - `id` 与 `query` 二选一互斥传入：传 `id` 时直接按指定 `BV` / `av` / `ss` / `ep` 或链接起播；传 `query`（`1`–`128` 字符检索词）时，服务端并发召回 `media`、`bangumi`、`video` 三路候选，拼接类型、集数、时长、评分与播放量元数据后交由进程内 `decide` 模块横向挑出最佳正片（自动剔除解说与短视频引流帖，无合适结果返回 `404`），并可通过可选参数 `model` 临时指定决策模型（如切换 `qwen3-1.7b` 或 `qwen3-4b`）。
   - `page`（可选，`>= 1`）显式指定起始分 P 或剧集号；`startSec`（可选，`>= 0`）显式指定起始秒数。
   - `resume` 默认 `true`：未显式传 `page` / `startSec` 时，自动定位到账号上次未看完的 `lastPlayPage` 与 `progressSec` 续播（若上一分 P 已看完且存在下一分 P，自动推进到下一分 P 开头；单集已看完则从头重播）。
   - `autoNext` 默认 `true`（自动将后续分 P 或番剧剧集排入 `mpv` 队列，最多 `256` 项；设为 `false` 仅播当前单集）；`includeSeason` 默认 `true`（当 `autoNext` 为 `true` 且稿件属于 UP 主合集 `ugc_season` 时，顺延将合集内后续稿件一并排入队列）。

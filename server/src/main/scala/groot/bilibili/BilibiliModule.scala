@@ -64,10 +64,15 @@ object BilibiliModule extends GrootModule[BilibiliService, BilibiliConfig]("bili
     }
 
     command[BilibiliPlayResult]("play") {
-      description("Play a Bilibili video, multi-part series, UP-owner anthology (ugc_season) or bangumi/movie on groot.mpv with automatic remaining-parts playlist queueing, watch-history resume and Sway stage presentation")
-      val id = param[String]("id", "BV ID, av ID, numeric aid, ss/ep ID, bilibili.com URL (with optional ?p=N) or b23.tv short link") {
-        minLength(2)
-        maxLength(512)
+      description("Play a Bilibili video, multi-part series, UP-owner anthology or bangumi/movie on groot.mpv either by explicit id (BV.../ss.../ep.../URL) OR one-click search query (judged by groot.decide)")
+      val id = param[Option[String]]("id", "BV ID, av ID, numeric aid, ss/ep ID, bilibili.com URL (with optional ?p=N) or b23.tv short link (mutually exclusive with query)") {
+        constraint("Must be 2..512 non-blank characters")(_.forall(s => s.trim.length >= 2 && s.trim.length <= 512))
+      }
+      val query = param[Option[String]]("query", "One-click search keyword: concurrently recalls media/bangumi/video candidates and uses groot.decide to pick and play the best match (mutually exclusive with id)") {
+        constraint("Must be 1..128 non-blank characters")(_.forall(s => s.trim.nonEmpty && s.trim.length <= 128))
+      }
+      val model = param[Option[String]]("model", "Optional decision model override when query is used (e.g. Qwen3-4B-Q4_K_M.gguf)") {
+        constraint("Must not be blank")(_.forall(_.trim.nonEmpty))
       }
       val page = param[Option[Int]]("page", "Optional 1-based part/episode number to start from; overrides URL ?p=N and saved watch history") {
         constraint("Must be >= 1")(_.forall(_ >= 1))
@@ -104,6 +109,8 @@ object BilibiliModule extends GrootModule[BilibiliService, BilibiliConfig]("bili
         service.play(
           BilibiliPlayOptions(
             id = id.value,
+            query = query.value,
+            model = model.value,
             page = page.value,
             startSec = startSec.value,
             resume = resume.value,
