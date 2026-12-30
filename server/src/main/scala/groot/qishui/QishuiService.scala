@@ -18,8 +18,9 @@ import io.circe.parser.parse as parseJson
 import java.net.{URLDecoder, URLEncoder}
 import java.net.http.HttpClient
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
 import java.time.Instant
-import java.util.{Locale, UUID}
+import java.util.{Base64, Locale, UUID}
 import java.util.concurrent.ConcurrentHashMap
 import org.http4s.{Header, Headers, Method, Query, Request, Response, Uri}
 import org.http4s.client.Client
@@ -70,6 +71,7 @@ private[qishui] object QishuiDecideBridge:
       }
 
 final class QishuiService private (
+    grootHome: Path,
     kv: KvService,
     stateRef: Ref[IO, StoredQishuiState],
     clientTokenRef: Ref[IO, Option[String]],
@@ -103,24 +105,27 @@ final class QishuiService private (
       upstreamExpSec = longOpt(qrData.hcursor, "expire_time").filter(_ > nowMs / 1000L)
       ttlSec = upstreamExpSec.map(exp => math.min(300L, exp - nowMs / 1000L).toInt.max(30)).getOrElse(300)
       deepLinkOpt = opt(qrData.hcursor, "qrcode_index_url").filter(_.startsWith("aweme://authorizedy"))
+      savedPngOpt <- saveTempQrPng(qrPng)
       qrAsciiOpt = QishuiCrypto.renderQrBase64PngToUtf8(qrPng)
       headerLines = qrAsciiOpt match
         case Some(art) =>
           List(
             "请使用 抖音 App（或汽水音乐扫码）扫描下方二维码授权车机登录：",
             art
-          ) ++ deepLinkOpt.map(u => s"移动端授权深链: $u").toList ++ List(
-            s"等待扫码确认中（有效期 ${ttlSec}s，按 Ctrl+C 取消）..."
-          )
+          ) ++ savedPngOpt.map(p => s"二维码原图（若终端窗口过窄折行，可直接打开图片扫码）: $p").toList ++
+            deepLinkOpt.map(u => s"移动端授权深链: $u").toList ++
+            List(s"等待扫码确认中（有效期 ${ttlSec}s，按 Ctrl+C 取消）...")
         case None =>
           List("二维码已生成（终端未能渲染 PNG）：") ++
+            savedPngOpt.map(p => s"请打开二维码图片扫码: $p").toList ++
             deepLinkOpt.map(u => s"移动端授权深链: $u").toList ++
             List(s"等待扫码确认中（有效期 ${ttlSec}s，按 Ctrl+C 取消）...")
       promptStream = Stream.emits(headerLines.map(PlainText(_)))
       deadlineMs = nowMs + ttlSec.toLong * 1000L
       scannedFlag <- Ref.of[IO, Boolean](false)
       pollStream = pollQrLoginStream(qrState, qrToken, deadlineMs, scannedFlag, cfg)
-    yield SSE(promptStream ++ pollStream)
+      cleanup = savedPngOpt.traverse_(p => IO.blocking { try Files.deleteIfExists(p) catch case _: Throwable => () })
+    yield SSE((promptStream ++ pollStream).onFinalize(cleanup))
 
   private def pollQrLoginStream(
       qrState: String,
@@ -165,6 +170,17 @@ final class QishuiService private (
               Stream.raiseError[IO](QishuiFailure("qishui_upstream", s"Unexpected Qishui QR status '$other'"))
         }
     }
+
+  private def saveTempQrPng(rawBase64OrDataUrl: String): IO[Option[Path]] = IO.blocking {
+    try
+      val clean = rawBase64OrDataUrl.trim.stripPrefix("data:image/png;base64,").replaceAll("\\s+", "")
+      val bytes = Base64.getDecoder.decode(clean)
+      Files.createDirectories(grootHome)
+      val dest = grootHome.resolve("qishui-login-qr.png").toAbsolutePath.normalize()
+      Files.write(dest, bytes)
+      Some(dest)
+    catch case _: Throwable => None
+  }
 
   private def completeCarLogin(authCode: String, cfg: QishuiConfig): IO[StoredQishuiCredentials] =
     authMutex.lock.surround {
@@ -1473,6 +1489,7 @@ object QishuiService:
       )
       svc <- resource(
         kv = ctx.kv,
+        grootHome = ctx.home,
         config = config,
         httpClient = Some(ctx.http),
         playerBridge = QishuiPlayerBridge.live(mpv),
@@ -1482,6 +1499,7 @@ object QishuiService:
 
   def resource(
       kv: KvService,
+      grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,
       config: IO[QishuiConfig] = IO.pure(QishuiConfig()),
       httpClient: Option[HttpClient] = None,
       clockEpochMs: IO[Long] = IO.realTime.map(_.toMillis),
@@ -1507,6 +1525,7 @@ object QishuiService:
       feedCounters = new ConcurrentHashMap[String, (Int, Long)]()
       playerInfoCache = new ConcurrentHashMap[String, (Json, Long)]()
     yield new QishuiService(
+      grootHome = grootHome,
       kv = kv,
       stateRef = stateRef,
       clientTokenRef = clientTokenRef,

@@ -137,6 +137,34 @@ class QishuiSuite extends CatsEffectSuite:
 
     val lrc = QishuiService.convertQishuiLyricToLrc("[12500,3200]<0,400,0>拦<400,500,0>路<900,600,0>雨<1500,800,0>偏似雪花")
     assertEquals(lrc, Some("[00:12.50]拦路雨偏似雪花"))
+
+    // Verify non-integer-scaled 256x256 Version-14 (73x73) QR PNG snaps to 73x73 (79 visible cols with pad=3, 40 lines)
+    val img = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    for y <- 0 until 256; x <- 0 until 256 do img.setRGB(x, y, 0xffffff)
+    val dim = 73
+    val span = 231.0
+    val minCoord = 13
+    def drawFinder(modR0: Int, modC0: Int): Unit =
+      for r <- 0 until 7; c <- 0 until 7 do
+        val dark = r == 0 || r == 6 || c == 0 || c == 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4)
+        if dark then
+          val x0 = minCoord + math.floor( (modC0 + c) * span / dim ).toInt
+          val x1 = minCoord + math.floor( (modC0 + c + 1) * span / dim ).toInt
+          val y0 = minCoord + math.floor( (modR0 + r) * span / dim ).toInt
+          val y1 = minCoord + math.floor( (modR0 + r + 1) * span / dim ).toInt
+          for py <- y0 until y1.min(256); px <- x0 until x1.min(256) do img.setRGB(px, py, 0x000000)
+    drawFinder(0, 0)
+    drawFinder(0, dim - 7)
+    drawFinder(dim - 7, 0)
+    img.setRGB(13 + 230, 13 + 230, 0x000000)
+    val pngOut = new ByteArrayOutputStream()
+    javax.imageio.ImageIO.write(img, "png", pngOut)
+    val qrRendered = QishuiCrypto.renderQrPngToUtf8(pngOut.toByteArray)
+    assert(qrRendered.isDefined)
+    val qrRows = qrRendered.get.linesIterator.toVector
+    assertEquals(qrRows.size, 40) // (73 + 6 + 1) / 2 = 40 half-block rows
+    val strippedFirst = qrRows.head.replaceAll("\u001b\\[[0-9;]*m", "")
+    assertEquals(strippedFirst.length, 79) // 73 + 3*2 = 79 columns (never 74+6=80!)
   }
 
   test("QishuiService supports Car QR login, search, feed, modes, playlists/liked, recent, like, and CENC lossless play via mpv") {
@@ -417,6 +445,7 @@ class QishuiSuite extends CatsEffectSuite:
         kv <- KvService.resource(dir)
         svc <- QishuiService.resource(
           kv = kv,
+          grootHome = dir,
           config = IO.pure(cfg),
           clockEpochMs = IO.pure(1_798_620_000_000L),
           playerBridge = player,

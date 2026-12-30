@@ -295,35 +295,48 @@ private[qishui] object QishuiCrypto:
 
         if maxX <= minX || maxY <= minY then None
         else
-          var run = 0
-          var scanX = minX
-          while scanX <= maxX && isDark(scanX, minY + 1.min(maxY - minY)) do
-            run += 1
-            scanX += 1
-          val modSize = if run >= 7 then run.toDouble / 7.0 else math.max(1.0, (maxX - minX + 1) / 33.0)
-          val cols = math.round((maxX - minX + 1) / modSize).toInt
-          val rows = math.round((maxY - minY + 1) / modSize).toInt
-          if cols < 21 || cols > 177 || rows < 21 || rows > 177 then None
+          val spanX = maxX - minX + 1
+          val spanY = maxY - minY + 1
+          var bestRun = 0
+          var dy = 0
+          while dy < math.min(6, spanY) do
+            var r = 0
+            var scanX = minX
+            while scanX <= maxX && isDark(scanX, minY + dy) do
+              r += 1
+              scanX += 1
+            if r > bestRun then bestRun = r
+            dy += 1
+          val estMod = if bestRun >= 7 then bestRun.toDouble / 7.0 else math.max(1.0, spanX / 33.0)
+          val rawDim = ((spanX / estMod) + (spanY / estMod)) / 2.0
+          // Every valid QR code version V in 1..40 has exact dimension 17 + 4*V
+          val version = math.round((rawDim - 17.0) / 4.0).toInt.max(1).min(40)
+          val dim = 17 + 4 * version
+          if dim < 21 || dim > 177 then None
           else
-            val pad = 2
-            val totalCols = cols + pad * 2
-            val totalRows = rows + pad * 2
+            val modW = spanX.toDouble / dim
+            val modH = spanY.toDouble / dim
+            val pad = 3
+            val total = dim + pad * 2
             def cellDark(r: Int, c: Int): Boolean =
               val qrR = r - pad
               val qrC = c - pad
-              if qrR < 0 || qrR >= rows || qrC < 0 || qrC >= cols then false
+              if qrR < 0 || qrR >= dim || qrC < 0 || qrC >= dim then false
               else
-                val px = (minX + (qrC + 0.5) * modSize).toInt.min(w - 1).max(0)
-                val py = (minY + (qrR + 0.5) * modSize).toInt.min(h - 1).max(0)
+                val px = (minX + (qrC + 0.5) * modW).toInt.min(w - 1).max(0)
+                val py = (minY + (qrR + 0.5) * modH).toInt.min(h - 1).max(0)
                 isDark(px, py)
 
+            val ansiBlackOnWhite = "\u001b[38;2;0;0;0;48;2;255;255;255m"
+            val ansiReset = "\u001b[0m"
             val sb = new StringBuilder
             var r = 0
-            while r < totalRows do
+            while r < total do
+              sb.append(ansiBlackOnWhite)
               var c = 0
-              while c < totalCols do
+              while c < total do
                 val top = cellDark(r, c)
-                val bot = if r + 1 < totalRows then cellDark(r + 1, c) else false
+                val bot = if r + 1 < total then cellDark(r + 1, c) else false
                 val ch = (top, bot) match
                   case (true, true)   => '█'
                   case (true, false)  => '▀'
@@ -331,7 +344,8 @@ private[qishui] object QishuiCrypto:
                   case (false, false) => ' '
                 sb.append(ch)
                 c += 1
-              if r + 2 < totalRows then sb.append('\n')
+              sb.append(ansiReset)
+              if r + 2 < total then sb.append('\n')
               r += 2
             Some(sb.toString)
     catch case _: Throwable => None
