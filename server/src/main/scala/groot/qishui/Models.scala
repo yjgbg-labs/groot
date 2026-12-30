@@ -2,7 +2,6 @@ package groot.qishui
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.mpv.{MpvLoopMode, MpvValidation}
 
 enum QishuiAudioQuality derives JsonModel:
   case standard, high, lossless, hires
@@ -22,8 +21,6 @@ final case class QishuiConfig(
     @httpUrl openClientHost: String = "https://open-client.douyin.com",
     @httpUrl lunaHost: String = "https://beta-luna.douyin.com",
     defaultQuality: QishuiAudioQuality = QishuiAudioQuality.lossless,
-    @pattern(MpvValidation.NamePattern)
-    defaultMpvName: String = "music",
     @duration timeout: String = "20s",
     @range(65536, 16777216) maxResponseBytes: Int = 4 * 1024 * 1024
 ) derives JsonModel, Validator
@@ -87,7 +84,10 @@ final case class QishuiTrackItem(
     durationSec: Double,
     coverUrl: Option[String] = None,
     vipRequired: Boolean = false,
+    playable: String = "unknown",
     qualities: Vector[String] = Vector.empty,
+    collectedCount: Option[Long] = None,
+    commentCount: Option[Long] = None,
     playedAt: Option[Long] = None
 ) derives JsonModel
 
@@ -164,26 +164,13 @@ final case class QishuiLikeResult(
     liked: Boolean
 ) derives JsonModel
 
-final case class QishuiPlayOptions(
-    id: Option[String] = None,
-    playlistId: Option[String] = None,
-    query: Option[String] = None,
-    feed: Boolean = false,
-    sceneId: Option[Int] = None,
-    model: Option[String] = None,
-    quality: Option[QishuiAudioQuality] = None,
-    count: Int = 15,
-    append: Boolean = false,
-    mpvName: Option[String] = None,
-    video: Boolean = false,
-    volume: Option[Int] = None,
-    loop: Option[MpvLoopMode] = None
-)
-
-final case class QishuiQueuedTrack(
+final case class QishuiResolvedStream(
     id: String,
     name: String,
     artist: String,
+    durationSec: Double,
+    url: String,
+    decryptionKey: Option[String] = None,
     quality: String,
     bitrateKbps: Int,
     codec: String,
@@ -191,15 +178,9 @@ final case class QishuiQueuedTrack(
     previewOnly: Boolean
 ) derives JsonModel
 
-final case class QishuiPlayResult(
-    source: String,
-    mpvName: String,
-    video: Boolean,
-    append: Boolean,
-    queuedCount: Int,
-    nowPlaying: QishuiQueuedTrack,
-    tracks: Vector[QishuiQueuedTrack],
-    matchedQuery: Option[String] = None,
-    matchedConfidence: Option[Double] = None,
-    decisionModel: Option[String] = None
+final case class QishuiStreamResult(
+    requestedCount: Int,
+    resolvedCount: Int,
+    streams: Vector[QishuiResolvedStream],
+    skippedIds: Vector[String] = Vector.empty
 ) derives JsonModel

@@ -218,6 +218,30 @@ class MpvSuite extends CatsEffectSuite:
           _ = assertEquals(reused.pid, firstPid)
           _ = assertEquals(servers.size(), 1)
 
+          // Per-item configured entries (items with title and 32-hex CENC decryptionKey) send 5-arg loadfile options
+          cencPlayed <- svc.play(
+            MpvPlayRequest(
+              name = "anime",
+              items = Vector(
+                MpvPlayItem(
+                  url = "https://cdn.example/cenc-lossless.mp4",
+                  title = Some("我还想她 - 林俊杰"),
+                  decryptionKey = Some("0123456789abcdef0123456789abcdef"),
+                  ytdl = Some(false)
+                )
+              ),
+              video = true,
+              ytdl = false,
+              waitWindowMs = 0
+            )
+          )
+          _ = assertEquals(cencPlayed.playlistCount, 1)
+          lastLoadCmd = servers.get(0).commands.asScala.toVector.filter(_.headOption.flatMap(_.asString).contains("loadfile")).last
+          _ = assertEquals(lastLoadCmd.size, 5)
+          _ = assertEquals(lastLoadCmd(4).hcursor.get[String]("force-media-title"), Right("我还想她 - 林俊杰"))
+          _ = assertEquals(lastLoadCmd(4).hcursor.get[String]("demuxer-lavf-o"), Right("decryption_key=0123456789abcdef0123456789abcdef"))
+          _ = assertEquals(lastLoadCmd(4).hcursor.get[String]("ytdl"), Right("no"))
+
           // Empty control call returns 400
           emptyCtrl <- sdk.call("mpv.control", Json.obj("name" -> Json.fromString("anime")))
           _ = assertEquals(emptyCtrl.hcursor.get[Int]("status"), Right(400))
@@ -240,7 +264,7 @@ class MpvSuite extends CatsEffectSuite:
           // Status with tracks and playlist + list + raw ipc
           detail <- svc.status("anime", includeTracks = true, includePlaylist = true)
           _ = assertEquals(detail.tracks.map(_.size), Some(2))
-          _ = assertEquals(detail.playlist.map(_.map(_.filename)), Some(Vector("https://qq.example/movie.m3u8")))
+          _ = assertEquals(detail.playlist.map(_.map(_.filename)), Some(Vector("https://cdn.example/cenc-lossless.mp4")))
 
           listed <- svc.list()
           _ = assertEquals(listed.map(_.name), Vector("anime"))
