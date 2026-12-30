@@ -162,6 +162,10 @@ class BilibiliSuite extends CatsEffectSuite:
     assertEquals(BilibiliService.parseDurationText("167:31"), Some(10051L))
     assertEquals(BilibiliService.parseDurationText("01:02:03"), Some(3723L))
     assertEquals(BilibiliService.cleanText("《<em class=\"keyword\">雷神4</em>&amp;爱与雷霆》"), "《雷神4&爱与雷霆》")
+    assertEquals(BilibiliService.stripGenreQualifiers("美剧 洛基"), "洛基")
+    assertEquals(BilibiliService.stripGenreQualifiers("美剧洛基"), "洛基")
+    assertEquals(BilibiliService.stripGenreQualifiers("4K 电影 雷神4 未删减"), "雷神4")
+    assertEquals(BilibiliService.stripGenreQualifiers("美剧 洛基 第二季"), "洛基 第二季")
   }
 
   test("BilibiliCookieStore decrypts Chromium Linux v10 cookies across meta v24 (domain digest) and v20") {

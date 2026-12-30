@@ -216,10 +216,11 @@ final class BilibiliService private (
       queryText: String,
       modelOverride: Option[String]
   ): IO[(String, Double, String)] =
+    val coreQuery = stripGenreQualifiers(queryText)
     for
       recalls <- (
-        search(queryText, BilibiliSearchKind.media, BilibiliSearchOrder.totalrank, page = 1, limit = 4).attempt,
-        search(queryText, BilibiliSearchKind.bangumi, BilibiliSearchOrder.totalrank, page = 1, limit = 4).attempt,
+        search(coreQuery, BilibiliSearchKind.media, BilibiliSearchOrder.totalrank, page = 1, limit = 5).attempt,
+        search(coreQuery, BilibiliSearchKind.bangumi, BilibiliSearchOrder.totalrank, page = 1, limit = 5).attempt,
         search(queryText, BilibiliSearchKind.video, BilibiliSearchOrder.totalrank, page = 1, limit = 12).attempt
       ).parTupled
       (mediaEi, bangumiEi, videoEi) = recalls
@@ -227,11 +228,10 @@ final class BilibiliService private (
         if mediaEi.isLeft && bangumiEi.isLeft && videoEi.isLeft then
           IO.raiseError(videoEi.swap.toOption.get)
         else IO.unit
-      merged = (
-        mediaEi.toOption.toVector.flatMap(_.items) ++
-          bangumiEi.toOption.toVector.flatMap(_.items) ++
-          videoEi.toOption.toVector.flatMap(_.items)
+      officialItems = sortOfficialSeasons(
+        mediaEi.toOption.toVector.flatMap(_.items) ++ bangumiEi.toOption.toVector.flatMap(_.items)
       )
+      merged = officialItems ++ videoEi.toOption.toVector.flatMap(_.items)
       options = buildCandidateOptions(merged)
       _ <- IO.raiseWhen(options.isEmpty)(
         BilibiliFailure("bilibili_not_found", s"No Bilibili search results found for '$queryText'")
@@ -742,11 +742,57 @@ object BilibiliService:
   private val UrlPageParamRe = "(?:\\?|&)p=(\\d{1,5})(?:[&#]|$)".r
 
   private val SearchPlayDecisionPrompt =
-    "用户想在电视上直接观看与搜索词对应的目标正片或视频。请按以下规则选出最佳候选项：\n" +
-      "1. 若搜索的是电影、电视剧、美剧、动漫、纪录片（且搜索词未主动要求“解说/一口气看完/剪辑/盘点/预告/花絮”），优先选择【官方正版影视/番剧】；若无官方正版，再从【UP主投稿视频】中选择片名准确、时长符合完整正片（通常数十分钟至数小时）且画质清晰（如4K/超清/未删减）的条目。\n" +
-      "2. 严格区分季数与部数（如第一季与第二季、第3部与第4部；用户未指定季数时默认优先第一季或第一部）。\n" +
-      "3. 坚决剔除几十秒以内的引流广告（如“需要自取/主页领/扣1”）、无关视频，以及用户未要求时的“一口气看完/影视解说/混剪切片”。\n" +
-      "4. 若所有候选都不是用户想看的作品，选择 0。"
+    "选出最匹配用户搜索词的原版完整正片：优先官方正版剧集或电影（用户未指定第几季时，第一季优先于第二季）；若无官方正版，则选完整正片投稿；绝不选解说剪辑、速看、短片或极短无效视频（若用户未主动搜解说/短片且无完整正片，则选 0）。"
+
+  private val GenreQualifierTokens = Set(
+    "美剧", "英剧", "日剧", "韩剧", "泰剧", "国产剧", "电视剧", "网剧", "电影", "番剧",
+    "动漫", "动画", "国漫", "日漫", "新番", "纪录片", "综艺", "正片", "全集", "完整版",
+    "未删减版", "未删减", "中英字幕", "中字", "国语", "粤语", "超清", "高清", "蓝光",
+    "4k", "1080p", "hdr", "imax"
+  )
+
+  private val RecapTitleKeywords = Vector(
+    "一口气看完", "分钟看完", "影视解说", "电影解说", "解说", "速看", "混剪", "盘点", "弃用片段", "预告", "花絮"
+  )
+
+  private val SpamTitleKeywords = Vector(
+    "需要自取", "主页自取", "主页领取", "评论区自取", "置顶自取", "无偿分享"
+  )
+
+  /** Strips generic genre/quality qualifiers (e.g. '美剧 洛基' -> '洛基') so Bilibili's exact-title PGC search recalls official seasons. */
+  private[bilibili] def stripGenreQualifiers(rawQuery: String): String =
+    val trimmed = Option(rawQuery).map(_.trim).getOrElse("")
+    if trimmed.isEmpty then ""
+    else
+      val tokens = trimmed.split("[\\s,，/]+").filter(_.nonEmpty)
+      val filtered = tokens.filterNot(t => GenreQualifierTokens.contains(t.toLowerCase(Locale.ROOT)))
+      val joined =
+        if filtered.nonEmpty && !(tokens.length == 1 && filtered.length == 1) then filtered.mkString(" ")
+        else
+          val candidate = if filtered.nonEmpty then filtered.head else trimmed
+          GenreQualifierTokens
+            .filter(_.length >= 2)
+            .toVector
+            .sortBy(-_.length)
+            .collectFirst {
+              case prefix if candidate.toLowerCase(Locale.ROOT).startsWith(prefix) && candidate.length > prefix.length =>
+                candidate.drop(prefix.length).trim
+            }
+            .getOrElse(if filtered.nonEmpty then filtered.mkString(" ") else trimmed)
+      if joined.nonEmpty then joined else trimmed
+
+  private def seasonOrderRank(title: String): Int =
+    if title.contains("第一季") || title.contains("第1季") || title.contains("第一部") then 1
+    else if title.contains("第二季") || title.contains("第2季") || title.contains("第二部") then 2
+    else if title.contains("第三季") || title.contains("第3季") || title.contains("第三部") then 3
+    else if title.contains("第四季") || title.contains("第4季") || title.contains("第四部") then 4
+    else if title.contains("第五季") || title.contains("第5季") || title.contains("第五部") then 5
+    else 50
+
+  private def sortOfficialSeasons(items: Vector[BilibiliSearchItem]): Vector[BilibiliSearchItem] =
+    items.zipWithIndex.sortBy { (it, idx) =>
+      (seasonOrderRank(it.title), idx)
+    }.map(_._1)
 
   def liveResource(ctx: ServerContext, config: IO[BilibiliConfig]): Resource[IO, BilibiliService] =
     val sway = new SwayService(ctx.home, ctx.config(SwayModule.config))
@@ -807,11 +853,17 @@ object BilibiliService:
               ).flatten
               parts.mkString(" | ")
             case _ =>
+              val durSec = item.durationSec.getOrElse(0L)
               val durText = item.durationSec match
-                case Some(sec) => s"${sec / 60}分${sec % 60}秒 (${sec}秒)"
+                case Some(sec) => s"${sec / 60}分${sec % 60}秒"
                 case None      => "未知"
+              val ugcTag =
+                if (durSec > 0L && durSec < 60L) || SpamTitleKeywords.exists(item.title.contains) then "UP主投稿·极短无效"
+                else if RecapTitleKeywords.exists(item.title.contains) then "UP主投稿·解说剪辑"
+                else if durSec > 0L && durSec < 600L then "UP主投稿·短片"
+                else "UP主投稿视频"
               val parts = Vector(
-                Some(s"[UP主投稿视频] 《${item.title}》"),
+                Some(s"[$ugcTag] 《${item.title}》"),
                 Some(s"时长:$durText"),
                 item.views.map(v => s"播放:$v"),
                 item.danmaku.map(d => s"弹幕:$d"),
