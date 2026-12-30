@@ -148,7 +148,7 @@ private[qishui] object QishuiCrypto:
         val decodedEither: Either[String, String] =
           if hdr.startsWith("{") then Right(hdr)
           else
-            try Right(new String(Base64.getDecoder.decode(hdr), UTF_8))
+            try Right(new String(decodeBase64Flex(hdr), UTF_8))
             catch case e: Throwable => Left(s"Invalid Base64 in bd-ticket-guard-server-data: ${e.getMessage}")
         decodedEither.flatMap { jsonStr =>
           parseJson(jsonStr) match
@@ -168,7 +168,7 @@ private[qishui] object QishuiCrypto:
                   val normalizedCert =
                     if rawCert.contains("-----BEGIN") then
                       Base64.getEncoder.encodeToString(rawCert.getBytes(UTF_8))
-                    else rawCert
+                    else rawCert.replaceAll("\\s+", "")
                   validateClientCert(normalizedCert, expectedSpki).map { notAfterOpt =>
                     ServerGuardData(
                       ticket = ticket,
@@ -181,12 +181,18 @@ private[qishui] object QishuiCrypto:
                   Left("Incomplete ticket/ts_sign/client_cert in bd-ticket-guard-server-data")
         }
 
+  private def decodeBase64Flex(raw: String): Array[Byte] =
+    val std = raw.trim.replace('-', '+').replace('_', '/').replaceAll("\\s+", "")
+    val rem = std.length % 4
+    val padded = if rem == 0 then std else std + ("=" * (4 - rem))
+    Base64.getMimeDecoder.decode(padded)
+
   private def validateClientCert(
       certBase64: String,
       expectedSpki: Option[Array[Byte]]
   ): Either[String, Option[Long]] =
     try
-      val certBytes = Base64.getDecoder.decode(certBase64)
+      val certBytes = decodeBase64Flex(certBase64)
       val cf = CertificateFactory.getInstance("X.509")
       val cert = cf.generateCertificate(new ByteArrayInputStream(certBytes)).asInstanceOf[X509Certificate]
       expectedSpki match

@@ -259,16 +259,21 @@ class QishuiSuite extends CatsEffectSuite:
         })
 
         srv.createContext("/passport/open/get_access_ticket/", ex => {
-          val csrHdr = Option(ex.getRequestHeaders.getFirst("bd-ticket-guard-client-csr")).getOrElse("")
-          val certPem = mintSelfSignedCertPemFromCsrB64(csrHdr, helperGuardForServerCert.privateKeyPem)
-          val guardDataB64 = Base64.getEncoder.encodeToString(
-            Json.obj(
-              "ticket" -> Json.fromString("car_ticket_live"),
-              "ts_sign" -> Json.fromString("ts_sign_live"),
-              "client_cert" -> Json.fromString(certPem)
-            ).noSpaces.getBytes(UTF_8)
-          )
-          replyJson(ex, 200, Json.obj("err_no" -> Json.fromInt(0), "message" -> Json.fromString("success")), Map("bd-ticket-guard-server-data" -> guardDataB64))
+          val ct = Option(ex.getRequestHeaders.getFirst("Content-Type")).getOrElse("")
+          val formText = new String(ex.getRequestBody.readAllBytes(), UTF_8)
+          if !ct.toLowerCase.startsWith("application/x-www-form-urlencoded") || !formText.contains("access_code=acc_code_777") then
+            replyJson(ex, 400, Json.obj("err_no" -> Json.fromInt(10001), "message" -> Json.fromString(s"bad content-type '$ct' or form '$formText'")))
+          else
+            val csrHdr = Option(ex.getRequestHeaders.getFirst("bd-ticket-guard-client-csr")).getOrElse("")
+            val certPem = mintSelfSignedCertPemFromCsrB64(csrHdr, helperGuardForServerCert.privateKeyPem)
+            val guardDataB64 = Base64.getEncoder.encodeToString(
+              Json.obj(
+                "ticket" -> Json.fromString("car_ticket_live"),
+                "ts_sign" -> Json.fromString("ts_sign_live"),
+                "client_cert" -> Json.fromString(certPem)
+              ).noSpaces.getBytes(UTF_8)
+            )
+            replyJson(ex, 200, Json.obj("err_no" -> Json.fromInt(0), "message" -> Json.fromString("success")), Map("bd-ticket-guard-server-data" -> guardDataB64))
         })
 
         srv.createContext("/api/luna/v1/platform/client/token/get/", ex => {

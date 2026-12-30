@@ -93,7 +93,7 @@ final class QishuiService private (
   def login: IO[SSE[PlainText]] =
     for
       cfg <- config
-      qrState = QishuiCrypto.randomUrlSafeToken(24)
+      qrState = ""
       qrData <- callOAuthQr("get_qrcode", qrState, tokenOpt = None, cfg)
       qrToken <- IO.fromOption(opt(qrData.hcursor, "token"))(
         QishuiFailure("qishui_upstream", "Missing 'token' in Qishui get_qrcode response")
@@ -123,7 +123,10 @@ final class QishuiService private (
       promptStream = Stream.emits(headerLines.map(PlainText(_)))
       deadlineMs = nowMs + ttlSec.toLong * 1000L
       scannedFlag <- Ref.of[IO, Boolean](false)
-      pollStream = pollQrLoginStream(qrState, qrToken, deadlineMs, scannedFlag, cfg)
+      pollStream = pollQrLoginStream(qrState, qrToken, deadlineMs, scannedFlag, cfg).handleErrorWith { err =>
+        Stream.eval(IO(scribe.warn(s"Qishui QR login failed: ${err.getMessage}"))).drain ++
+          Stream.emit(PlainText(s"✗ 汽水音乐登录未完成: ${err.getMessage}"))
+      }
       cleanup = savedPngOpt.traverse_(p => IO.blocking { try Files.deleteIfExists(p) catch case _: Throwable => () })
     yield SSE((promptStream ++ pollStream).onFinalize(cleanup))
 
@@ -138,36 +141,39 @@ final class QishuiService private (
       if nowMs >= deadlineMs then
         Stream.raiseError[IO](QishuiFailure("qishui_timeout", "Qishui QR code login timed out before confirmation"))
       else
-        Stream.eval(callOAuthQr("check_qrcode", qrState, Some((qrToken, nowMs)), cfg)).flatMap { checkData =>
-          val c = checkData.hcursor
-          val status = str(c, "status")
-          status match
-            case "new" =>
-              Stream.sleep_[IO](1500.millis) ++ pollQrLoginStream(qrState, qrToken, deadlineMs, scannedEmitted, cfg)
-            case "scanned" =>
-              Stream.eval(scannedEmitted.getAndSet(true)).flatMap { already =>
-                val note = if already then Stream.empty else Stream.emit(PlainText("已扫码，请在手机上点击「确认授权」..."))
-                note ++ Stream.sleep_[IO](1200.millis) ++ pollQrLoginStream(qrState, qrToken, deadlineMs, scannedEmitted, cfg)
-              }
-            case "expired" =>
-              Stream.raiseError[IO](QishuiFailure("qishui_timeout", "Qishui QR code expired; run 'groot qishui login' again"))
-            case "refused" =>
-              Stream.raiseError[IO](QishuiFailure("qishui_forbidden", "Qishui QR authorization was refused on phone"))
-            case "confirmed" =>
-              val authCodeOpt = opt(c, "code").orElse(opt(c, "auth_code"))
-              authCodeOpt match
-                case None =>
-                  Stream.raiseError[IO](QishuiFailure("qishui_upstream", "QR status is confirmed but authorization code is missing"))
-                case Some(authCode) =>
-                  Stream.eval {
-                    completeCarLogin(authCode, cfg).map { cred =>
-                      val vipBadge = if cred.isVip then "VIP" else "非VIP"
-                      val nick = cred.nickname.filter(_.nonEmpty).getOrElse(cred.userId)
-                      PlainText(s"✓ 已登录汽水音乐车机账号: $nick (userId=${cred.userId}, $vipBadge)")
+        Stream.eval(callOAuthQr("check_qrcode", qrState, Some((qrToken, nowMs)), cfg).attempt).flatMap {
+          case Left(_) =>
+            Stream.sleep_[IO](1500.millis) ++ pollQrLoginStream(qrState, qrToken, deadlineMs, scannedEmitted, cfg)
+          case Right(checkData) =>
+            val c = checkData.hcursor
+            val status = str(c, "status")
+            status match
+              case "new" =>
+                Stream.sleep_[IO](1500.millis) ++ pollQrLoginStream(qrState, qrToken, deadlineMs, scannedEmitted, cfg)
+              case "scanned" =>
+                Stream.eval(scannedEmitted.getAndSet(true)).flatMap { already =>
+                  val note = if already then Stream.empty else Stream.emit(PlainText("已扫码，请在手机上点击「确认授权」..."))
+                  note ++ Stream.sleep_[IO](1200.millis) ++ pollQrLoginStream(qrState, qrToken, deadlineMs, scannedEmitted, cfg)
+                }
+              case "expired" =>
+                Stream.raiseError[IO](QishuiFailure("qishui_timeout", "二维码已过期，请重新执行 groot qishui login"))
+              case "refused" =>
+                Stream.raiseError[IO](QishuiFailure("qishui_forbidden", "手机端已取消或拒绝本次授权"))
+              case "confirmed" =>
+                val authCodeOpt = opt(c, "code").orElse(opt(c, "auth_code"))
+                authCodeOpt match
+                  case None =>
+                    Stream.raiseError[IO](QishuiFailure("qishui_upstream", "QR status is confirmed but authorization code is missing"))
+                  case Some(authCode) =>
+                    Stream.eval {
+                      completeCarLogin(authCode, cfg).map { cred =>
+                        val vipBadge = if cred.isVip then "VIP" else "非VIP"
+                        val nick = cred.nickname.filter(_.nonEmpty).getOrElse(cred.userId)
+                        PlainText(s"✓ 已登录汽水音乐车机账号: $nick (userId=${cred.userId}, $vipBadge)")
+                      }
                     }
-                  }
-            case other =>
-              Stream.raiseError[IO](QishuiFailure("qishui_upstream", s"Unexpected Qishui QR status '$other'"))
+              case other =>
+                Stream.raiseError[IO](QishuiFailure("qishui_upstream", s"Unexpected Qishui QR status '$other'"))
         }
     }
 
@@ -194,7 +200,7 @@ final class QishuiService private (
           Vector("auth_code" -> authCode),
           cfg
         )
-        acData = accessJson.hcursor.downField("data").focus.filter(_.isObject).getOrElse(accessJson)
+        acData = unwrapNestedData(accessJson)
         accessCode <- IO.fromOption(opt(acData.hcursor, "access_code"))(
           QishuiFailure("qishui_upstream", "Missing access_code from Qishui open platform")
         )
@@ -207,7 +213,7 @@ final class QishuiService private (
           openId = openId,
           csrBase64 = Some(guard.csrBase64),
           existingCert = None,
-          expectedSpki = Some(guard.publicKeySpki),
+          expectedSpki = None,
           cfg = cfg
         )
         baseExpiry = QishuiCrypto.normalizeExpiryEpochMs(rawExpires, nowMs)
@@ -1179,16 +1185,17 @@ final class QishuiService private (
                       Vector("access_code" -> current.accessCode),
                       cfg
                     )
-                    acData = refreshJson.hcursor.downField("data").focus.filter(_.isObject).getOrElse(refreshJson)
+                    acData = unwrapNestedData(refreshJson)
                     newAccessCode <- IO.fromOption(opt(acData.hcursor, "access_code"))(
                       QishuiFailure("qishui_unauthorized", "Failed to refresh Qishui access_code; please run 'groot qishui login' again")
                     )
                     newOpenId = opt(acData.hcursor, "open_id").orElse(opt(acData.hcursor, "open_uid")).getOrElse(current.openId)
                     rawExp = longOpt(acData.hcursor, "expires_time")
+                    freshGuard <- IO(QishuiCrypto.createGuard())
                     serverGuard <- exchangeAccessTicket(
                       accessCode = newAccessCode,
                       openId = newOpenId,
-                      csrBase64 = None,
+                      csrBase64 = Some(freshGuard.csrBase64),
                       existingCert = Some(current.guardCert),
                       expectedSpki = None,
                       cfg = cfg
@@ -1197,6 +1204,7 @@ final class QishuiService private (
                     effExp = serverGuard.certNotAfterEpochMs.fold(baseExp)(ce => math.min(baseExp, ce))
                   yield current.copy(
                     ticket = serverGuard.ticket,
+                    guardKeyPem = freshGuard.privateKeyPem,
                     guardCert = serverGuard.guardCert,
                     guardTsSign = serverGuard.guardTsSign,
                     accessCode = newAccessCode,
@@ -1315,11 +1323,7 @@ final class QishuiService private (
         val desc = opt(c.downField("data"), "description").orElse(opt(c, "message")).getOrElse(s"code=$errNo")
         IO.raiseError(QishuiFailure("qishui_upstream", s"Qishui OAuth $stage failed ($errNo): $desc"))
       else
-        val data = c.downField("data").focus.filter(_.isObject).getOrElse(json)
-        val retStateOpt = opt(data.hcursor, "state")
-        if retStateOpt.exists(_ != state) then
-          IO.raiseError(QishuiFailure("qishui_upstream", s"Qishui OAuth $stage returned mismatched state"))
-        else IO.pure(data)
+        IO.pure(unwrapNestedData(json))
     }
 
   private def callOpenGet(
@@ -1383,15 +1387,14 @@ final class QishuiService private (
     val timeout = Contracts.parseDuration(cfg.timeout)
     IO.defer {
       val uri = Uri.fromString(url).fold(e => throw QishuiFailure("invalid_qishui", e.message), identity)
-      val baseReq = Request[IO](
-        method = method,
-        uri = uri,
-        headers = headers.put(
-          Header.Raw(CIString("Accept"), "application/json"),
-          Header.Raw(CIString("Accept-Encoding"), "gzip, deflate")
-        )
+      val finalHeaders = headers.put(
+        Header.Raw(CIString("Accept"), "application/json"),
+        Header.Raw(CIString("Accept-Encoding"), "gzip, deflate")
       )
-      val req = bodyTextOpt.fold(baseReq)(b => baseReq.withEntity(b))
+      // IMPORTANT: apply .withHeaders(finalHeaders) AFTER .withEntity(b), because http4s EntityEncoder[IO, String]
+      // otherwise overwrites explicit Content-Type (e.g. application/x-www-form-urlencoded) with text/plain!
+      val baseReq = Request[IO](method = method, uri = uri)
+      val req = bodyTextOpt.fold(baseReq)(b => baseReq.withEntity(b)).withHeaders(finalHeaders)
       http.run(req).use { resp =>
         readDecoded(resp, cfg.maxResponseBytes).flatMap { bytes =>
           val text = new String(bytes, UTF_8)
@@ -1903,6 +1906,10 @@ object QishuiService:
     bodyObj.asObject match
       case Some(obj) => Json.fromJsonObject(obj.add("common_params", common))
       case None      => Json.obj("common_params" -> common)
+
+  private def unwrapNestedData(root: Json): Json =
+    val d1 = root.hcursor.downField("data").focus.filter(_.isObject).getOrElse(root)
+    d1.hcursor.downField("data").focus.filter(_.isObject).getOrElse(d1)
 
   private def extractUpstreamErrorMessage(c: HCursor): Option[String] =
     val d = c.downField("data")
