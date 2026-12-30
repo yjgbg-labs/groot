@@ -23,7 +23,8 @@ final case class ServerContext(
     http: HttpClient,
     kv: KvService,
     shell: ShellService,
-    graaljs: GraalManager
+    graaljs: GraalManager,
+    streams: BlockingStreamPool = BlockingStreamPool.shared
 ):
   def signal[A](section: ConfigSection[A]): Signal[IO, A] = configs.signal(section)
   def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)

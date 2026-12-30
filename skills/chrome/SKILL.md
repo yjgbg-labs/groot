@@ -23,7 +23,7 @@ description: 通过Groot控制持久化Chromium实例、标签页与网页自动
   - `defaultTimeoutMs`：默认操作超时，默认 `30000` 毫秒（有效范围 `1`–`120000`）。
 - **运行时升级（`chrome.upgrade`）**：支持 `channel`（默认 `Stable`，可选 `Beta`、`Dev`、`Canary`）与 `force`（默认 `false`），下载并原子激活 Chrome for Testing。
 - **实例启停与清理（`chrome.instance`）**：
-  - `start` 启动或复用指定 `instanceName` 的持久化 profile：`headless`（无头模式）与 `kiosk`（全屏窗口）默认均为 `false` 且互斥；`extraArgs` 最多支持 `128` 项（总长不超过 `65536` 字符，每项须为 `--flag` 或 `--flag=value`），但 `--user-data-dir`、`--headless`、`--kiosk` 与 `--remote-debugging-*` 由服务端统一托管，禁止在 `extraArgs` 中传入。
+  - `start` 启动或复用指定 `instanceName` 的持久化 profile：`headless`（无头模式）与 `kiosk`（全屏窗口）默认均为 `false` 且互斥；有头模式（`headless` 为 `false`）下服务端会自动注入默认窗口类名 `groot-chrome-<instanceName>`（返回于实例的 `windowClass` 字段，可直接供 `sway` 模块按类名定位上下屏）及遮挡窗口后台防渲染节流参数；`extraArgs` 最多支持 `128` 项（总长不超过 `65536` 字符，每项须为 `--flag` 或 `--flag=value`），但 `--user-data-dir`、`--headless`、`--kiosk` 与 `--remote-debugging-*` 由服务端统一托管，禁止在 `extraArgs` 中传入。
   - 实例运行期间若需切换 `headless` / `kiosk` 显示模式或修改 `extraArgs`，必须先调用 `stop` 关闭实例后再重新 `start`（否则返回 `409`）。
   - `stop` 关闭浏览器进程与标签页但完整保留磁盘上的登录态、Cookie 与本地存储；`purge` 会停止实例并永久删除其 profile 目录与元数据，仅在用户明确要求彻底清空时使用。
 

@@ -30,7 +30,8 @@ final case class ChromeUpgradeResult(
 final case class ChromeFailure(code: String, message: String) extends RuntimeException(message)
 
 case class ChromeInstance(instanceName: String, status: String, kiosk: Boolean, headless: Boolean,
-    pid: Option[Long], profilePath: String, extraArgs: Vector[String] = Vector.empty) derives JsonModel
+    pid: Option[Long], profilePath: String, extraArgs: Vector[String] = Vector.empty,
+    windowClass: Option[String] = None) derives JsonModel
 case class ChromeTab(tabName: String, targetId: String, url: String, title: String) derives JsonModel
 case class PageInfo(url: String, title: String) derives JsonModel
 case class SnapshotNode(ref: Option[String], frameId: String, role: String, name: String,

@@ -664,16 +664,28 @@ object AdbService:
       Option.when(w > 0 && h > 0)((w, h))
     else None
 
+  private val registry = new java.util.concurrent.ConcurrentHashMap[Path, AdbService]()
+
+  private[groot] def lookup(home: Path): Option[AdbService] =
+    Option(registry.get(home.toAbsolutePath.normalize()))
+
   def resource(
       kv: KvService,
       config: IO[AdbConfig] = IO.pure(AdbConfig()),
-      reaperInterval: FiniteDuration = 5.seconds
+      reaperInterval: FiniteDuration = 5.seconds,
+      home: Option[Path] = None
   ): Resource[IO, AdbService] =
     for
       lock <- Resource.eval(Semaphore[IO](1))
       poolRef <- Resource.eval(Ref.of[IO, Map[String, AdbConnection]](Map.empty))
       svc <- Resource.make(
-        IO.pure(new AdbService(kv, config, lock, poolRef))
-      )(_.shutdownAll)
+        IO {
+          val s = new AdbService(kv, config, lock, poolRef)
+          home.foreach(h => registry.put(h.toAbsolutePath.normalize(), s))
+          s
+        }
+      )(s =>
+        IO(home.foreach(h => registry.remove(h.toAbsolutePath.normalize(), s))) *> s.shutdownAll
+      )
       _ <- Stream.awakeEvery[IO](reaperInterval).evalMap(_ => svc.evictIdleConnections.attempt.void).compile.drain.background
     yield svc

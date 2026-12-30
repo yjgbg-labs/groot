@@ -187,6 +187,28 @@ class ChromeSuite extends CatsEffectSuite:
     assertEquals(decoded.extraArgs, Vector.empty)
     val configured = decoded.copy(extraArgs = Vector("--user-agent=Groot test agent"))
     assertEquals(JsonModel[SavedInstance].decoder.decodeJson(JsonModel[SavedInstance].encoder(configured)), Right(configured))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = true, headless = false)), Some("groot-chrome-bilibili"))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = false, headless = false, extraArgs = Vector("--class=my-bili"))), Some("my-bili"))
+    assertEquals(ChromeStore.effectiveWindowClass(SavedInstance("bilibili", kiosk = false, headless = true)), None)
+
+    temporary.use { home =>
+      val argsFile = home.resolve("captured-args.txt")
+      val fakeBin = home.resolve("fake-chrome.sh")
+      val store = new ChromeStore(home)
+      for
+        _ <- IO.blocking {
+          Files.writeString(fakeBin, s"#!/bin/sh\nprintf '%s\\n' \"$$@\" > '${argsFile.toString}'\nexit 0\n")
+          Files.setPosixFilePermissions(fakeBin, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"))
+        }
+        _ <- store.prepare("bilibili")
+        proc <- ChromeStore.launch(fakeBin.toString, store, SavedInstance("bilibili", kiosk = false, headless = true))
+        _ <- IO.fromCompletableFuture(IO(proc.onExit())).void.timeout(5.seconds)
+        captured <- IO.blocking(Files.readAllLines(argsFile).asScala.toVector)
+        _ = assert(captured.contains("--disable-infobars"), captured.toString)
+        _ = assert(captured.contains("--test-type"), captured.toString)
+        _ = assert(captured.contains("--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT"), captured.toString)
+      yield ()
+    }
   }
 
   test("snapshot hierarchy is parent-first across ignored nodes, projections and truncation") {
