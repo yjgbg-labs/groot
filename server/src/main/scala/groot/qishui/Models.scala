@@ -77,7 +77,6 @@ final case class QishuiArtist(
 final case class QishuiTrackItem(
     id: String,
     name: String,
-    artist: String,
     artists: Vector[QishuiArtist],
     album: Option[String] = None,
     albumId: Option[String] = None,
@@ -115,7 +114,6 @@ final case class QishuiSearchResult(
 final case class QishuiTrackDetail(
     id: String,
     name: String,
-    artist: String,
     artists: Vector[QishuiArtist],
     album: Option[String] = None,
     albumId: Option[String] = None,
@@ -167,7 +165,7 @@ final case class QishuiLikeResult(
 final case class QishuiResolvedStream(
     id: String,
     name: String,
-    artist: String,
+    artists: Vector[QishuiArtist],
     durationSec: Double,
     url: String,
     decryptionKey: Option[String] = None,

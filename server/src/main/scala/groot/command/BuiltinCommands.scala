@@ -257,7 +257,6 @@ private[command] object BuiltinCommands:
         |  items: queuedUrls.map(url => ({ url })),
         |  append: false,
         |  video,
-        |  ytdl: true,
         |};
         |if (effectiveStartSec > 0) mpvReq.startSec = effectiveStartSec;
         |if (args.volume != null) mpvReq.volume = Number(args.volume);
@@ -306,16 +305,15 @@ private[command] object BuiltinCommands:
     builtin = true,
     modified = false,
     description =
-      "Play Qishui Music on groot.mpv (headless background audio by default, native CENC decryption up to 24-bit Lossless FLAC) by track/playlist ID ('liked'/'recent'), one-click search query (judged by groot.decide), or recommendation feed/sceneId",
+      "Play Qishui Music on groot.mpv (headless background audio by default, native CENC decryption up to 24-bit Lossless FLAC) via one orthogonal target: track, playlist ('liked'/'recent'/ID/URL), query (judged by groot.decide), or feed ('default', sceneId, or scene name)",
     params = Vector(
-      CommandParamSpec("id", CommandParamType.string, "Track ID, share URL, 'liked' ('我的喜欢'), 'recent' (最近播放), or 'playlist:<id>'", minLength = Some(3), maxLength = Some(512)),
-      CommandParamSpec("playlistId", CommandParamType.string, "Playlist ID, share URL, or 'liked' to queue multiple playlist tracks", minLength = Some(3), maxLength = Some(512)),
-      CommandParamSpec("query", CommandParamType.string, "One-click song search keyword judged by groot.decide", minLength = Some(1), maxLength = Some(128)),
-      CommandParamSpec("feed", CommandParamType.boolean, "Queue songs from Qishui's algorithmic recommendation FM stream", default = Some(Json.False)),
-      CommandParamSpec("sceneId", CommandParamType.integer, "Queue songs from a specific Qishui scene radio mode ID (from qishui.modes)", minimum = Some(1)),
+      CommandParamSpec("track", CommandParamType.string, "Single Qishui track ID or track share URL (mutually exclusive with playlist, query and feed)", minLength = Some(3), maxLength = Some(512)),
+      CommandParamSpec("playlist", CommandParamType.string, "Qishui playlist ID, playlist share URL, 'liked' ('我的喜欢'), or 'recent' (最近播放) (mutually exclusive with track, query and feed)", minLength = Some(3), maxLength = Some(512)),
+      CommandParamSpec("query", CommandParamType.string, "One-click song search keyword judged by groot.decide (mutually exclusive with track, playlist and feed)", minLength = Some(1), maxLength = Some(128)),
+      CommandParamSpec("feed", CommandParamType.string, "Recommendation radio mode: 'default' (personalized FM), numeric sceneId (e.g. '34'), or scene name from qishui.modes (e.g. '专注模式', '摸鱼', '驾车', '助眠模式')", minLength = Some(1), maxLength = Some(64)),
       CommandParamSpec("model", CommandParamType.string, "Optional decision model override when query is used", minLength = Some(1)),
       CommandParamSpec("quality", CommandParamType.string, "Preferred audio quality ceiling: standard, high, lossless or hires", enumValues = Vector("standard", "high", "lossless", "hires")),
-      CommandParamSpec("count", CommandParamType.integer, "Maximum tracks to queue when playing a playlist, liked, recent or feed/scene", default = Some(Json.fromInt(15)), minimum = Some(1), maximum = Some(50)),
+      CommandParamSpec("count", CommandParamType.integer, "Maximum tracks to queue when playing a playlist or feed", default = Some(Json.fromInt(15)), minimum = Some(1), maximum = Some(50)),
       CommandParamSpec("append", CommandParamType.boolean, "Append to existing mpv queue instead of replacing current playback", default = Some(Json.False)),
       CommandParamSpec("mpvName", CommandParamType.string, "Target groot.mpv instance name (defaults to 'music')", default = Some(Json.fromString("music")), pattern = Some(NamePattern)),
       CommandParamSpec("video", CommandParamType.boolean, "Create mpv video window (defaults to false for headless background music)", default = Some(Json.False)),
@@ -323,16 +321,13 @@ private[command] object BuiltinCommands:
       CommandParamSpec("loop", CommandParamType.string, "Optional mpv loop mode: none, track or playlist", enumValues = Vector("none", "track", "playlist"))
     ),
     code =
-      """const rawId = typeof args.id === "string" ? args.id.trim() : "";
-        |const rawPl = typeof args.playlistId === "string" ? args.playlistId.trim() : "";
+      """const rawTrack = typeof args.track === "string" ? args.track.trim() : "";
+        |const rawPlaylist = typeof args.playlist === "string" ? args.playlist.trim() : "";
         |const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
-        |const feedReq = args.feed === true || args.sceneId != null;
-        |const sourceCount = (rawId ? 1 : 0) + (rawPl ? 1 : 0) + (rawQuery ? 1 : 0) + (feedReq ? 1 : 0);
-        |if (sourceCount === 0) {
-        |  throw new Error("[400:invalid_qishui] Provide one playback target: id (track ID / URL / 'liked' / 'recent'), playlistId, query, or feed=true / sceneId");
-        |}
-        |if (sourceCount > 1) {
-        |  throw new Error("[400:invalid_qishui] Provide only one primary target among id, playlistId, query, and feed/sceneId");
+        |const rawFeed = typeof args.feed === "string" ? args.feed.trim() : "";
+        |const sourceCount = (rawTrack ? 1 : 0) + (rawPlaylist ? 1 : 0) + (rawQuery ? 1 : 0) + (rawFeed ? 1 : 0);
+        |if (sourceCount !== 1) {
+        |  throw new Error("[400:invalid_qishui] Provide exactly one playback target among track, playlist, query, or feed");
         |}
         |const mpvName = typeof args.mpvName === "string" && args.mpvName.trim() ? args.mpvName.trim() : "music";
         |if (mpvName === "cast") {
@@ -350,6 +345,9 @@ private[command] object BuiltinCommands:
         |  const m = s.match(/(?:\?|&)playlist_id=(\d{5,30})(?:[&#]|$)/) || s.match(/\/(?:playlist|list)\/(\d{5,30})(?:[/?#]|$)/);
         |  return m ? m[1] : null;
         |}
+        |function formatArtists(list) {
+        |  return Array.isArray(list) ? list.map(a => a && a.name).filter(Boolean).join(" / ") : "";
+        |}
         |
         |let sourceLabel = "";
         |let trackIds = [];
@@ -357,34 +355,50 @@ private[command] object BuiltinCommands:
         |let matchedConfidence = null;
         |let decisionModel = null;
         |
-        |if (feedReq) {
+        |if (rawFeed) {
         |  const fArgs = { limit: Math.min(count, 30), reset: false };
-        |  if (args.sceneId != null) fArgs.sceneId = Number(args.sceneId);
+        |  const lowerFeed = rawFeed.toLowerCase();
+        |  if (lowerFeed === "default" || lowerFeed === "fm" || lowerFeed === "recommend") {
+        |    sourceLabel = "feed:default";
+        |  } else if (/^\d+$/.test(rawFeed)) {
+        |    const sid = Number(rawFeed);
+        |    fArgs.sceneId = sid;
+        |    sourceLabel = `feed:${sid}`;
+        |  } else {
+        |    const modes = (await tools.qishui.modes({})).body || [];
+        |    const matched = modes.find(m => m && typeof m.name === "string" && m.name.toLowerCase() === lowerFeed)
+        |      || modes.find(m => m && typeof m.name === "string" && m.name.toLowerCase().includes(lowerFeed));
+        |    if (!matched) {
+        |      throw new Error(`[400:invalid_qishui] Unknown Qishui feed mode '${rawFeed}'; pass 'default', a numeric sceneId, or a scene name from qishui.modes`);
+        |    }
+        |    fArgs.sceneId = Number(matched.id);
+        |    sourceLabel = `feed:${matched.id}:${matched.name}`;
+        |  }
         |  const res = (await tools.qishui.feed(fArgs)).body;
-        |  sourceLabel = args.sceneId != null ? `feed:scene:${args.sceneId}` : "feed";
         |  trackIds = (res.tracks || []).slice(0, count).map(t => t.id);
-        |} else if (rawPl) {
-        |  const res = (await tools.qishui.playlist({ id: rawPl, limit: count, offset: 0 })).body;
-        |  sourceLabel = isLikedAlias(rawPl) ? "liked" : `playlist:${(res.playlist && res.playlist.id) || rawPl}`;
-        |  trackIds = (res.tracks || []).slice(0, count).map(t => t.id);
-        |} else if (rawId) {
-        |  if (isLikedAlias(rawId)) {
+        |} else if (rawPlaylist) {
+        |  const lowerPl = rawPlaylist.toLowerCase();
+        |  if (isLikedAlias(rawPlaylist)) {
         |    const res = (await tools.qishui.playlist({ id: "liked", limit: count, offset: 0 })).body;
-        |    sourceLabel = "liked";
+        |    sourceLabel = "playlist:liked";
         |    trackIds = (res.tracks || []).slice(0, count).map(t => t.id);
-        |  } else if (rawId.toLowerCase() === "recent") {
+        |  } else if (lowerPl === "recent") {
         |    const res = (await tools.qishui.recent({ limit: count, offset: 0 })).body;
-        |    sourceLabel = "recent";
+        |    sourceLabel = "playlist:recent";
         |    trackIds = (res.tracks || []).slice(0, count).map(t => t.id);
-        |  } else if (rawId.toLowerCase().startsWith("playlist:") || extractPlaylistUrlId(rawId)) {
-        |    const plTarget = rawId.toLowerCase().startsWith("playlist:") ? rawId.slice(9).trim() : rawId;
+        |  } else {
+        |    const plTarget = lowerPl.startsWith("playlist:") ? rawPlaylist.slice(9).trim() : rawPlaylist;
         |    const res = (await tools.qishui.playlist({ id: plTarget, limit: count, offset: 0 })).body;
         |    sourceLabel = `playlist:${(res.playlist && res.playlist.id) || plTarget}`;
         |    trackIds = (res.tracks || []).slice(0, count).map(t => t.id);
-        |  } else {
-        |    sourceLabel = `track:${rawId}`;
-        |    trackIds = [rawId];
         |  }
+        |} else if (rawTrack) {
+        |  const lowerTr = rawTrack.toLowerCase();
+        |  if (isLikedAlias(rawTrack) || lowerTr === "recent" || lowerTr.startsWith("playlist:") || extractPlaylistUrlId(rawTrack)) {
+        |    throw new Error("[400:invalid_qishui] 'track' only accepts a single song ID or track share URL; pass playlist targets ('liked', 'recent', or playlist ID/URL) via 'playlist'");
+        |  }
+        |  sourceLabel = `track:${rawTrack}`;
+        |  trackIds = [rawTrack];
         |} else {
         |  const searchRes = (await tools.qishui.search({ keyword: rawQuery, kind: "track", limit: 15, offset: 0 })).body;
         |  const tracks = searchRes.tracks || [];
@@ -407,7 +421,8 @@ private[command] object BuiltinCommands:
         |    }
         |    const dur = Math.floor(Number(item.durationSec || 0));
         |    const parts = [`[${playTag}] 《${item.name}》`];
-        |    if (item.artist) parts.push(`歌手:${item.artist}`);
+        |    const artistText = formatArtists(item.artists);
+        |    if (artistText) parts.push(`歌手:${artistText}`);
         |    if (item.album) parts.push(`专辑:${item.album}`);
         |    parts.push(`时长:${Math.floor(dur / 60)}分${dur % 60}秒`);
         |    if (item.collectedCount != null) parts.push(`收藏:${item.collectedCount}`);
@@ -449,15 +464,17 @@ private[command] object BuiltinCommands:
         |
         |const mpvReq = {
         |  name: mpvName,
-        |  items: streams.map(s => ({
-        |    url: s.url,
-        |    title: s.artist ? `${s.name} - ${s.artist}` : s.name,
-        |    decryptionKey: s.decryptionKey || null,
-        |    ytdl: false,
-        |  })),
+        |  items: streams.map(s => {
+        |    const artistText = formatArtists(s.artists);
+        |    return {
+        |      url: s.url,
+        |      title: artistText ? `${s.name} - ${artistText}` : s.name,
+        |      decryptionKey: s.decryptionKey || null,
+        |      ytdl: false,
+        |    };
+        |  }),
         |  append,
         |  video,
-        |  ytdl: false,
         |};
         |if (args.volume != null) mpvReq.volume = Number(args.volume);
         |if (typeof args.loop === "string" && args.loop) mpvReq.loop = args.loop;
@@ -466,7 +483,7 @@ private[command] object BuiltinCommands:
         |const queued = streams.map(s => ({
         |  id: s.id,
         |  name: s.name,
-        |  artist: s.artist,
+        |  artists: s.artists || [],
         |  quality: s.quality,
         |  bitrateKbps: s.bitrateKbps,
         |  codec: s.codec,

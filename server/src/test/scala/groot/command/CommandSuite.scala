@@ -15,7 +15,7 @@ import groot.core.graaljs.{GraalJsConfig, GraalManager, JavaScript}
 import groot.core.kv.KvService
 import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideOptionScore}
 import groot.mpv.{MpvInstanceStatus, MpvLoopMode, MpvPlayRequest, MpvValidation}
-import groot.qishui.{QishuiArtist, QishuiAudioQuality, QishuiFeedResult, QishuiResolvedStream, QishuiSearchKind, QishuiSearchResult, QishuiStreamResult, QishuiTrackItem}
+import groot.qishui.{QishuiArtist, QishuiAudioQuality, QishuiFeedMode, QishuiFeedResult, QishuiResolvedStream, QishuiSearchKind, QishuiSearchResult, QishuiStreamResult, QishuiTrackItem}
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.nio.file.{Files, Path}
@@ -109,7 +109,7 @@ class CommandSuite extends CatsEffectSuite:
                     state = "playing",
                     pid = Some(1001L),
                     conId = Some(55L),
-                    title = r.title.orElse(r.items.headOption.flatMap(_.title)),
+                    title = r.items.headOption.flatMap(_.title),
                     path = firstPath,
                     positionSec = r.startSec.getOrElse(0.0),
                     durationSec = 240.0,
@@ -259,7 +259,6 @@ class CommandSuite extends CatsEffectSuite:
                       QishuiTrackItem(
                         id = "6726058371088123905",
                         name = "我还想她",
-                        artist = "林俊杰",
                         artists = Vector(QishuiArtist("301", "林俊杰")),
                         album = Some("西界"),
                         durationSec = 247.51,
@@ -274,6 +273,11 @@ class CommandSuite extends CatsEffectSuite:
                 }
               }
             }
+            command[Vector[QishuiFeedMode]]("modes") {
+              handle {
+                IO.pure(Vector(QishuiFeedMode(34, "专注模式", Some("场景"))))
+              }
+            }
             command[QishuiFeedResult]("feed") {
               val sceneId = param[Option[Int]]("sceneId", "scene")
               val limit = param[Int]("limit", "limit") { default(15) }
@@ -285,7 +289,7 @@ class CommandSuite extends CatsEffectSuite:
                     sceneId = sceneId.value,
                     hasMore = true,
                     tracks = Vector(
-                      QishuiTrackItem("6726058371088123905", "我还想她", "林俊杰", Vector(QishuiArtist("301", "林俊杰")), durationSec = 247.51)
+                      QishuiTrackItem("6726058371088123905", "我还想她", Vector(QishuiArtist("301", "林俊杰")), durationSec = 247.51)
                     )
                   )
                 }
@@ -301,7 +305,7 @@ class CommandSuite extends CatsEffectSuite:
                     QishuiResolvedStream(
                       id = tid,
                       name = "我还想她",
-                      artist = "林俊杰",
+                      artists = Vector(QishuiArtist("301", "林俊杰")),
                       durationSec = 247.51,
                       url = s"https://v26.douyinvod.com/$tid.mp4",
                       decryptionKey = Some("0123456789abcdef0123456789abcdef"),
@@ -446,13 +450,16 @@ class CommandSuite extends CatsEffectSuite:
             s"Expected command_recursion_limit in ${loopJson.noSpaces}"
           )
 
-          // 7. Remove & reset built-in commands
+          // 7. Remove & reset built-in commands (verifies orthogonal feed='default', numeric sceneId, and scene name)
           _ <- cmdSvc.remove("qishui.play")
-          (afterRmSt, _) <- callHttp("/qishui/play?feed=true")
+          (afterRmSt, _) <- callHttp("/qishui/play?feed=default")
           _ = assertEquals(afterRmSt, 404)
           _ <- cmdSvc.reset(Some("qishui.play"))
-          (afterResetSt, _) <- callHttp("/qishui/play?sceneId=34")
+          (afterResetSt, _) <- callHttp("/qishui/play?feed=34")
           _ = assertEquals(afterResetSt, 200)
+          (namedFeedSt, namedFeedJson) <- callHttp("/qishui/play?feed=%E4%B8%93%E6%B3%A8%E6%A8%A1%E5%BC%8F")
+          _ = assertEquals(namedFeedSt, 200, namedFeedJson.noSpaces)
+          _ = assertEquals(namedFeedJson.hcursor.get[String]("source"), Right("feed:34:专注模式"))
         yield ()
       }
     }

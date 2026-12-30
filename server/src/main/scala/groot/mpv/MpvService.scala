@@ -92,9 +92,7 @@ final class MpvService private (
           val nextLavf = existingLavf.fold(s"decryption_key=$hex")(prev => s"$prev,decryption_key=$hex")
           perFile.put("demuxer-lavf-o", nextLavf)
         }
-        item.ytdl.orElse(Option.when(!req.ytdl)(false)).foreach { y =>
-          perFile.put("ytdl", if y then "yes" else "no")
-        }
+        if !item.ytdl then perFile.put("ytdl", "no")
         (item.url.trim, perFile.toMap)
       }
     if normalizedEntries.isEmpty || normalizedEntries.size > 256 then
@@ -332,7 +330,6 @@ final class MpvService private (
           name = req.name,
           socketPath = sockPath,
           video = req.video,
-          ytdl = req.ytdl,
           initialVolume = initVol
         )
 
@@ -430,7 +427,7 @@ final class MpvService private (
   ): IO[Unit] =
     val cleanUrls = entries.map(_._1)
     val itemOptions = entries.map(_._2)
-    val biliTarget = req.ytdl && cleanUrls.exists(isBilibiliUrl)
+    val biliTarget = req.items.exists(i => i.ytdl && isBilibiliUrl(i.url.trim))
     val biliProfileDir = grootHome.resolve("chrome").resolve("instances").resolve("bilibili").resolve("profile")
     val autoBiliCookies = biliTarget && Files.isRegularFile(biliProfileDir.resolve("Default").resolve("Cookies"))
     val effectiveUa = req.userAgent.map(_.trim).filter(_.nonEmpty).orElse(
@@ -441,7 +438,7 @@ final class MpvService private (
         req.headers + ("Referer" -> "https://www.bilibili.com/")
       else req.headers
     for
-      _ <- inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("ytdl"), Json.fromBoolean(req.ytdl)), ipcTimeout)
+      _ <- inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("ytdl"), Json.fromBoolean(true)), ipcTimeout)
       _ <-
         if autoBiliCookies then
           inst.ipc.commandChecked(
@@ -470,11 +467,10 @@ final class MpvService private (
           ).void
         else IO.unit
       _ <-
-        if !req.append || req.title.isDefined then
-          val forced = req.title.map(_.trim).getOrElse("")
-          inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("force-media-title"), Json.fromString(forced)), ipcTimeout) *>
+        if !req.append then
+          inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("force-media-title"), Json.fromString("")), ipcTimeout) *>
             IO {
-              inst.title = req.title.map(_.trim).orElse(req.items.headOption.flatMap(_.title).map(_.trim).filter(_.nonEmpty))
+              inst.title = req.items.headOption.flatMap(_.title).map(_.trim).filter(_.nonEmpty)
             }
         else IO.unit
       _ <- req.volume.traverse_ { v =>
@@ -665,7 +661,6 @@ object MpvService:
       name: String,
       socketPath: Path,
       video: Boolean,
-      ytdl: Boolean,
       initialVolume: Int
   ): Vector[String] =
     val b = Vector.newBuilder[String]
@@ -673,7 +668,7 @@ object MpvService:
     b += "--no-config"
     b += "--idle=yes"
     b += "--keep-open=no"
-    b += (if ytdl then "--ytdl=yes" else "--ytdl=no")
+    b += "--ytdl=yes"
     b += s"--volume=$initialVolume"
     b += s"--input-ipc-server=${socketPath.toString}"
     b += "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"

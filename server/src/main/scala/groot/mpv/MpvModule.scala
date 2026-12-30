@@ -41,7 +41,7 @@ object MpvModule extends GrootModule[MpvService, MpvConfig]("mpv", MpvConfig()):
       }
 
     command[MpvInstanceStatus]("play") {
-      description("Start or reuse a named mpv instance to play 1..256 media items (each with url and optional per-track title, AES-128 CENC decryptionKey, ytdl override and per-file options; video=true lands in Sway backstage as groot-mpv-<name>, video=false runs headless audio)")
+      description("Start or reuse a named mpv instance to play 1..256 media items (each with url, ytdl toggle, and optional per-track title, AES-128 CENC decryptionKey and per-file options; video=true lands in Sway backstage as groot-mpv-<name>, video=false runs headless audio)")
       val req = body[MpvPlayRequest]("Instance name, media items (1..256), append mode, video/headless toggle, headers/userAgent, initial seek/volume/speed/loop and window wait") {
         logSkip()
       }

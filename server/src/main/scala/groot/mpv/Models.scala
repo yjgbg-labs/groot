@@ -90,7 +90,7 @@ final case class MpvPlayItem(
     @nonBlank url: String,
     @nonBlank title: Option[String] = None,
     @pattern("^[0-9A-Fa-f]{32}$") decryptionKey: Option[String] = None,
-    ytdl: Option[Boolean] = None,
+    ytdl: Boolean = true,
     @contract[Map[String, String]](
       m =>
         m.size <= 16 && m.forall { (k, v) =>
@@ -114,8 +114,6 @@ final case class MpvPlayRequest(
     items: Vector[MpvPlayItem],
     append: Boolean = false,
     video: Boolean = true,
-    ytdl: Boolean = true,
-    @nonBlank title: Option[String] = None,
     @contract[Option[Double]](_.forall(d => d.isFinite && d >= 0.0), "startSec must be >= 0")
     startSec: Option[Double] = None,
     @range(0, 150) volume: Option[Int] = None,

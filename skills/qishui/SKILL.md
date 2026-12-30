@@ -24,12 +24,12 @@ description: 搜索或播放汽水音乐歌曲、解析加密无损流、管理�
   - `defaultQuality`：默认期望音质上限，默认 `lossless`（可选 `standard`、`high`、`lossless`、`hires`）。
   - `timeout` / `maxResponseBytes`：单次请求超时默认 `20s`，响应体上限默认 `4194304` 字节（4 MiB，范围 `65536`–`16777216`）。
 - **曲库查询与批量取流原语（`search` / `modes` / `feed` / `playlists` / `playlist` / `recent` / `stream`）**：
-  - `search`：`kind` 默认 `track`（可选 `playlist`），`limit` 默认 `15`（`1`–`50`），`offset` 默认 `0`（`0`–`500`）；曲目项返回可播状态 `playable`（`full`、`preview`、`locked`、`unknown`）、可用音质 `qualities` 及收藏评论热度供决策脚本选优。
+  - `search`：`kind` 默认 `track`（可选 `playlist`），`limit` 默认 `15`（`1`–`50`），`offset` 默认 `0`（`0`–`500`）；结果同时返回 `tracks` 与 `playlists` 两个数组，曲目项携带结构化歌手列表 `artists`、可播状态 `playable`（`full`、`preview`、`locked`、`unknown`）、可用音质 `qualities` 及收藏评论热度供决策脚本选优。
   - `feed`：可选传入来自 `modes` 的 `sceneId`，`limit` 默认 `15`（`1`–`30`），`reset` 默认 `false`。
   - `playlist`：除数字歌单标识与分享链接外，支持别名 `liked` 直接读取“我的喜欢”（`limit` 默认 `30`，范围 `1`–`100`）。
   - `stream`：传入 `1`–`50` 个曲目标识或分享链接列表 `ids` 及可选 `quality`，并发解析出可播直链 `url`、由 `spade_a` 实时还原的 `32` 位十六进制 `AES-128` 密钥 `decryptionKey`、编码格式与是否仅为试听片段 `previewOnly`。
 - **预置动态播放命令（`qishui.play`）**：
-  - 四类互斥播放目标择一传入：`id`（单曲标识、分享链接、`liked`、`recent` 或 `playlist:` 前缀）、`playlistId`（歌单标识或 `liked`）、`query`（搜歌关键词，可选 `model` 覆盖决策模型）、或 `feed`（设为 `true`）/ `sceneId`。
+  - 四个严格正交的互斥播放目标择一传入：`track`（单曲数字标识或单曲分享链接）、`playlist`（歌单标识、歌单分享链接、`liked`“我的喜欢”或 `recent`“最近播放”）、`query`（搜歌关键词，可选 `model` 覆盖决策模型）、或 `feed`（传 `default` 播个性化电台，或传来自 `modes` 的数字 `sceneId` / 场景名称）。
   - `count` 默认 `15`（`1`–`50`），`append` 默认 `false`，`mpvName` 默认 `music`（禁止使用保留名 `cast`），`video` 默认 `false`（纯后台音乐不建窗口），可选覆盖 `quality`、`volume`（`0`–`150`）与 `loop`（`none`、`track`、`playlist`）。
 
 ## 错误码与排障建议

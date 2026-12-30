@@ -154,13 +154,13 @@ class MpvSuite extends CatsEffectSuite:
     assertEquals(MpvValidation.parseVolume("-15"), Right(MpvValidation.VolumeSpec.Relative(-15.0)))
     assert(MpvValidation.parseVolume("180").isLeft)
 
-    val videoArgs = MpvService.buildCommandArgs("/usr/bin/mpv", "cast", Path.of("/tmp/cast.sock"), video = true, ytdl = false, initialVolume = 85)
+    val videoArgs = MpvService.buildCommandArgs("/usr/bin/mpv", "cast", Path.of("/tmp/cast.sock"), video = true, initialVolume = 85)
     assert(videoArgs.contains("--wayland-app-id=groot-mpv-cast"))
     assert(videoArgs.contains("--x11-name=groot-mpv-cast"))
-    assert(videoArgs.contains("--ytdl=no"))
+    assert(videoArgs.contains("--ytdl=yes"))
     assert(videoArgs.contains("--force-window=immediate"))
 
-    val audioArgs = MpvService.buildCommandArgs("/usr/bin/mpv", "music", Path.of("/tmp/music.sock"), video = false, ytdl = true, initialVolume = 70)
+    val audioArgs = MpvService.buildCommandArgs("/usr/bin/mpv", "music", Path.of("/tmp/music.sock"), video = false, initialVolume = 70)
     assert(audioArgs.contains("--vid=no"))
     assert(audioArgs.contains("--vo=null"))
     assert(!audioArgs.exists(_.startsWith("--wayland-app-id=")))
@@ -199,8 +199,6 @@ class MpvSuite extends CatsEffectSuite:
                 MpvPlayItem("https://cdn.example/ep2.mp4")
               ),
               video = true,
-              ytdl = true,
-              title = Some("Episode 1"),
               headers = Map("Referer" -> "https://www.bilibili.com/"),
               waitWindowMs = 0
             )
@@ -216,9 +214,8 @@ class MpvSuite extends CatsEffectSuite:
           reused <- svc.play(
             MpvPlayRequest(
               name = "anime",
-              items = Vector(MpvPlayItem("https://qq.example/movie.m3u8")),
+              items = Vector(MpvPlayItem("https://qq.example/movie.m3u8", ytdl = false)),
               video = true,
-              ytdl = false,
               waitWindowMs = 0
             )
           )
@@ -234,11 +231,10 @@ class MpvSuite extends CatsEffectSuite:
                   url = "https://cdn.example/cenc-lossless.mp4",
                   title = Some("我还想她 - 林俊杰"),
                   decryptionKey = Some("0123456789abcdef0123456789abcdef"),
-                  ytdl = Some(false)
+                  ytdl = false
                 )
               ),
               video = true,
-              ytdl = false,
               waitWindowMs = 0
             )
           )

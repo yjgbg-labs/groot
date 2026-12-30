@@ -356,7 +356,6 @@ final class QishuiService private (
     yield QishuiTrackDetail(
       id = item.id,
       name = item.name,
-      artist = item.artist,
       artists = item.artists,
       album = item.album,
       albumId = item.albumId,
@@ -561,7 +560,7 @@ final class QishuiService private (
     yield QishuiResolvedStream(
       id = trackItem.id,
       name = trackItem.name,
-      artist = trackItem.artist,
+      artists = trackItem.artists,
       durationSec = trackItem.durationSec,
       url = resolved.url,
       decryptionKey = resolved.spadeKeyHex,
@@ -631,10 +630,11 @@ final class QishuiService private (
       cfg: QishuiConfig,
       nowMs: Long
   ): IO[Json] =
+    val joinedArtists = trackItem.artists.map(_.name.trim).filter(_.nonEmpty).mkString(" / ")
     val firstArtist = trackItem.artists.headOption.map(_.name.trim).getOrElse("")
     val queries = Vector(
-      Option.when(trackItem.artist.nonEmpty)(s"${trackItem.name} ${trackItem.artist}"),
-      Option.when(firstArtist.nonEmpty && firstArtist != trackItem.artist)(s"${trackItem.name} $firstArtist"),
+      Option.when(joinedArtists.nonEmpty)(s"${trackItem.name} $joinedArtists"),
+      Option.when(firstArtist.nonEmpty && firstArtist != joinedArtists)(s"${trackItem.name} $firstArtist"),
       Some(trackItem.name)
     ).flatten.map(_.trim).filter(_.nonEmpty).distinct
 
@@ -1459,7 +1459,6 @@ object QishuiService:
       QishuiTrackItem(
         id = id,
         name = name,
-        artist = artists.map(_.name).mkString(" / "),
         artists = artists,
         album = opt(albumLink, "name"),
         albumId = opt(albumLink, "id"),

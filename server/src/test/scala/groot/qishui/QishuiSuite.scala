@@ -543,6 +543,7 @@ class QishuiSuite extends CatsEffectSuite:
           _ = assertEquals(svipStream.streams.head.previewOnly, false)
           _ = assertEquals(svipStream.streams.head.quality, "lossless")
           _ = assertEquals(svipStream.streams.head.codec, "flac")
+          _ = assertEquals(svipStream.streams.head.artists.map(_.name), Vector("林俊杰"))
           _ = assertEquals(svipStream.streams.head.decryptionKey.map(_.length), Some(32))
 
           who1 <- svc.whoami
@@ -559,6 +560,7 @@ class QishuiSuite extends CatsEffectSuite:
           // 5. Track metadata & LRC lyrics
           td <- svc.track("https://qishui.douyin.com/s/test/?track_id=7524878557933471745", includeLyrics = true)
           _ = assertEquals(td.name, "富士山下")
+          _ = assertEquals(td.artists.map(_.name), Vector("陈奕迅"))
           _ = assertEquals(td.lyricLrc, Some("[00:01.00]测试歌词"))
 
           // 6. Playlists & 'liked' virtual alias + recent + like + feed
