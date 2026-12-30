@@ -26,19 +26,19 @@ object Main extends IOApp.Simple:
     )
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
-    commands <- Resource.eval(Deferred[IO, GraalCommandSdk])
+    dynamicOverlay <- Resource.eval(DynamicOverlayRegistry.create)
     http <- JdkHttp.clientResource()
     kv <- KvService.resource(home, config = configs.get(KvConfig.Section))
     shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellConfig.Section), kv = Some(kv))
     graaljs <- GraalManager.resource(
       home.resolve("graaljs"),
-      commands = commands.get,
+      commands = dynamicOverlay.sdk(serverSignal.get.map(_.toSettings)),
       config = configs.signal(GraalJsConfig.Section)
     )
     streams <- BlockingStreamPool.resource()
-    ctx = ServerContext(home, configs, http, kv, shell, graaljs, streams)
+    ctx = ServerContext(home, configs, http, kv, shell, graaljs, streams, dynamicOverlay)
     registrars <- modules.traverse(_.mount(ctx))
-  yield (initServerCfg, serverSignal, commands, registrars)).use { (initServerCfg, serverSignal, commands, registrars) =>
+  yield (initServerCfg, serverSignal, dynamicOverlay, registrars)).use { (initServerCfg, serverSignal, dynamicOverlay, registrars) =>
     val app = httpApp {
       server {
         host(initServerCfg.host.trim)
@@ -71,6 +71,6 @@ object Main extends IOApp.Simple:
         handle { IO.pure(PlainText("ok")) }
       }
     }
-    commands.complete(GraalCommandSdk(app, serverSignal.get.map(_.toSettings))) *>
-      DynamicServer.serve(app, serverSignal.map(_.toSettings))
+    val appSignal = dynamicOverlay.bind(app)
+    DynamicServer.serve(appSignal, serverSignal.map(_.toSettings))
   }

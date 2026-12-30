@@ -1,20 +1,100 @@
 package groot
 
 import cats.effect.{IO, Resource}
+import framework.http.ServerSettings
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
+import framework.runtime.{Application, DynamicCommandEndpoint}
 import framework.validation.Validator
-import fs2.concurrent.Signal
+import fs2.Stream
+import fs2.concurrent.{Signal, SignallingRef}
 import groot.core.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
-import groot.core.graaljs.GraalManager
+import groot.core.graaljs.{GraalCommandSdk, GraalManager}
 import groot.core.http.JdkHttp
 import groot.core.kv.KvService
 import groot.core.shell.ShellService
 import java.net.http.HttpClient
 import java.nio.file.Path
 import java.time.Duration as JDuration
+import java.util.concurrent.atomic.AtomicReference
 import org.http4s.client.Client
 import scala.util.NotGiven
+
+/** Live registry bridging dynamic GraalJS-backed OpenAPI commands onto the static compiled `Application`. */
+final class DynamicOverlayRegistry private (
+    overlayRef: AtomicReference[(Vector[DynamicCommandEndpoint], Map[String, String])],
+    baseAppRef: AtomicReference[Application],
+    mergedAppRef: AtomicReference[(Application, (Vector[DynamicCommandEndpoint], Map[String, String]), Application)],
+    sdkCacheRef: AtomicReference[(Application, GraalCommandSdk)],
+    signalOpt: Option[SignallingRef[IO, (Vector[DynamicCommandEndpoint], Map[String, String])]]
+):
+  def staticOperationIds: Set[String] =
+    Option(baseAppRef.get()).fold(Set.empty[String])(_.staticOperationIds)
+
+  def staticPathShapes: Set[String] =
+    Option(baseAppRef.get()).fold(Set.empty[String])(_.staticPathShapes)
+
+  def publish(
+      endpoints: Vector[DynamicCommandEndpoint],
+      groupDescriptions: Map[String, String] = Map.empty
+  ): IO[Unit] =
+    val snap = (endpoints, groupDescriptions)
+    IO(overlayRef.set(snap)) *> signalOpt.fold(IO.unit)(_.set(snap))
+
+  def currentApplication(base: Application): Application =
+    val ov = overlayRef.get()
+    val cached = mergedAppRef.get()
+    if cached != null && (cached._1 eq base) && (cached._2 eq ov) then cached._3
+    else
+      val built = base.withDynamic(ov._1, ov._2)
+      mergedAppRef.set((base, ov, built))
+      built
+
+  def bind(base: Application): Signal[IO, Application] =
+    baseAppRef.set(base)
+    signalOpt match
+      case Some(sig) => sig.map(_ => currentApplication(base))
+      case None =>
+        new Signal[IO, Application]:
+          override def get: IO[Application] = IO(currentApplication(base))
+          override def continuous: Stream[IO, Application] = Stream.repeatEval(get)
+          override def discrete: Stream[IO, Application] = Stream.eval(get)
+
+  def sdk(settings: IO[ServerSettings]): IO[GraalCommandSdk] = IO {
+    val base = baseAppRef.get()
+    if base == null then GraalCommandSdk.empty
+    else
+      val app = currentApplication(base)
+      val cached = sdkCacheRef.get()
+      if cached != null && (cached._1 eq app) then cached._2
+      else
+        val built = GraalCommandSdk(app, settings)
+        sdkCacheRef.set((app, built))
+        built
+  }
+
+object DynamicOverlayRegistry:
+  private val EmptyOverlay = (Vector.empty[DynamicCommandEndpoint], Map.empty[String, String])
+
+  def create: IO[DynamicOverlayRegistry] =
+    SignallingRef[IO, (Vector[DynamicCommandEndpoint], Map[String, String])](EmptyOverlay).map { sig =>
+      new DynamicOverlayRegistry(
+        new AtomicReference(EmptyOverlay),
+        new AtomicReference(null),
+        new AtomicReference(null),
+        new AtomicReference(null),
+        Some(sig)
+      )
+    }
+
+  def createUnsafe(): DynamicOverlayRegistry =
+    new DynamicOverlayRegistry(
+      new AtomicReference(EmptyOverlay),
+      new AtomicReference(null),
+      new AtomicReference(null),
+      new AtomicReference(null),
+      None
+    )
 
 /** Shared core runtime infrastructure provided to all auto-discovered `GrootModule`s. */
 final case class ServerContext(
@@ -24,7 +104,8 @@ final case class ServerContext(
     kv: KvService,
     shell: ShellService,
     graaljs: GraalManager,
-    streams: BlockingStreamPool = BlockingStreamPool.shared
+    streams: BlockingStreamPool = BlockingStreamPool.shared,
+    dynamicOverlay: DynamicOverlayRegistry = DynamicOverlayRegistry.createUnsafe()
 ):
   def signal[A](section: ConfigSection[A]): Signal[IO, A] = configs.signal(section)
   def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)
