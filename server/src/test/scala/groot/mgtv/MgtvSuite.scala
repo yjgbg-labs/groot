@@ -422,7 +422,9 @@ class MgtvSuite extends CatsEffectSuite:
           val vipAuthed = hasVipAuth(ex)
           val port = srv.getAddress.getPort
           val domain = s"http://127.0.0.1:$port"
-          if vid == "23632403" && !vipAuthed then
+          if !q.get("src").contains("mgtv") || !q.get("abroad").contains("0") then
+            replyJson(ex, 200, Json.obj("code" -> Json.fromInt(40005), "msg" -> Json.fromString("因版权限制, 该视频暂不提供本国家/地区播放")))
+          else if vid == "23632403" && !vipAuthed then
             // Unauthenticated on VIP-only episode: streams exist with vip=1 and empty url
             replyJson(
               ex,

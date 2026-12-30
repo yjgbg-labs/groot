@@ -924,7 +924,7 @@ final class MgtvService private (
           Some("auth_mode" -> "1"),
           Some("supportMse" -> "1"),
           Some("definitionType" -> "2"),
-          Some("src" -> "intelmgtv"),
+          Some("src" -> "mgtv"),
           Some("abroad" -> "0"),
           Some("allowedRC" -> "1"),
           tktOpt.map("ticket" -> _)
