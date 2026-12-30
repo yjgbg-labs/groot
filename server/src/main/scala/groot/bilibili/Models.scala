@@ -82,6 +82,19 @@ final case class BilibiliVideoPage(
     playUrl: String
 ) derives JsonModel
 
+final case class BilibiliSeasonEpisode(
+    index: Int,
+    sectionTitle: Option[String] = None,
+    bvid: Option[String] = None,
+    aid: Option[Long] = None,
+    cid: Long,
+    title: String,
+    durationSec: Long,
+    pageCount: Int = 1,
+    current: Boolean = false,
+    playUrl: String
+) derives JsonModel
+
 final case class BilibiliVideo(
     kind: String,
     bvid: Option[String] = None,
@@ -89,6 +102,8 @@ final case class BilibiliVideo(
     cid: Option[Long] = None,
     seasonId: Option[Long] = None,
     epId: Option[Long] = None,
+    ugcSeasonId: Option[Long] = None,
+    ugcSeasonTitle: Option[String] = None,
     title: String,
     description: String = "",
     author: Option[String] = None,
@@ -108,7 +123,44 @@ final case class BilibiliVideo(
     progressSec: Option[Long] = None,
     lastPlayCid: Option[Long] = None,
     lastPlayPage: Option[Int] = None,
-    pages: Vector[BilibiliVideoPage] = Vector.empty
+    pages: Vector[BilibiliVideoPage] = Vector.empty,
+    seasonEpisodes: Vector[BilibiliSeasonEpisode] = Vector.empty
+) derives JsonModel
+
+final case class BilibiliPlayOptions(
+    id: String,
+    page: Option[Int] = None,
+    startSec: Option[Double] = None,
+    resume: Boolean = true,
+    autoNext: Boolean = true,
+    includeSeason: Boolean = true,
+    mpvName: String = "main",
+    video: Boolean = true,
+    volume: Option[Int] = None,
+    speed: Option[Double] = None,
+    present: Boolean = true
+)
+
+final case class BilibiliPlayResult(
+    kind: String,
+    title: String,
+    partTitle: String,
+    bvid: Option[String] = None,
+    aid: Option[Long] = None,
+    seasonId: Option[Long] = None,
+    epId: Option[Long] = None,
+    ugcSeasonId: Option[Long] = None,
+    ugcSeasonTitle: Option[String] = None,
+    selectedPage: Int,
+    totalPages: Int,
+    resumedFromHistory: Boolean,
+    startSec: Double,
+    currentUrl: String,
+    queuedCount: Int,
+    mpvName: String,
+    windowClass: Option[String] = None,
+    presented: Boolean,
+    presentedConIds: Vector[Long] = Vector.empty
 ) derives JsonModel
 
 final case class BilibiliHistoryCursor(
