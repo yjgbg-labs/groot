@@ -83,6 +83,12 @@ final class MpvService private (
       }
 
   def play(req: MpvPlayRequest): IO[MpvInstanceStatus] =
+    playWithItemOptions(req, Vector.empty)
+
+  private[groot] def playWithItemOptions(
+      req: MpvPlayRequest,
+      itemOptions: Vector[Map[String, String]]
+  ): IO[MpvInstanceStatus] =
     gate.permit.use { _ =>
       for
         cfg <- config
@@ -108,7 +114,7 @@ final class MpvService private (
               fresh <- launchInstance(req, cfg, ipcTimeout)
               _ <- entries.update(_ + (req.name -> fresh))
             yield fresh
-        _ <- applyPlayCommands(inst, req, ipcTimeout)
+        _ <- applyPlayCommands(inst, req, itemOptions, ipcTimeout)
       yield inst.snapshot(includeLogs = false)
     }
 
@@ -408,6 +414,7 @@ final class MpvService private (
   private def applyPlayCommands(
       inst: ManagedInstance,
       req: MpvPlayRequest,
+      itemOptions: Vector[Map[String, String]],
       ipcTimeout: FiniteDuration
   ): IO[Unit] =
     val cleanUrls = req.urls.map(_.trim)
@@ -489,12 +496,13 @@ final class MpvService private (
           inst.playlistCount = inst.playlistCount + cleanUrls.size
       }
       _ <- inst.ipc.commandChecked(
-        Vector(Json.fromString("loadfile"), Json.fromString(cleanUrls.head), Json.fromString(firstMode)),
+        buildLoadfileCommand(cleanUrls.head, firstMode, itemOptions.headOption.getOrElse(Map.empty)),
         ipcTimeout
       )
-      _ <- cleanUrls.tail.traverse_ { u =>
+      _ <- cleanUrls.tail.zipWithIndex.traverse_ { (u, idx) =>
+        val opts = itemOptions.lift(idx + 1).getOrElse(Map.empty)
         inst.ipc.commandChecked(
-          Vector(Json.fromString("loadfile"), Json.fromString(u), Json.fromString("append")),
+          buildLoadfileCommand(u, "append", opts),
           ipcTimeout
         )
       }
@@ -504,6 +512,18 @@ final class MpvService private (
             IO { inst.paused = false }
         else IO.unit
     yield ()
+
+  private def buildLoadfileCommand(url: String, mode: String, perFileOpts: Map[String, String]): Vector[Json] =
+    if perFileOpts.isEmpty then
+      Vector(Json.fromString("loadfile"), Json.fromString(url), Json.fromString(mode))
+    else
+      Vector(
+        Json.fromString("loadfile"),
+        Json.fromString(url),
+        Json.fromString(mode),
+        Json.fromInt(-1),
+        Json.obj(perFileOpts.toSeq.map((k, v) => k -> Json.fromString(v))*)
+      )
 
   private def applyLoopMode(inst: ManagedInstance, mode: MpvLoopMode, ipcTimeout: FiniteDuration): IO[Unit] =
     val (loopFile, loopPlaylist) = mode match
