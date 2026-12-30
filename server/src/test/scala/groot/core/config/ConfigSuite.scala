@@ -56,13 +56,14 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 28 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 28)
+  test("ModuleMacros.discover finds all 29 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 29)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
     assert(keys.contains("log"))
     assert(keys.contains("fxTwitter"))
+    assert(keys.contains("bilibili"))
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
     assert(keys.contains("webhook"))

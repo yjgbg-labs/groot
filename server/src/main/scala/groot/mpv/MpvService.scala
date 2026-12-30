@@ -411,14 +411,40 @@ final class MpvService private (
       ipcTimeout: FiniteDuration
   ): IO[Unit] =
     val cleanUrls = req.urls.map(_.trim)
+    val biliTarget = req.ytdl && cleanUrls.exists(isBilibiliUrl)
+    val biliProfileDir = grootHome.resolve("chrome").resolve("instances").resolve("bilibili").resolve("profile")
+    val autoBiliCookies = biliTarget && Files.isRegularFile(biliProfileDir.resolve("Default").resolve("Cookies"))
+    val effectiveUa = req.userAgent.map(_.trim).filter(_.nonEmpty).orElse(
+      Option.when(biliTarget)("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
+    )
+    val effectiveHeaders =
+      if biliTarget && !req.headers.keys.exists(_.equalsIgnoreCase("referer")) then
+        req.headers + ("Referer" -> "https://www.bilibili.com/")
+      else req.headers
     for
       _ <- inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("ytdl"), Json.fromBoolean(req.ytdl)), ipcTimeout)
-      _ <- req.userAgent.map(_.trim).traverse_ { ua =>
+      _ <-
+        if autoBiliCookies then
+          inst.ipc.commandChecked(
+            Vector(
+              Json.fromString("set_property"),
+              Json.fromString("ytdl-raw-options"),
+              Json.fromString(s"cookies-from-browser=chromium:${biliProfileDir.toAbsolutePath.normalize()}")
+            ),
+            ipcTimeout
+          ) *> IO { inst.autoBiliCookiesApplied = true }
+        else if !req.append && inst.autoBiliCookiesApplied then
+          inst.ipc.commandChecked(
+            Vector(Json.fromString("set_property"), Json.fromString("ytdl-raw-options"), Json.fromString("")),
+            ipcTimeout
+          ) *> IO { inst.autoBiliCookiesApplied = false }
+        else IO.unit
+      _ <- effectiveUa.traverse_ { ua =>
         inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("user-agent"), Json.fromString(ua)), ipcTimeout)
       }
       _ <-
-        if !req.append || req.headers.nonEmpty then
-          val headerLines = req.headers.toVector.map((k, v) => Json.fromString(s"${k.trim}: ${v.trim}"))
+        if !req.append || effectiveHeaders.nonEmpty then
+          val headerLines = effectiveHeaders.toVector.map((k, v) => Json.fromString(s"${k.trim}: ${v.trim}"))
           inst.ipc.commandChecked(
             Vector(Json.fromString("set_property"), Json.fromString("http-header-fields"), Json.fromValues(headerLines)),
             ipcTimeout
@@ -616,6 +642,7 @@ object MpvService:
     b += (if ytdl then "--ytdl=yes" else "--ytdl=no")
     b += s"--volume=$initialVolume"
     b += s"--input-ipc-server=${socketPath.toString}"
+    b += "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"
     if video then
       val winClass = MpvValidation.windowClassFor(name)
       b += s"--wayland-app-id=$winClass"
@@ -637,6 +664,10 @@ object MpvService:
       b += "--force-window=no"
       b += "--audio-display=no"
     b.result()
+
+  private def isBilibiliUrl(url: String): Boolean =
+    val lower = url.toLowerCase(java.util.Locale.ROOT)
+    lower.contains("bilibili.com/") || lower.contains("b23.tv/")
 
   private def resolveSocketPath(grootHome: Path, name: String): Path =
     val candidate = grootHome.toAbsolutePath.normalize().resolve("mpv").resolve(s"$name.sock")
@@ -732,6 +763,7 @@ object MpvService:
     @volatile var coreIdle: Boolean = true
     @volatile var volume: Double = initialVolume
     @volatile var muted: Boolean = false
+    @volatile var autoBiliCookiesApplied: Boolean = false
     @volatile var speed: Double = 1.0
     @volatile var loop: MpvLoopMode = MpvLoopMode.none
     @volatile var playlistPos: Int = -1

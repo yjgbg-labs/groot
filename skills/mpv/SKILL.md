@@ -14,6 +14,7 @@ description: 通过Groot托管mpv播放音视频流、歌单或控制播放进�
   - `video` 为 `true`（默认）时，自动注入固定窗口标识 `groot-mpv-<name>`（`windowClass` 与 Wayland `app_id` 一致），启动后新窗口静默落入 Sway 的 `backstage` 后台，再将该 `windowClass` 交给 `sway` 模块推上 `stage` 台面。
   - `video` 为 `false` 时，禁用视频渲染与窗口创建，作为纯后台音频播放器运行，不会干扰当前台面上的游戏或画面。
 - **同名实例原地无缝复用**：对已在运行且 `video` 模式一致的同名实例再次调用 `play` 时，服务端直接通过 Unix Domain Socket JSON IPC 原地切换或追加媒体流，不销毁重建窗口（分屏或画中画场景零闪烁），并在非追加模式下自动清空上一条流遗留的防盗链请求头与强制标题。
+- **网络自动重连与 B 站登录态联动**：所有受管实例默认开启底层 FFmpeg HTTP 断流自动重连；当 `ytdl` 为 `true` 且目标地址属于 B 站域名时，若本机存在受管 `bilibili` Chrome 实例 Cookie 库，服务端会自动挂载该登录态并补齐防盗链 `Referer` 以直接解锁 `4K` / 大会员画质。
 
 ## 关键参数、默认值与配置边界
 
