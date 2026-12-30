@@ -732,8 +732,10 @@ final class QishuiService private (
       cfg: QishuiConfig,
       nowMs: Long
   ): IO[ResolvedStream] =
-    val cachedPiOpt = getCachedPlayerInfo(trackItem.id, nowMs)
     for
+      st <- stateRef.get
+      hasUser = st.credentials.exists(_.userId.nonEmpty)
+      cachedPiOpt = getCachedPlayerInfo(trackItem.id, nowMs)
       pi0 <- cachedPiOpt match
         case Some(pi) => IO.pure(pi)
         case None =>
@@ -741,8 +743,11 @@ final class QishuiService private (
             extractPlayerInfo(te).getOrElse(Json.obj())
           }
       pi1 <-
-        if hasAnyPlayerGrant(pi0) then IO.pure(pi0)
-        else lookupPlayerInfoByExactSearch(trackItem, cfg, nowMs)
+        if hasFullPlayerGrant(pi0) || (hasAnyPlayerGrant(pi0) && !hasUser) then IO.pure(pi0)
+        else
+          lookupPlayerInfoByExactSearch(trackItem, cfg, nowMs).map { searched =>
+            if hasFullPlayerGrant(searched) || !hasAnyPlayerGrant(pi0) then searched else pi0
+          }
       resolvedOpt <- pickBestStreamFromPlayerInfo(pi1, wantedQuality, cfg)
       resolved <- resolvedOpt match
         case Some(ok) => IO.pure(ok)
@@ -821,32 +826,46 @@ final class QishuiService private (
       cfg: QishuiConfig,
       nowMs: Long
   ): IO[Json] =
-    val q = if trackItem.artist.nonEmpty then s"${trackItem.name} ${trackItem.artist}" else trackItem.name
-    val payload = Json.obj(
-      "q" -> Json.fromString(q),
-      "cursor" -> Json.fromString("0"),
-      "search_id" -> Json.fromString(UUID.randomUUID().toString),
-      "from_search_id" -> Json.fromString(""),
-      "search_method" -> Json.fromString("input"),
-      "search_type" -> Json.fromString("track"),
-      "search_scene" -> Json.fromString("normal"),
-      "scene_name" -> Json.fromString("search"),
-      "ab_param" -> Json.fromString(""),
-      "last_viewed_media" -> Json.obj()
-    )
-    callPlatformRead("/search/", payload, cfg)
-      .map { data =>
-        val groups = arr(data.hcursor.downField("result_groups").focus.getOrElse(Json.arr()))
-        val rows = groups.flatMap(g => arr(g.hcursor.downField("data").focus.getOrElse(Json.arr())))
-        val matchedOpt = rows.flatMap(extractTrackEntity).find { te =>
-          str(te.hcursor.downField("base_info"), "id") == trackItem.id
-        }
-        matchedOpt.flatMap { te =>
-          cachePlayerInfoFromEntity(te, nowMs)
-          extractPlayerInfo(te)
-        }.getOrElse(Json.obj())
-      }
-      .handleError(_ => Json.obj())
+    val firstArtist = trackItem.artists.headOption.map(_.name.trim).getOrElse("")
+    val queries = Vector(
+      Option.when(trackItem.artist.nonEmpty)(s"${trackItem.name} ${trackItem.artist}"),
+      Option.when(firstArtist.nonEmpty && firstArtist != trackItem.artist)(s"${trackItem.name} $firstArtist"),
+      Some(trackItem.name)
+    ).flatten.map(_.trim).filter(_.nonEmpty).distinct
+
+    def tryQueries(rem: List[String]): IO[Json] =
+      rem match
+        case Nil => IO.pure(Json.obj())
+        case q :: tail =>
+          val payload = Json.obj(
+            "q" -> Json.fromString(q),
+            "cursor" -> Json.fromString("0"),
+            "search_id" -> Json.fromString(UUID.randomUUID().toString),
+            "from_search_id" -> Json.fromString(""),
+            "search_method" -> Json.fromString("input"),
+            "search_type" -> Json.fromString("track"),
+            "search_scene" -> Json.fromString("normal"),
+            "scene_name" -> Json.fromString("search"),
+            "ab_param" -> Json.fromString(""),
+            "last_viewed_media" -> Json.obj()
+          )
+          callPlatformRead("/search/", payload, cfg)
+            .flatMap { data =>
+              val groups = arr(data.hcursor.downField("result_groups").focus.getOrElse(Json.arr()))
+              val rows = groups.flatMap(g => arr(g.hcursor.downField("data").focus.getOrElse(Json.arr())))
+              val entities = rows.flatMap(extractTrackEntity)
+              entities.foreach(te => cachePlayerInfoFromEntity(te, nowMs))
+              val matchedPiOpt = entities
+                .find(te => str(te.hcursor.downField("base_info"), "id") == trackItem.id)
+                .flatMap(extractPlayerInfo)
+                .filter(hasAnyPlayerGrant)
+              matchedPiOpt match
+                case Some(pi) => IO.pure(pi)
+                case None     => tryQueries(tail)
+            }
+            .handleErrorWith(_ => tryQueries(tail))
+
+    tryQueries(queries.toList)
 
   private def fetchTrackEntityWithFallback(trackId: String, cfg: QishuiConfig, nowMs: Long): IO[Json] =
     val payload = Json.obj(
@@ -1062,24 +1081,24 @@ final class QishuiService private (
           IO.pure(c)
     yield (st.deviceId, cred)
 
-  /** Read operation: prefers logged-in Car credentials (unlocking SVIP full streams) with auto-renew, falling back to anonymous `client_token`. */
+  // Car catalog & stream-grant read (/search/, /media/mget/, /feed/mode/, /feed/song-tab/, /playlist/detail/):
+  // Douyin Car OAuth scopes bd-ticket-guard strictly to me_tab and interaction (rejecting catalog routes with
+  // err_no = 28001003). Catalog & stream-grant routes instead authenticate with access-token: <client_token> plus
+  // common_params.user_id set to the logged-in Car account's userId, unlocking SVIP full-length lossless tracks.
   private def callPlatformRead(subpath: String, bodyObj: Json, cfg: QishuiConfig): IO[Json] =
-    stateRef.get.flatMap { st =>
-      st.credentials match
-        case Some(cred) =>
-          clockEpochMs.flatMap { nowMs =>
-            val readyCredIO =
-              if cred.expiresAtEpochMs < nowMs + 3600_000L then
-                refreshAndVerifyCredentials(cred, st.deviceId, forceCodeRefresh = true, cfg).handleError(_ => cred)
-              else IO.pure(cred)
-            readyCredIO.flatMap { c =>
-              callPlatformAccount(subpath, bodyObj, st.deviceId, c, allowRenew = true, allowRetry = true, cfg)
-                .recoverWith { case _ => callPlatformPublic(subpath, bodyObj, st.deviceId, cfg) }
-            }
-          }
-        case None =>
-          callPlatformPublic(subpath, bodyObj, st.deviceId, cfg)
-    }
+    for
+      st <- stateRef.get
+      nowMs <- clockEpochMs
+      activeCredOpt <- st.credentials match
+        case None => IO.pure(None)
+        case Some(cred) if cred.expiresAtEpochMs < nowMs + 3600_000L =>
+          refreshAndVerifyCredentials(cred, st.deviceId, forceCodeRefresh = true, cfg)
+            .map(Some(_))
+            .handleError(_ => Option.when(cred.expiresAtEpochMs > nowMs)(cred))
+        case Some(cred) => IO.pure(Some(cred))
+      userIdOpt = activeCredOpt.map(_.userId.trim).filter(_.nonEmpty)
+      data <- callPlatformPublic(subpath, bodyObj, st.deviceId, userIdOpt, cfg)
+    yield data
 
   private def callPlatformAccount(
       subpath: String,
@@ -1111,13 +1130,14 @@ final class QishuiService private (
       subpath: String,
       bodyObj: Json,
       deviceId: String,
+      userIdOpt: Option[String],
       cfg: QishuiConfig,
       isRetry: Boolean = false
   ): IO[Json] =
     for
       token <- getOrFetchClientToken(deviceId, forceNew = false, cfg)
       nowMs <- clockEpochMs
-      withCommon = injectCommonParams(bodyObj, None)
+      withCommon = injectCommonParams(bodyObj, userIdOpt)
       url = buildCarUrl(cfg.openDouyinHost, s"${QishuiCrypto.PlatformPrefix}$subpath", deviceId, Vector.empty, nowMs)
       attempt <- sendCheckedPlatformJson(url, withCommon, Map("access-token" -> token), cfg).attempt
       data <- attempt match
@@ -1432,7 +1452,12 @@ final class QishuiService private (
             .orElse(longOpt(pi.hcursor.downField("preview").downField("video_model_info"), "expire_at"))
             .getOrElse(0L)
           val expMs = if expSec > 1_000_000_000L then expSec * 1000L else nowMs + 15L * 60_000L
-          if expMs > nowMs + 5_000L then playerInfoCache.put(id, (pi, expMs))
+          if expMs > nowMs + 5_000L then
+            val existingHasFull = Option(playerInfoCache.get(id)).exists { (oldPi, oldExp) =>
+              oldExp > nowMs + 10_000L && hasFullPlayerGrant(oldPi)
+            }
+            if !existingHasFull || hasFullPlayerGrant(pi) then
+              playerInfoCache.put(id, (pi, expMs))
       }
 
   private def getCachedPlayerInfo(trackId: String, nowMs: Long): Option[Json] =
@@ -1593,10 +1618,12 @@ object QishuiService:
   private def extractPlayerInfo(trackEntity: Json): Option[Json] =
     trackEntity.hcursor.downField("player_info").focus.filter(j => j.isObject && j.asObject.exists(_.nonEmpty))
 
+  private def hasFullPlayerGrant(playerInfo: Json): Boolean =
+    playerInfo.hcursor.downField("full").downField("video_model_info").focus.exists(_.isObject)
+
   private def hasAnyPlayerGrant(playerInfo: Json): Boolean =
-    val c = playerInfo.hcursor
-    c.downField("full").downField("video_model_info").focus.exists(_.isObject) ||
-      c.downField("preview").downField("video_model_info").focus.exists(_.isObject)
+    hasFullPlayerGrant(playerInfo) ||
+      playerInfo.hcursor.downField("preview").downField("video_model_info").focus.exists(_.isObject)
 
   private def parseTrackItem(trackEntity: Json): Option[QishuiTrackItem] =
     val c = trackEntity.hcursor

@@ -182,9 +182,30 @@ class QishuiSuite extends CatsEffectSuite:
           os.write(bytes)
           os.close()
 
-        def sampleTrackEntity(id: String, name: String, artist: String, port: Int): Json =
-          val vmStr = Json.obj(
+        def readBodyJson(ex: HttpExchange): Json =
+          val raw = new String(ex.getRequestBody.readAllBytes(), UTF_8)
+          parseJson(raw).getOrElse(Json.obj())
+
+        def requireClientToken(ex: HttpExchange)(onOk: Json => Unit): Unit =
+          val tok = Option(ex.getRequestHeaders.getFirst("access-token")).getOrElse("")
+          if tok != "anon_client_tok" then
+            // Real Douyin Car Open Platform rejects bd-ticket-guard on catalog/stream routes with err_no=28001003
+            replyJson(ex, 200, Json.obj("err_no" -> Json.fromInt(28001003), "message" -> Json.fromString("scope unauthorized for ticket")))
+          else
+            onOk(readBodyJson(ex))
+
+        def sampleTrackEntity(
+            id: String,
+            name: String,
+            artist: String,
+            port: Int,
+            svipOnly: Boolean = false,
+            userIdOpt: Option[String] = Some("998877"),
+            includePlayerInfo: Boolean = true
+        ): Json =
+          val fullVmStr = Json.obj(
             "status" -> Json.fromInt(10),
+            "video_duration" -> Json.fromDoubleOrNull(259.13),
             "video_list" -> Json.arr(
               Json.obj(
                 "main_url" -> Json.fromString(s"http://127.0.0.1:$port/cdn/$id-high.m4a"),
@@ -198,6 +219,43 @@ class QishuiSuite extends CatsEffectSuite:
               )
             )
           ).noSpaces
+          val previewVmStr = Json.obj(
+            "status" -> Json.fromInt(10),
+            "video_duration" -> Json.fromDoubleOrNull(60.0),
+            "video_list" -> Json.arr(
+              Json.obj(
+                "main_url" -> Json.fromString(s"http://127.0.0.1:$port/cdn/$id-preview60s.m4a"),
+                "video_meta" -> Json.obj("quality" -> Json.fromString("highest"), "bitrate" -> Json.fromLong(260000L), "codec_type" -> Json.fromString("aac")),
+                "encrypt_info" -> Json.obj("encrypt" -> Json.fromBoolean(true), "spade_a" -> Json.fromString(SampleSpadeA), "encryption_method" -> Json.fromString("cenc-aes-ctr"))
+              )
+            )
+          ).noSpaces
+          val unlockedFull = !svipOnly || userIdOpt.contains("998877")
+          val playerInfoJson =
+            if !includePlayerInfo then Json.obj()
+            else if unlockedFull then
+              Json.obj(
+                "full" -> Json.obj(
+                  "bit_rates" -> Json.arr(
+                    Json.obj("quality" -> Json.fromString("highest"), "br" -> Json.fromLong(260000L)),
+                    Json.obj("quality" -> Json.fromString("lossless"), "br" -> Json.fromLong(1420000L))
+                  ),
+                  "video_model_info" -> Json.obj(
+                    "expire_at" -> Json.fromLong(1_950_000_000L),
+                    "video_model" -> Json.fromString(fullVmStr)
+                  )
+                )
+              )
+            else
+              Json.obj(
+                "preview" -> Json.obj(
+                  "video_model_info" -> Json.obj(
+                    "expire_at" -> Json.fromLong(1_950_000_000L),
+                    "video_model" -> Json.fromString(previewVmStr)
+                  )
+                )
+              )
+          val playableCond = if svipOnly then "membership_type == 'svip'" else "1 == 1"
           Json.obj(
             "base_info" -> Json.obj("id" -> Json.fromString(id), "name" -> Json.fromString(name), "duration_ms" -> Json.fromLong(259130L)),
             "related_info" -> Json.obj(
@@ -208,19 +266,8 @@ class QishuiSuite extends CatsEffectSuite:
               "lyric_info" -> Json.obj("lyric_entity" -> Json.obj("content" -> Json.fromString("[1000,2000]<0,500,0>测试歌词")))
             ),
             "media_stats" -> Json.obj("count_collected" -> Json.fromLong(180000L), "count_comment" -> Json.fromLong(5200L)),
-            "commerce_info" -> Json.obj("payment_type" -> Json.fromInt(2), "playable_condition" -> Json.fromString("1 == 1")),
-            "player_info" -> Json.obj(
-              "full" -> Json.obj(
-                "bit_rates" -> Json.arr(
-                  Json.obj("quality" -> Json.fromString("highest"), "br" -> Json.fromLong(260000L)),
-                  Json.obj("quality" -> Json.fromString("lossless"), "br" -> Json.fromLong(1420000L))
-                ),
-                "video_model_info" -> Json.obj(
-                  "expire_at" -> Json.fromLong(1_950_000_000L),
-                  "video_model" -> Json.fromString(vmStr)
-                )
-              )
-            )
+            "commerce_info" -> Json.obj("payment_type" -> Json.fromInt(if svipOnly then 3 else 2), "playable_condition" -> Json.fromString(playableCond)),
+            "player_info" -> playerInfoJson
           )
 
         srv.createContext("/oauth/get_qrcode/", ex => {
@@ -294,69 +341,92 @@ class QishuiSuite extends CatsEffectSuite:
         })
 
         srv.createContext("/api/luna/v1/platform/search/", ex => {
-          val port = srv.getAddress.getPort
-          val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port)
-          val t2 = sampleTrackEntity("7700179112305362959", "富士山下(翻唱)", "柠檬", port)
-          replyJson(ex, 200, Json.obj(
-            "err_no" -> Json.fromInt(0),
-            "data" -> Json.obj(
-              "result_groups" -> Json.arr(
-                Json.obj(
-                  "id" -> Json.fromString("tracks"),
-                  "has_more" -> Json.fromBoolean(false),
-                  "data" -> Json.arr(
-                    Json.obj("entity" -> Json.obj("track" -> t1)),
-                    Json.obj("entity" -> Json.obj("track" -> t2))
+          requireClientToken(ex) { body =>
+            val port = srv.getAddress.getPort
+            val uidOpt = body.hcursor.downField("common_params").get[String]("user_id").toOption.filter(_.nonEmpty)
+            val q = body.hcursor.get[String]("q").toOption.getOrElse("")
+            val rows =
+              if q.contains("我还想她") then
+                val svipTrack = sampleTrackEntity("6726058371088123905", "我还想她", "林俊杰", port, svipOnly = true, userIdOpt = uidOpt)
+                Json.arr(Json.obj("entity" -> Json.obj("media" -> Json.obj("track_entity" -> svipTrack))))
+              else
+                val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port, svipOnly = true, userIdOpt = uidOpt)
+                val t2 = sampleTrackEntity("7700179112305362959", "富士山下(翻唱)", "柠檬", port, svipOnly = false, userIdOpt = uidOpt)
+                Json.arr(
+                  Json.obj("entity" -> Json.obj("track" -> t1)),
+                  Json.obj("entity" -> Json.obj("track" -> t2))
+                )
+            replyJson(ex, 200, Json.obj(
+              "err_no" -> Json.fromInt(0),
+              "data" -> Json.obj(
+                "result_groups" -> Json.arr(
+                  Json.obj(
+                    "id" -> Json.fromString("tracks"),
+                    "has_more" -> Json.fromBoolean(false),
+                    "data" -> rows
                   )
                 )
               )
-            )
-          ))
+            ))
+          }
         })
 
         srv.createContext("/api/luna/v1/platform/media/mget/", ex => {
-          val port = srv.getAddress.getPort
-          val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port)
-          replyJson(ex, 200, Json.obj(
-            "err_no" -> Json.fromInt(0),
-            "data" -> Json.obj(
-              "media_list" -> Json.arr(
-                Json.obj("media_id" -> Json.fromString("7524878557933471745"), "track_entity" -> t1)
+          requireClientToken(ex) { body =>
+            val port = srv.getAddress.getPort
+            val reqId = body.hcursor.downField("media_list").downArray.get[String]("id").toOption.getOrElse("7524878557933471745")
+            // Mirror real Car /media/mget/: returns catalog-only metadata without player_info
+            val entity =
+              if reqId == "6726058371088123905" then
+                sampleTrackEntity("6726058371088123905", "我还想她", "林俊杰", port, svipOnly = true, includePlayerInfo = false)
+              else
+                sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port, svipOnly = true, includePlayerInfo = false)
+            replyJson(ex, 200, Json.obj(
+              "err_no" -> Json.fromInt(0),
+              "data" -> Json.obj(
+                "media_list" -> Json.arr(
+                  Json.obj("media_id" -> Json.fromString(reqId), "track_entity" -> entity)
+                )
               )
-            )
-          ))
+            ))
+          }
         })
 
         srv.createContext("/api/luna/v1/platform/feed/mode/", ex => {
-          replyJson(ex, 200, Json.obj(
-            "err_no" -> Json.fromInt(0),
-            "data" -> Json.obj(
-              "feed_mode_block" -> Json.arr(
-                Json.obj(
-                  "title" -> Json.fromString("场景电台"),
-                  "feed_mode" -> Json.arr(
-                    Json.obj("entity" -> Json.obj("feed_mode" -> Json.obj("text" -> Json.fromString("摸鱼"), "scene_mode" -> Json.obj("scene_mode_id" -> Json.fromInt(34)))))
+          requireClientToken(ex) { _ =>
+            replyJson(ex, 200, Json.obj(
+              "err_no" -> Json.fromInt(0),
+              "data" -> Json.obj(
+                "feed_mode_block" -> Json.arr(
+                  Json.obj(
+                    "title" -> Json.fromString("场景电台"),
+                    "feed_mode" -> Json.arr(
+                      Json.obj("entity" -> Json.obj("feed_mode" -> Json.obj("text" -> Json.fromString("摸鱼"), "scene_mode" -> Json.obj("scene_mode_id" -> Json.fromInt(34)))))
+                    )
                   )
                 )
               )
-            )
-          ))
+            ))
+          }
         })
 
         srv.createContext("/api/luna/v1/platform/feed/song-tab/", ex => {
-          val port = srv.getAddress.getPort
-          val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port)
-          val t2 = sampleTrackEntity("6804667589449484289", "光年之外", "G.E.M. 邓紫棋", port)
-          replyJson(ex, 200, Json.obj(
-            "err_no" -> Json.fromInt(0),
-            "data" -> Json.obj(
-              "has_more" -> Json.fromBoolean(true),
-              "items" -> Json.arr(
-                Json.obj("type" -> Json.fromString("track"), "entity" -> Json.obj("media" -> Json.obj("track_entity" -> t1))),
-                Json.obj("type" -> Json.fromString("track"), "entity" -> Json.obj("media" -> Json.obj("track_entity" -> t2)))
+          requireClientToken(ex) { body =>
+            val port = srv.getAddress.getPort
+            val uidOpt = body.hcursor.downField("common_params").get[String]("user_id").toOption.filter(_.nonEmpty)
+            val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port, svipOnly = true, userIdOpt = uidOpt)
+            val t2 = sampleTrackEntity("6804667589449484289", "光年之外", "G.E.M. 邓紫棋", port, svipOnly = true, userIdOpt = uidOpt)
+            replyJson(ex, 200, Json.obj(
+              "err_no" -> Json.fromInt(0),
+              "data" -> Json.obj(
+                "has_more" -> Json.fromBoolean(true),
+                "items" -> Json.arr(
+                  Json.obj("type" -> Json.fromString("track"), "entity" -> Json.obj("media" -> Json.obj("track_entity" -> t1))),
+                  Json.obj("type" -> Json.fromString("track"), "entity" -> Json.obj("media" -> Json.obj("track_entity" -> t2)))
+                )
               )
-            )
-          ))
+            ))
+          }
         })
 
         srv.createContext("/api/luna/v1/platform/me/playlist/", ex => {
@@ -387,16 +457,19 @@ class QishuiSuite extends CatsEffectSuite:
         })
 
         srv.createContext("/api/luna/v1/platform/playlist/detail/", ex => {
-          val port = srv.getAddress.getPort
-          val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port)
-          replyJson(ex, 200, Json.obj(
-            "err_no" -> Json.fromInt(0),
-            "data" -> Json.obj(
-              "has_more" -> Json.fromBoolean(false),
-              "playlist" -> Json.obj("base_info" -> Json.obj("id" -> Json.fromString("555001"), "title" -> Json.fromString("我喜欢的音乐"), "type" -> Json.fromInt(1))),
-              "media_entities" -> Json.arr(Json.obj("track_entity" -> t1))
-            )
-          ))
+          requireClientToken(ex) { _ =>
+            val port = srv.getAddress.getPort
+            // Mirror real Car /playlist/detail/: catalog-only track entities without player_info
+            val t1 = sampleTrackEntity("7524878557933471745", "富士山下", "陈奕迅", port, svipOnly = true, includePlayerInfo = false)
+            replyJson(ex, 200, Json.obj(
+              "err_no" -> Json.fromInt(0),
+              "data" -> Json.obj(
+                "has_more" -> Json.fromBoolean(false),
+                "playlist" -> Json.obj("base_info" -> Json.obj("id" -> Json.fromString("555001"), "title" -> Json.fromString("我喜欢的音乐"), "type" -> Json.fromInt(1))),
+                "media_entities" -> Json.arr(Json.obj("track_entity" -> t1))
+              )
+            ))
+          }
         })
 
         srv.createContext("/api/luna/v1/platform/me/recent-played/", ex => {
@@ -473,11 +546,13 @@ class QishuiSuite extends CatsEffectSuite:
           logoutMissing <- sdk.call("qishui.logout", Json.obj()).attempt
           _ = assert(logoutMissing.isLeft, "qishui.logout must be CLI-only and hidden from GraalJS")
 
-          // 2. Unauthenticated public search + modes + feed work via client_token
+          // 2. Unauthenticated public search + modes + feed work via client_token (SVIP tracks are previewOnly before login)
           who0 <- svc.whoami
           _ = assertEquals(who0.authenticated, false)
           modesRes <- sdk.call("qishui.modes", Json.obj())
           _ = assertEquals(modesRes.hcursor.get[Int]("status"), Right(200))
+          anonPlay <- svc.play(QishuiPlayOptions(id = Some("6726058371088123905")))
+          _ = assertEquals(anonPlay.nowPlaying.previewOnly, true, "Unauthenticated SVIP track should resolve to previewOnly=true")
 
           // 3. Complete QR login flow -> persists to KV qishui:state
           sse <- svc.login
@@ -486,6 +561,12 @@ class QishuiSuite extends CatsEffectSuite:
           _ = assert(lines.last.contains("车载测试员"), s"Expected login success in $lines")
           savedKv <- kv.decodeJson[StoredQishuiState](QishuiService.StateKey).map(_.flatMap(_.toOption))
           _ = assert(savedKv.flatMap(_.credentials).exists(_.userId == "998877"))
+
+          // 3b. Logged-in play by id sends client_token + common_params.user_id and upgrades SVIP track to full lossless!
+          svipPlay <- svc.play(QishuiPlayOptions(id = Some("6726058371088123905")))
+          _ = assertEquals(svipPlay.nowPlaying.previewOnly, false, "Logged-in SVIP track must unlock full stream (previewOnly=false)")
+          _ = assertEquals(svipPlay.nowPlaying.quality, "lossless")
+          _ = assertEquals(svipPlay.nowPlaying.codec, "flac")
 
           who1 <- svc.whoami
           _ = assertEquals(who1.authenticated, true)
@@ -520,7 +601,7 @@ class QishuiSuite extends CatsEffectSuite:
           _ = assert(!decideRequests.isEmpty)
           _ = assert(decideRequests.get(0).options.head.label.contains("[完整可播·无损FLAC]"))
 
-          (mpvReq1, itemOpts1) = player.calls.get(0)
+          (mpvReq1, itemOpts1) = player.calls.get(2)
           _ = assertEquals(mpvReq1.name, "music")
           _ = assertEquals(mpvReq1.video, false)
           _ = assertEquals(mpvReq1.ytdl, false)
