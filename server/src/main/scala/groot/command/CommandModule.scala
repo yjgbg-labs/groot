@@ -46,7 +46,7 @@ object CommandModule extends GrootModule[CommandService, CommandConfig]("command
     }
 
     command[Vector[CommandSummary]]("list") {
-      description("List all registered dynamic commands (including built-ins such as bilibili.play and qishui.play) with invocation metrics")
+      description("List all registered dynamic commands (including built-ins such as bilibili.play, mgtv.play and qishui.play) with invocation metrics")
       val includeDisabled = param[Boolean]("includeDisabled", "Include disabled commands in the returned list") {
         default(true)
       }
@@ -72,7 +72,7 @@ object CommandModule extends GrootModule[CommandService, CommandConfig]("command
     }
 
     command[Vector[CommandSummary]]("reset") {
-      description("Restore one built-in dynamic command (when id is provided) or all built-in commands (bilibili.play, qishui.play) back to factory GraalJS definitions")
+      description("Restore one built-in dynamic command (when id is provided) or all built-in commands (bilibili.play, mgtv.play, qishui.play) back to factory GraalJS definitions")
       val id = param[Option[String]]("id", "Optional built-in command ID to reset (omit to reset all built-in commands)")
       handle { service.reset(id.value) }
     }

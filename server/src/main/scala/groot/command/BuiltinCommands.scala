@@ -6,10 +6,12 @@ private[command] object BuiltinCommands:
   private val NamePattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 
   val BilibiliPlayId = "bilibili.play"
+  val MgtvPlayId = "mgtv.play"
   val QishuiPlayId = "qishui.play"
 
   def all(timestamp: String): Vector[StoredCommandDef] = Vector(
     bilibiliPlay(timestamp),
+    mgtvPlay(timestamp),
     qishuiPlay(timestamp)
   )
 
@@ -286,6 +288,229 @@ private[command] object BuiltinCommands:
         |  startSec: effectiveStartSec,
         |  currentUrl: queuedUrls[0],
         |  queuedCount: queuedUrls.length,
+        |  mpvName,
+        |  windowClass,
+        |  presented,
+        |  matchedQuery,
+        |  matchedConfidence,
+        |  decisionModel,
+        |};""".stripMargin,
+      exposeOn = Vector("cli", "codemode", "graaljs"),
+      cpu = "5s",
+      timeout = "60s",
+      updatedAt = ts
+    )
+
+  private def mgtvPlay(ts: String): StoredCommandDef = StoredCommandDef(
+    id = MgtvPlayId,
+    enabled = true,
+    builtin = true,
+    modified = false,
+    description =
+      "Play a Mango TV (芒果TV) variety show, drama or movie on groot.mpv (via domestic direct HLS m3u8 up to 1080P) either by explicit id (vid / cid:<id> / mgtv.com URL) OR one-click search query (judged by groot.decide)",
+    params = Vector(
+      CommandParamSpec("id", CommandParamType.string, "Episode vid, 'cid:<collectionId>', episode URL (/b/<cid>/<vid>.html) or show URL (/h/<cid>.html) (mutually exclusive with query)", minLength = Some(3), maxLength = Some(512)),
+      CommandParamSpec("query", CommandParamType.string, "One-click search keyword judged by groot.decide to pick and play the best Mango TV show, drama or movie (mutually exclusive with id)", minLength = Some(1), maxLength = Some(128)),
+      CommandParamSpec("model", CommandParamType.string, "Optional decision model override when query is used", minLength = Some(1)),
+      CommandParamSpec("episode", CommandParamType.integer, "Optional 1-based episode index in the show's episode list; overrides URL vid and saved watch history", minimum = Some(1)),
+      CommandParamSpec("startSec", CommandParamType.number, "Optional start timestamp in seconds; overrides saved watch history", minimum = Some(0)),
+      CommandParamSpec("resume", CommandParamType.boolean, "Automatically resume from saved Mango TV cloud watch-history episode and timestamp when episode/startSec are omitted", default = Some(Json.True)),
+      CommandParamSpec("autoNext", CommandParamType.boolean, "Automatically resolve and queue subsequent episodes into mpv playlist", default = Some(Json.True)),
+      CommandParamSpec("queueCount", CommandParamType.integer, "Maximum episodes to resolve and queue into mpv when autoNext=true", default = Some(Json.fromInt(5)), minimum = Some(1), maximum = Some(20)),
+      CommandParamSpec("quality", CommandParamType.string, "Preferred video quality ceiling: sd (480P), hd (576P), qhd (720P) or fhd (1080P)", enumValues = Vector("sd", "hd", "qhd", "fhd")),
+      CommandParamSpec("mpvName", CommandParamType.string, "Target groot.mpv instance name ('cast' is reserved for mobile casting)", default = Some(Json.fromString("main")), pattern = Some(NamePattern)),
+      CommandParamSpec("video", CommandParamType.boolean, "Enable video window output (false runs headless background audio)", default = Some(Json.True)),
+      CommandParamSpec("volume", CommandParamType.integer, "Optional initial mpv volume (0..150)", minimum = Some(0), maximum = Some(150)),
+      CommandParamSpec("speed", CommandParamType.number, "Optional playback speed multiplier (0.25..4.0)", minimum = Some(0.25), maximum = Some(4.0)),
+      CommandParamSpec("present", CommandParamType.boolean, "Automatically present groot-mpv-<mpvName> fullscreen onto Sway stage when video=true", default = Some(Json.True))
+    ),
+    code =
+      """const rawId = typeof args.id === "string" ? args.id.trim() : "";
+        |const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
+        |if ((rawId.length > 0) === (rawQuery.length > 0)) {
+        |  throw new Error("[400:invalid_mgtv] Provide either id (vid / cid:<id> / mgtv.com URL) OR query (search keyword), not both");
+        |}
+        |const mpvName = typeof args.mpvName === "string" && args.mpvName.trim() ? args.mpvName.trim() : "main";
+        |if (mpvName === "cast") {
+        |  throw new Error("[400:invalid_mgtv] mpvName 'cast' is reserved for mobile casting; use 'main' or another name");
+        |}
+        |const resume = args.resume !== false;
+        |const autoNext = args.autoNext !== false;
+        |const queueCount = Math.min(20, Math.max(1, Number(args.queueCount || 5)));
+        |const video = args.video !== false;
+        |const present = args.present !== false;
+        |
+        |const CLIP_KW = ["预告", "花絮", "看点", "纯享", "混剪", "速看", "解说", "宣传片", "MV", "特辑"];
+        |
+        |let targetId = rawId;
+        |let matchedQuery = null;
+        |let matchedConfidence = null;
+        |let decisionModel = null;
+        |
+        |if (!targetId) {
+        |  const searchRes = (await tools.mgtv.search({ keyword: rawQuery, page: 1, limit: 15 })).body;
+        |  const items = searchRes.items || [];
+        |  if (items.length === 0) {
+        |    throw new Error(`[404:mgtv_not_found] No Mango TV search results found for '${rawQuery}'`);
+        |  }
+        |  const seen = new Set();
+        |  const options = [];
+        |  for (const item of items) {
+        |    const isFullWork = item.kind === "program" || item.kind === "serial" || item.kind === "movie" || item.kind === "cartoon" || item.kind === "documentary";
+        |    const tid = (isFullWork && item.cid) ? `cid:${item.cid}` : (item.vid ? `vid:${item.vid}` : (item.cid ? `cid:${item.cid}` : item.playUrl));
+        |    if (!tid || seen.has(tid) || seen.size >= 18) continue;
+        |    seen.add(tid);
+        |    let tag = "单条视频";
+        |    if (item.kind === "program") tag = "官方综艺正片";
+        |    else if (item.kind === "serial") tag = "官方电视剧正片";
+        |    else if (item.kind === "movie") tag = "官方电影正片";
+        |    else if (CLIP_KW.some(k => (item.title || "").includes(k))) tag = "短片·预告花絮";
+        |    const parts = [`[${tag}] 《${item.title}》`];
+        |    if (item.year) parts.push(`年份:${item.year}`);
+        |    if (item.category) parts.push(`类型:${item.category}`);
+        |    if (item.updateInfo) parts.push(`进度:${item.updateInfo}`);
+        |    if (item.episodeCount) parts.push(`集数:${item.episodeCount}`);
+        |    if (item.score) parts.push(`评分:${item.score}`);
+        |    if (item.vipBadge) parts.push(`角标:${item.vipBadge}`);
+        |    if (item.subtitle) parts.push(`信息:${item.subtitle}`);
+        |    options.push({ id: tid, label: parts.join(" | ") });
+        |  }
+        |  if (options.length === 0) {
+        |    throw new Error(`[404:mgtv_not_found] No playable Mango TV candidates found for '${rawQuery}'`);
+        |  }
+        |  const decReq = {
+        |    question: "选出最匹配用户搜索词的芒果TV官方原版完整正片合集或电影（若用户指定了季数/年份则严格匹配对应季，未指定季数时优先最新主季或原版第一季；绝不选预告、花絮、MV、特辑等短片，若无匹配正片则选 0）。",
+        |    context: `用户搜索词：${rawQuery}`,
+        |    options,
+        |    allowNone: true,
+        |    minConfidence: 0.2,
+        |  };
+        |  if (typeof args.model === "string" && args.model.trim()) decReq.model = args.model.trim();
+        |  const decision = (await tools.decide.choice(decReq)).body;
+        |  if (!decision.selectedId) {
+        |    throw new Error(`[404:mgtv_not_found] No Mango TV show matched '${rawQuery}' with sufficient confidence`);
+        |  }
+        |  targetId = decision.selectedId;
+        |  matchedQuery = rawQuery;
+        |  matchedConfidence = decision.confidence;
+        |  decisionModel = decision.model;
+        |}
+        |
+        |const videoInfo = (await tools.mgtv.video({ id: targetId, includeExtras: false })).body;
+        |const episodes = (videoInfo.episodes && videoInfo.episodes.length > 0) ? videoInfo.episodes : [{
+        |  index: 1,
+        |  vid: videoInfo.vid,
+        |  cid: videoInfo.cid || null,
+        |  title: videoInfo.videoTitle || videoInfo.title,
+        |  durationSec: videoInfo.durationSec || 0,
+        |  vipRequired: Boolean(videoInfo.vipRequired),
+        |  playUrl: videoInfo.playUrl,
+        |}];
+        |
+        |function unfinishedHistorySec(ep) {
+        |  const sec = Number(videoInfo.progressSec || 0);
+        |  if (sec > 0 && ((ep.durationSec || 0) <= 30 || sec < ep.durationSec - 15)) return sec;
+        |  return null;
+        |}
+        |
+        |let selectedEp = episodes[0];
+        |let effectiveStartSec = 0;
+        |let resumedFromHistory = false;
+        |
+        |if (args.episode != null) {
+        |  const reqIdx = Number(args.episode);
+        |  const found = episodes.find(e => e.index === reqIdx) || episodes[reqIdx - 1];
+        |  if (!found) {
+        |    throw new Error(`[400:invalid_mgtv] Requested episode ${reqIdx} is out of range (1..${episodes.length})`);
+        |  }
+        |  selectedEp = found;
+        |  if (args.startSec != null) {
+        |    effectiveStartSec = Number(args.startSec);
+        |  } else if (resume && videoInfo.lastPlayVid === found.vid) {
+        |    const h = unfinishedHistorySec(found);
+        |    if (h != null) { effectiveStartSec = h; resumedFromHistory = true; }
+        |  }
+        |} else if (videoInfo.requestedVid) {
+        |  const byVid = episodes.find(e => e.vid === videoInfo.requestedVid);
+        |  if (byVid) selectedEp = byVid;
+        |  if (args.startSec != null) {
+        |    effectiveStartSec = Number(args.startSec);
+        |  } else if (resume && videoInfo.lastPlayVid === selectedEp.vid) {
+        |    const h = unfinishedHistorySec(selectedEp);
+        |    if (h != null) { effectiveStartSec = h; resumedFromHistory = true; }
+        |  }
+        |} else if (args.startSec != null) {
+        |  effectiveStartSec = Number(args.startSec);
+        |} else if (resume && videoInfo.lastPlayVid) {
+        |  const histEp = episodes.find(e => e.vid === videoInfo.lastPlayVid);
+        |  if (histEp) {
+        |    const prog = Number(videoInfo.progressSec || 0);
+        |    const finished = (histEp.durationSec || 0) > 30 && prog >= histEp.durationSec - 15;
+        |    if (finished) {
+        |      const idx = episodes.findIndex(e => e.vid === histEp.vid);
+        |      if (autoNext && idx >= 0 && idx + 1 < episodes.length) {
+        |        selectedEp = episodes[idx + 1];
+        |        resumedFromHistory = true;
+        |      }
+        |    } else if (prog > 0) {
+        |      selectedEp = histEp;
+        |      effectiveStartSec = prog;
+        |      resumedFromHistory = true;
+        |    } else {
+        |      selectedEp = histEp;
+        |      resumedFromHistory = histEp.index > 1;
+        |    }
+        |  }
+        |}
+        |
+        |const startIdx = Math.max(0, episodes.findIndex(e => e.vid === selectedEp.vid));
+        |const queuedEps = autoNext ? episodes.slice(startIdx, startIdx + queueCount) : [selectedEp];
+        |const streamArgs = { ids: queuedEps.map(e => e.vid) };
+        |if (typeof args.quality === "string" && args.quality) streamArgs.quality = args.quality;
+        |const streamRes = (await tools.mgtv.stream(streamArgs)).body;
+        |const streams = streamRes.streams || [];
+        |if (streams.length === 0) {
+        |  throw new Error(`[422:mgtv_not_playable] None of the selected Mango TV episodes returned a playable HLS stream`);
+        |}
+        |
+        |const mpvReq = {
+        |  name: mpvName,
+        |  items: streams.map(s => ({
+        |    url: s.url,
+        |    title: s.title,
+        |    ytdl: false,
+        |  })),
+        |  append: false,
+        |  video,
+        |  headers: { Referer: streamRes.referer || "https://www.mgtv.com/" },
+        |};
+        |if (effectiveStartSec > 0) mpvReq.startSec = effectiveStartSec;
+        |if (args.volume != null) mpvReq.volume = Number(args.volume);
+        |if (args.speed != null) mpvReq.speed = Number(args.speed);
+        |if (streams[0].subtitles && streams[0].subtitles.length > 0 && streams[0].subtitles[0].url) {
+        |  mpvReq.subFile = streams[0].subtitles[0].url;
+        |}
+        |
+        |const mpvStatus = (await tools.mpv.play(mpvReq)).body;
+        |const windowClass = mpvStatus.windowClass || (video ? `groot-mpv-${mpvName}` : null);
+        |let presented = false;
+        |if (video && present && windowClass) {
+        |  const pRes = await tools.sway.present({ target: windowClass, mode: "fullscreen", replaceStage: true });
+        |  presented = Array.isArray(pRes.body.presentedConIds) && pRes.body.presentedConIds.length > 0;
+        |}
+        |
+        |return {
+        |  cid: videoInfo.cid || streams[0].cid || null,
+        |  vid: streams[0].vid,
+        |  title: videoInfo.title,
+        |  episodeTitle: streams[0].title,
+        |  selectedEpisode: selectedEp.index,
+        |  totalEpisodes: episodes.length,
+        |  quality: streams[0].quality,
+        |  qualityLabel: streams[0].qualityLabel,
+        |  resumedFromHistory,
+        |  startSec: effectiveStartSec,
+        |  queuedCount: streams.length,
         |  mpvName,
         |  windowClass,
         |  presented,
