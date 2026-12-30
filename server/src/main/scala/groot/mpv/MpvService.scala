@@ -83,34 +83,49 @@ final class MpvService private (
       }
 
   def play(req: MpvPlayRequest): IO[MpvInstanceStatus] =
-    gate.permit.use { _ =>
-      for
-        cfg <- config
-        ipcTimeout = Contracts.parseDuration(cfg.ipcTimeout)
-        stopTimeout = Contracts.parseDuration(cfg.stopTimeout)
-        current <- entries.get
-        reusableOpt <- current.get(req.name) match
-          case Some(existing) if existing.isAlive && existing.ipc.isOpen && existing.video == req.video =>
-            IO.pure(Some(existing))
-          case Some(existing) =>
-            stopManaged(existing, force = false, ipcTimeout, stopTimeout).as(None)
-          case None =>
-            IO.pure(None)
-        inst <- reusableOpt match
-          case Some(existing) => IO.pure(existing)
-          case None =>
-            for
-              afterClean <- entries.get
-              activeCount = afterClean.values.count(_.isAlive)
-              _ <- IO.raiseWhen(activeCount >= cfg.maxInstances)(
-                MpvFailure("mpv_conflict", s"Maximum active mpv instances (${cfg.maxInstances}) reached")
-              )
-              fresh <- launchInstance(req, cfg, ipcTimeout)
-              _ <- entries.update(_ + (req.name -> fresh))
-            yield fresh
-        _ <- applyPlayCommands(inst, req, ipcTimeout)
-      yield inst.snapshot(includeLogs = false)
-    }
+    val normalizedEntries: Vector[(String, Map[String, String])] =
+      req.items.map { item =>
+        val perFile = scala.collection.mutable.LinkedHashMap.from(item.options)
+        item.title.map(_.trim).filter(_.nonEmpty).foreach(t => perFile.put("force-media-title", t))
+        item.decryptionKey.map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty).foreach { hex =>
+          val existingLavf = perFile.get("demuxer-lavf-o").filter(_.nonEmpty)
+          val nextLavf = existingLavf.fold(s"decryption_key=$hex")(prev => s"$prev,decryption_key=$hex")
+          perFile.put("demuxer-lavf-o", nextLavf)
+        }
+        if !item.ytdl then perFile.put("ytdl", "no")
+        (item.url.trim, perFile.toMap)
+      }
+    if normalizedEntries.isEmpty || normalizedEntries.size > 256 then
+      IO.raiseError(MpvFailure("invalid_mpv", "Provide 1..256 media entries in items"))
+    else
+      gate.permit.use { _ =>
+        for
+          cfg <- config
+          ipcTimeout = Contracts.parseDuration(cfg.ipcTimeout)
+          stopTimeout = Contracts.parseDuration(cfg.stopTimeout)
+          current <- entries.get
+          reusableOpt <- current.get(req.name) match
+            case Some(existing) if existing.isAlive && existing.ipc.isOpen && existing.video == req.video =>
+              IO.pure(Some(existing))
+            case Some(existing) =>
+              stopManaged(existing, force = false, ipcTimeout, stopTimeout).as(None)
+            case None =>
+              IO.pure(None)
+          inst <- reusableOpt match
+            case Some(existing) => IO.pure(existing)
+            case None =>
+              for
+                afterClean <- entries.get
+                activeCount = afterClean.values.count(_.isAlive)
+                _ <- IO.raiseWhen(activeCount >= cfg.maxInstances)(
+                  MpvFailure("mpv_conflict", s"Maximum active mpv instances (${cfg.maxInstances}) reached")
+                )
+                fresh <- launchInstance(req, cfg, ipcTimeout)
+                _ <- entries.update(_ + (req.name -> fresh))
+              yield fresh
+          _ <- applyPlayCommands(inst, req, normalizedEntries, ipcTimeout)
+        yield inst.snapshot(includeLogs = false)
+      }
 
   def control(opts: MpvControlOptions): IO[MpvInstanceStatus] =
     if !opts.name.matches(MpvValidation.NamePattern) then
@@ -315,7 +330,6 @@ final class MpvService private (
           name = req.name,
           socketPath = sockPath,
           video = req.video,
-          ytdl = req.ytdl,
           initialVolume = initVol
         )
 
@@ -408,10 +422,12 @@ final class MpvService private (
   private def applyPlayCommands(
       inst: ManagedInstance,
       req: MpvPlayRequest,
+      entries: Vector[(String, Map[String, String])],
       ipcTimeout: FiniteDuration
   ): IO[Unit] =
-    val cleanUrls = req.urls.map(_.trim)
-    val biliTarget = req.ytdl && cleanUrls.exists(isBilibiliUrl)
+    val cleanUrls = entries.map(_._1)
+    val itemOptions = entries.map(_._2)
+    val biliTarget = req.items.exists(i => i.ytdl && isBilibiliUrl(i.url.trim))
     val biliProfileDir = grootHome.resolve("chrome").resolve("instances").resolve("bilibili").resolve("profile")
     val autoBiliCookies = biliTarget && Files.isRegularFile(biliProfileDir.resolve("Default").resolve("Cookies"))
     val effectiveUa = req.userAgent.map(_.trim).filter(_.nonEmpty).orElse(
@@ -422,7 +438,7 @@ final class MpvService private (
         req.headers + ("Referer" -> "https://www.bilibili.com/")
       else req.headers
     for
-      _ <- inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("ytdl"), Json.fromBoolean(req.ytdl)), ipcTimeout)
+      _ <- inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("ytdl"), Json.fromBoolean(true)), ipcTimeout)
       _ <-
         if autoBiliCookies then
           inst.ipc.commandChecked(
@@ -451,10 +467,11 @@ final class MpvService private (
           ).void
         else IO.unit
       _ <-
-        if !req.append || req.title.isDefined then
-          val forced = req.title.map(_.trim).getOrElse("")
-          inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("force-media-title"), Json.fromString(forced)), ipcTimeout) *>
-            IO { inst.title = req.title.map(_.trim) }
+        if !req.append then
+          inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("force-media-title"), Json.fromString("")), ipcTimeout) *>
+            IO {
+              inst.title = req.items.headOption.flatMap(_.title).map(_.trim).filter(_.nonEmpty)
+            }
         else IO.unit
       _ <- req.volume.traverse_ { v =>
         inst.ipc.commandChecked(Vector(Json.fromString("set_property"), Json.fromString("volume"), Json.fromInt(v)), ipcTimeout) *>
@@ -489,12 +506,13 @@ final class MpvService private (
           inst.playlistCount = inst.playlistCount + cleanUrls.size
       }
       _ <- inst.ipc.commandChecked(
-        Vector(Json.fromString("loadfile"), Json.fromString(cleanUrls.head), Json.fromString(firstMode)),
+        buildLoadfileCommand(cleanUrls.head, firstMode, itemOptions.headOption.getOrElse(Map.empty)),
         ipcTimeout
       )
-      _ <- cleanUrls.tail.traverse_ { u =>
+      _ <- cleanUrls.tail.zipWithIndex.traverse_ { (u, idx) =>
+        val opts = itemOptions.lift(idx + 1).getOrElse(Map.empty)
         inst.ipc.commandChecked(
-          Vector(Json.fromString("loadfile"), Json.fromString(u), Json.fromString("append")),
+          buildLoadfileCommand(u, "append", opts),
           ipcTimeout
         )
       }
@@ -504,6 +522,18 @@ final class MpvService private (
             IO { inst.paused = false }
         else IO.unit
     yield ()
+
+  private def buildLoadfileCommand(url: String, mode: String, perFileOpts: Map[String, String]): Vector[Json] =
+    if perFileOpts.isEmpty then
+      Vector(Json.fromString("loadfile"), Json.fromString(url), Json.fromString(mode))
+    else
+      Vector(
+        Json.fromString("loadfile"),
+        Json.fromString(url),
+        Json.fromString(mode),
+        Json.fromInt(-1),
+        Json.obj(perFileOpts.toSeq.map((k, v) => k -> Json.fromString(v))*)
+      )
 
   private def applyLoopMode(inst: ManagedInstance, mode: MpvLoopMode, ipcTimeout: FiniteDuration): IO[Unit] =
     val (loopFile, loopPlaylist) = mode match
@@ -631,7 +661,6 @@ object MpvService:
       name: String,
       socketPath: Path,
       video: Boolean,
-      ytdl: Boolean,
       initialVolume: Int
   ): Vector[String] =
     val b = Vector.newBuilder[String]
@@ -639,7 +668,7 @@ object MpvService:
     b += "--no-config"
     b += "--idle=yes"
     b += "--keep-open=no"
-    b += (if ytdl then "--ytdl=yes" else "--ytdl=no")
+    b += "--ytdl=yes"
     b += s"--volume=$initialVolume"
     b += s"--input-ipc-server=${socketPath.toString}"
     b += "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"

@@ -23,7 +23,8 @@ final class Application private[framework] (
     boundEndpoints: Vector[BoundEndpoint],
     val serverSettings: ServerSettings,
     val openApiSettings: OpenApiSettings,
-    val openApi: sttp.apispec.openapi.OpenAPI
+    val openApi: sttp.apispec.openapi.OpenAPI,
+    baseExtensions: Map[String, Json] = Map.empty
 ):
   val openApiJson: String = Printer.noSpaces.copy(sortKeys = true).print(openApi.asJson)
   private val etag = "\"" + MessageDigest.getInstance("SHA-256").digest(openApiJson.getBytes(UTF_8))
@@ -31,6 +32,60 @@ final class Application private[framework] (
   private val ordered = boundEndpoints.sortBy(e => (e.spec.path.priority, e.spec.path.value, e.spec.method)).reverse
   private val publicEndpoints = ordered.filter(endpoint => endpoint.spec.exposedOn.exists(_ != Client.graaljs))
   private val docs = PathPattern.parse(openApiSettings.endpoint)
+
+  val staticOperationIds: Set[String] = boundEndpoints.map(_.spec.operationId).toSet
+  val staticPathShapes: Set[String] = boundEndpoints.map(_.spec.path.shape).toSet + docs.value
+
+  def withDynamic(
+      extra: Vector[DynamicCommandEndpoint],
+      extraGroupDescriptions: Map[String, String] = Map.empty
+  ): Application =
+    if extra.isEmpty && extraGroupDescriptions.isEmpty then this
+    else
+      val usedIds = scala.collection.mutable.HashSet.from(staticOperationIds)
+      val usedPaths = scala.collection.mutable.HashSet.from(boundEndpoints.map(e => e.spec.method -> e.spec.path.shape))
+      val accepted = extra.map(_.bound).filter { ep =>
+        val idOk = !usedIds.contains(ep.spec.operationId)
+        val pathOk = ep.spec.path.value != docs.value && !usedPaths.contains(ep.spec.method -> ep.spec.path.shape)
+        if idOk && pathOk then
+          usedIds += ep.spec.operationId
+          usedPaths += (ep.spec.method -> ep.spec.path.shape)
+          true
+        else false
+      }
+      val mergedExt = mergeGroupExtensions(baseExtensions, extraGroupDescriptions)
+      val allBound = boundEndpoints ++ accepted
+      new Application(
+        boundEndpoints = allBound,
+        serverSettings = serverSettings,
+        openApiSettings = openApiSettings,
+        openApi = OpenApi.generate(allBound.map(_.spec), openApiSettings, mergedExt),
+        baseExtensions = baseExtensions
+      )
+
+  private def mergeGroupExtensions(
+      ext: Map[String, Json],
+      extraGroups: Map[String, String]
+  ): Map[String, Json] =
+    if extraGroups.isEmpty then ext
+    else
+      val rpcObj = ext.get("x-rpc").flatMap(_.asObject)
+      val existingCmds = rpcObj
+        .flatMap(_("commands"))
+        .flatMap(_.asArray)
+        .getOrElse(Vector.empty)
+      val existingNames = existingCmds.flatMap(_.hcursor.get[String]("name").toOption).toSet
+      val added = extraGroups.toVector.sortBy(_._1).collect {
+        case (name, desc) if !existingNames.contains(name) && name.matches("^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*)*$") =>
+          val trimmed = Option(desc).map(_.trim).filter(_.nonEmpty)
+          trimmed match
+            case Some(d) => Json.obj("name" -> Json.fromString(name), "description" -> Json.fromString(d))
+            case None    => Json.obj("name" -> Json.fromString(name))
+      }
+      if added.isEmpty then ext
+      else
+        val nextRpc = Json.obj("commands" -> Json.fromValues(existingCmds ++ added))
+        ext.updated("x-rpc", nextRpc)
 
   private def httpHandler(
       visible: Vector[BoundEndpoint],
@@ -157,7 +212,7 @@ final class Application private[framework] (
         val errors = results.collect { case Left(errs) => errs }.flatten.toList
         logBody *> (if errors.nonEmpty then IO.pure(errorResponse(400, "invalid_request", "Request validation failed", errors))
         else
-          val context = new RequestContext(endpoint.inputSlots, results.collect { case Right(value) => value })
+          val context = new RequestContext(endpoint.inputSlots, results.collect { case Right(value) => value }, request.headers)
           endpoint.run(context).flatMap { result =>
             val output = endpoint.outputs.getOrElse(result.key, throw new IllegalArgumentException("Response belongs to a different endpoint"))
             (output.mediaType, result.payload) match
@@ -197,4 +252,4 @@ final class Application private[framework] (
 private[framework] object Application:
   def build(api: ResolvedApi): Application =
     new Application(api.endpoints.map(Compiler.bind), api.server, api.openApi,
-      OpenApi.generate(api.endpoints.map(_.spec), api.openApi, api.extensions))
+      OpenApi.generate(api.endpoints.map(_.spec), api.openApi, api.extensions), api.extensions)

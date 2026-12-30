@@ -16,7 +16,7 @@ object MpvModule extends GrootModule[MpvService, MpvConfig]("mpv", MpvConfig()):
     description("Play local or streaming audio/video via named Wayland/headless mpv instances (windowClass = groot-mpv-<name>) controlled over Unix JSON IPC")
     exposeOn(cli, codemode, graaljs)
 
-    val invalid = response.json[ErrorBody](400) { description("Invalid mpv instance name, media URL list, seek/volume syntax or control option") }
+    val invalid = response.json[ErrorBody](400) { description("Invalid mpv instance name, media items list, seek/volume syntax or control option") }
     val missing = response.json[ErrorBody](404) { description("Named mpv instance not found") }
     val conflict = response.json[ErrorBody](409) { description("Active mpv instance limit reached") }
     val upstream = response.json[ErrorBody](502) { description("mpv process crashed on startup or returned an IPC error") }
@@ -41,8 +41,8 @@ object MpvModule extends GrootModule[MpvService, MpvConfig]("mpv", MpvConfig()):
       }
 
     command[MpvInstanceStatus]("play") {
-      description("Start or reuse a named mpv instance to play one or more media URLs/paths (urls list; video=true lands in Sway backstage as groot-mpv-<name>, video=false runs headless audio)")
-      val req = body[MpvPlayRequest]("Instance name, non-empty urls list (1..256), append mode, video/headless toggle, headers/userAgent, initial seek/volume/speed/loop and window wait") {
+      description("Start or reuse a named mpv instance to play 1..256 media items (each with url, ytdl toggle, and optional per-track title, AES-128 CENC decryptionKey and per-file options; video=true lands in Sway backstage as groot-mpv-<name>, video=false runs headless audio)")
+      val req = body[MpvPlayRequest]("Instance name, media items (1..256), append mode, video/headless toggle, headers/userAgent, initial seek/volume/speed/loop and window wait") {
         logSkip()
       }
       handle { service.play(req.value) }

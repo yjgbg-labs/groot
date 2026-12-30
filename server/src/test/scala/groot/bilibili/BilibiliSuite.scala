@@ -8,13 +8,11 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
 import groot.core.graaljs.GraalCommandSdk
-import groot.mpv.{MpvInstanceStatus, MpvLoopMode, MpvPlayRequest, MpvValidation}
 import io.circe.Json
 import java.net.{InetSocketAddress, URI}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.sql.DriverManager
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import munit.CatsEffectSuite
 import scala.jdk.CollectionConverters.*
@@ -29,39 +27,6 @@ class BilibiliSuite extends CatsEffectSuite:
         Using.resource(Files.walk(dir))(_.iterator().asScala.toVector.reverse.foreach(Files.deleteIfExists))
     }
   )
-
-  private final class RecordingPlayerBridge extends BilibiliPlayerBridge:
-    val mpvCalls = new CopyOnWriteArrayList[MpvPlayRequest]()
-    val presentedTargets = new CopyOnWriteArrayList[String]()
-
-    override def playOnMpv(req: MpvPlayRequest): IO[MpvInstanceStatus] = IO {
-      mpvCalls.add(req)
-      MpvInstanceStatus(
-        name = req.name,
-        windowClass = Option.when(req.video)(MpvValidation.windowClassFor(req.name)),
-        video = req.video,
-        state = "playing",
-        pid = Some(99001L),
-        conId = Some(77L),
-        title = req.title,
-        path = req.urls.headOption,
-        positionSec = req.startSec.getOrElse(0.0),
-        durationSec = 1000.0,
-        paused = false,
-        volume = req.volume.map(_.toDouble).getOrElse(85.0),
-        muted = false,
-        speed = req.speed.getOrElse(1.0),
-        loop = req.loop.getOrElse(MpvLoopMode.none),
-        playlistPos = 0,
-        playlistCount = req.urls.size,
-        startedAt = "2026-12-30T00:00:00Z"
-      )
-    }
-
-    override def presentOnSway(windowClass: String): IO[Vector[Long]] = IO {
-      presentedTargets.add(windowClass)
-      Vector(77L)
-    }
 
   private def createChromeCookiesDb(
       dbPath: Path,
@@ -293,9 +258,8 @@ class BilibiliSuite extends CatsEffectSuite:
 
     (tempDir, mockUpstream).tupled.use { case (home, (_, baseUrl)) =>
       val cfg = BilibiliConfig(apiBaseUrl = baseUrl)
-      val bridge = new RecordingPlayerBridge()
 
-      val unauthedCheck = BilibiliService.resource(grootHome = home, config = IO.pure(cfg), playerBridge = bridge).use { svc =>
+      val unauthedCheck = BilibiliService.resource(grootHome = home, config = IO.pure(cfg)).use { svc =>
         val sdk = GraalCommandSdk(httpApp { BilibiliModule.routes(svc) })
         for
           unauthHist <- sdk.call("bilibili.history", Json.obj())
@@ -313,7 +277,7 @@ class BilibiliSuite extends CatsEffectSuite:
             Vector((".bilibili.com", "SESSDATA", "vip-sessdata-value", true))
           )
         }
-        _ <- BilibiliService.resource(grootHome = home, config = IO.pure(cfg), playerBridge = bridge).use { svc =>
+        _ <- BilibiliService.resource(grootHome = home, config = IO.pure(cfg)).use { svc =>
           val sdk = GraalCommandSdk(httpApp { BilibiliModule.routes(svc) })
           for
             // Search video (also exercises automatic WBI refresh after first -403 wbi error!)
@@ -331,85 +295,28 @@ class BilibiliSuite extends CatsEffectSuite:
             bBody <- IO.fromEither(bRes.hcursor.downField("body").as[BilibiliSearchResult](using JsonModel[BilibiliSearchResult].decoder))
             _ = assertEquals(bBody.items.head.seasonId, Some(102261L))
 
-            // Video (UGC multi-part + millisecond progress conversion)
-            vRes <- sdk.call("bilibili.video", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq")))
+            // Video (UGC multi-part + millisecond progress conversion + ?p=2 requestedPage extraction)
+            vRes <- sdk.call("bilibili.video", Json.obj("id" -> Json.fromString("https://www.bilibili.com/video/BV1x2S7zBEfq?p=2")))
             vBody <- IO.fromEither(vRes.hcursor.downField("body").as[BilibiliVideo](using JsonModel[BilibiliVideo].decoder))
             _ = assertEquals(vBody.progressSec, Some(5058L))
             _ = assertEquals(vBody.lastPlayPage, Some(1))
+            _ = assertEquals(vBody.requestedPage, Some(2))
             _ = assertEquals(vBody.pages.size, 3)
 
-            // Play 1: default resume=true + autoNext=true queues P1..P3 starting at 5058s and presents on Sway!
-            play1Res <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq")))
-            _ = assertEquals(play1Res.hcursor.get[Int]("status"), Right(200), play1Res.noSpaces)
-            play1 <- IO.fromEither(play1Res.hcursor.downField("body").as[BilibiliPlayResult](using JsonModel[BilibiliPlayResult].decoder))
-            _ = assertEquals(play1.selectedPage, 1)
-            _ = assertEquals(play1.totalPages, 3)
-            _ = assert(play1.resumedFromHistory)
-            _ = assertEquals(play1.startSec, 5058.0)
-            _ = assertEquals(play1.queuedCount, 3)
-            _ = assert(play1.presented)
-            _ = assertEquals(
-              bridge.mpvCalls.get(0).urls,
-              Vector(
-                "https://www.bilibili.com/video/BV1x2S7zBEfq?p=1",
-                "https://www.bilibili.com/video/BV1x2S7zBEfq?p=2",
-                "https://www.bilibili.com/video/BV1x2S7zBEfq?p=3"
-              )
-            )
-            _ = assertEquals(bridge.mpvCalls.get(0).startSec, Some(5058.0))
-            _ = assertEquals(bridge.presentedTargets.get(0), "groot-mpv-main")
+            // UP-owner ugc_season anthology metadata
+            vSeasonRes <- sdk.call("bilibili.video", Json.obj("id" -> Json.fromString("BV1akWw6REaC")))
+            vSeason <- IO.fromEither(vSeasonRes.hcursor.downField("body").as[BilibiliVideo](using JsonModel[BilibiliVideo].decoder))
+            _ = assertEquals(vSeason.ugcSeasonId, Some(8801L))
+            _ = assertEquals(vSeason.seasonEpisodes.size, 3)
+            _ = assertEquals(vSeason.seasonEpisodes(1).current, true)
+            _ = assertEquals(vSeason.seasonEpisodes(2).pageCount, 2)
 
-            // Play 2: URL with explicit ?p=2 starts at P2 (0s) and queues [?p=2, ?p=3]
-            play2Res <- sdk.call(
-              "bilibili.play",
-              Json.obj("id" -> Json.fromString("https://www.bilibili.com/video/BV1x2S7zBEfq?p=2"))
-            )
-            play2 <- IO.fromEither(play2Res.hcursor.downField("body").as[BilibiliPlayResult](using JsonModel[BilibiliPlayResult].decoder))
-            _ = assertEquals(play2.selectedPage, 2)
-            _ = assert(!play2.resumedFromHistory)
-            _ = assertEquals(play2.startSec, 0.0)
-            _ = assertEquals(play2.queuedCount, 2)
-            _ = assertEquals(
-              bridge.mpvCalls.get(1).urls,
-              Vector(
-                "https://www.bilibili.com/video/BV1x2S7zBEfq?p=2",
-                "https://www.bilibili.com/video/BV1x2S7zBEfq?p=3"
-              )
-            )
-
-            // Play 3: UP-owner ugc_season anthology video (episode 2 of 3, where episode 3 has 2 sub-pages!)
-            play3Res <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1akWw6REaC")))
-            play3 <- IO.fromEither(play3Res.hcursor.downField("body").as[BilibiliPlayResult](using JsonModel[BilibiliPlayResult].decoder))
-            _ = assertEquals(play3.ugcSeasonId, Some(8801L))
-            _ = assertEquals(play3.queuedCount, 3)
-            _ = assertEquals(
-              bridge.mpvCalls.get(2).urls,
-              Vector(
-                "https://www.bilibili.com/video/BV1akWw6REaC?p=1",
-                "https://www.bilibili.com/video/BV1zzZZ6oEaa?p=1",
-                "https://www.bilibili.com/video/BV1zzZZ6oEaa?p=2"
-              )
-            )
-
-            // Play 4: PGC season ss373496 resumes at ep8890066 (125s) and queues ep8890067 next
-            play4Res <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("ss373496")))
-            play4 <- IO.fromEither(play4Res.hcursor.downField("body").as[BilibiliPlayResult](using JsonModel[BilibiliPlayResult].decoder))
-            _ = assertEquals(play4.kind, "pgc")
-            _ = assertEquals(play4.startSec, 125.0)
-            _ = assertEquals(play4.queuedCount, 2)
-            _ = assertEquals(
-              bridge.mpvCalls.get(3).urls,
-              Vector(
-                "https://www.bilibili.com/bangumi/play/ep8890066",
-                "https://www.bilibili.com/bangumi/play/ep8890067"
-              )
-            )
-
-            // Rejects reserved 'cast' mpvName and out-of-bounds page
-            badCast <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq"), "mpvName" -> Json.fromString("cast")))
-            _ = assertEquals(badCast.hcursor.get[Int]("status"), Right(400))
-            badPage <- sdk.call("bilibili.play", Json.obj("id" -> Json.fromString("BV1x2S7zBEfq"), "page" -> Json.fromInt(99)))
-            _ = assertEquals(badPage.hcursor.get[Int]("status"), Right(400))
+            // PGC season & episode requestedPage extraction
+            vPgcRes <- sdk.call("bilibili.video", Json.obj("id" -> Json.fromString("ep8890067")))
+            vPgc <- IO.fromEither(vPgcRes.hcursor.downField("body").as[BilibiliVideo](using JsonModel[BilibiliVideo].decoder))
+            _ = assertEquals(vPgc.kind, "pgc")
+            _ = assertEquals(vPgc.progressSec, Some(125L))
+            _ = assertEquals(vPgc.requestedPage, Some(2))
 
             // History & Feeds
             hRes <- sdk.call("bilibili.history", Json.obj("limit" -> Json.fromInt(10)))

@@ -81,7 +81,10 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
       s"$key=$text"
     }
     val uri = path.foldLeft(Uri(path = Uri.Path.Root))((uri, segment) => uri.addSegment(segment)).copy(query = Query.fromVector(query))
-    val allHeaders = headers ++ Option.when(cookies.nonEmpty)(Header.Raw(CIString("Cookie"), cookies.mkString("; ")))
+    val internalHeaders =
+      context.get("taskId").map(_.trim).filter(_.nonEmpty).map(t => Header.Raw(CIString("X-Groot-Caller-Task"), t)).toVector ++
+        context.get("sessionId").map(_.trim).filter(_.nonEmpty).map(s => Header.Raw(CIString("X-Groot-Session-Id"), s)).toVector
+    val allHeaders = headers ++ Option.when(cookies.nonEmpty)(Header.Raw(CIString("Cookie"), cookies.mkString("; "))) ++ internalHeaders
     val base = allHeaders.foldLeft(Request[IO](method = Method.fromString(spec.method).toOption.get, uri = uri)) {
       (request, header) => request.putHeaders(header)
     }

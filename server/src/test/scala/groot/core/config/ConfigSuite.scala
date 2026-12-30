@@ -56,14 +56,17 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 29 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 29)
+  test("ModuleMacros.discover finds all 32 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 32)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
     assert(keys.contains("log"))
     assert(keys.contains("fxTwitter"))
     assert(keys.contains("bilibili"))
+    assert(keys.contains("decide"))
+    assert(keys.contains("qishui"))
+    assert(keys.contains("command"))
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
     assert(keys.contains("webhook"))
@@ -82,13 +85,14 @@ class ConfigSuite extends CatsEffectSuite:
           sections = Main.configSections
         )
         commands <- Resource.eval(cats.effect.Deferred[IO, groot.core.graaljs.GraalCommandSdk])
+        dynamicOverlay <- Resource.eval(groot.DynamicOverlayRegistry.create)
         http <- JdkHttp.clientResource()
         kv <- KvService.resource(dir, config = configs.get(KvModule.config))
         shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
         graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
-        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs)
+        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs, dynamicOverlay = dynamicOverlay)
         registrars <- Main.modules.traverse(_.mount(ctx))
-      yield (configs, commands, registrars)).use { (configs, commands, registrars) =>
+      yield (configs, commands, dynamicOverlay, registrars)).use { (configs, commands, dynamicOverlay, registrars) =>
         val app = httpApp {
           openapi {
             endpoint("/openapi.json")
@@ -102,9 +106,10 @@ class ConfigSuite extends CatsEffectSuite:
             handle { IO.pure(PlainText("ok")) }
           }
         }
-        val sdk = groot.core.graaljs.GraalCommandSdk(app, configs.get(ApplicationConfig.ServerSection).map(_.toSettings))
-        val http = DynamicServer.httpApp(app, configs.signal(ApplicationConfig.ServerSection).map(_.toSettings))
+        val appSignal = dynamicOverlay.bind(app)
+        val http = DynamicServer.httpApp(appSignal, configs.signal(ApplicationConfig.ServerSection).map(_.toSettings))
         for
+          sdk <- dynamicOverlay.sdk(configs.get(ApplicationConfig.ServerSection).map(_.toSettings))
           _ <- commands.complete(sdk)
           req = Request[IO](Method.GET, Uri.unsafeFromString("/openapi.json"))
           specText <- http.run(req).flatMap(_.bodyText.compile.string)
@@ -124,6 +129,11 @@ class ConfigSuite extends CatsEffectSuite:
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/cast/receiver"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamepad/status"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/gamepad/add"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/search"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/stream"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/play"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/bilibili/play"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/command/list"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
         yield ()
       }

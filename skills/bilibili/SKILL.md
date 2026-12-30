@@ -5,43 +5,38 @@ description: 搜索B站视频番剧、查询分P合集、读取历史动态或�
 
 # Bilibili 搜索、详情、动态与自动分 P 连播
 
-当用户需要搜索 B 站视频、番剧或电影电视剧，查询指定 `BV` / `av` / `ss` / `ep` 的完整元信息、多 P 列表、UP 主合集与观看进度，读取个人观看历史、首页推荐、关注动态与全站热门，或直接按编号一键起播并自动连播后续分 P / 番剧剧集 / 合集时，使用本 skill。播放期间的暂停、快进倒退、倍速、音量与上下集切播归属 `mpv` skill，自定义分屏与画中画归属 `sway` skill，扫码登录归属 `chrome` 实例。
+当用户需要搜索 B 站视频、番剧或电影电视剧，查询指定 `BV` / `av` / `ss` / `ep` 的完整元信息、多 P 列表、UP 主合集与观看进度，读取个人观看历史、首页推荐、关注动态与全站热门，或直接一键搜选并连播后续分 P / 番剧剧集 / 合集时，使用本 skill。播放期间的暂停、快进倒退、倍速、音量与上下集切播归属 `mpv` skill，自定义分屏与画中画归属 `sway` skill，扫码登录归属 `chrome` 实例，定制播放编排脚本归属 `command` skill。
 
-## 核心模型与免进程 Cookie 复用
+## 核心模型与分层边界
 
-- 统一通过 Groot 服务端的 `bilibili` 命名空间（`search`、`video`、`play`、`history`、`feed`）执行，调用前按需检索最新工具签名。
-- **零 Chrome 进程开销**：服务端直接以临时快照只读方式解析受管 Chrome 实例（默认 `bilibili`）落盘的 Chromium SQLite Cookie 库（自动解密 Linux `v10` 对称加密并兼容 `meta` 版本 `24+` 域名摘要前缀），无需启动任何浏览器进程即可携带大会员登录态访问 B 站接口，且按文件修改时间自动缓存与热刷新。
-- **自动 WBI 签名与过期重签**：服务端自动从 `/x/web-interface/nav` 提取并缓存 WBI 密钥（默认缓存 `6h`），遇到上游签名失效时自动单次刷新重试。
-- **多 P / 番剧 / 合集懒队列连播（`play`）**：服务端在进程内直接驱动共享 `mpv` 服务，先毫秒级拉取分集元数据，再将带显式分 P 参数（`?p=N`）或番剧单集路径（`epN`）的网页地址列表（最多 `256` 项）批量推入 `mpv` 播放队列。`mpv` 仅在切到对应分集时才按需解析当集新鮮 `4K` 直链，既保证秒开不触发风控，又彻底避免长合集后续剧集的 CDN 签名提前过期。
+- **纯数据驱动与动态播放命令分层**：
+  - 编译期 `bilibili` 模块仅提供正交的纯数据读取能力（`search`、`video`、`history`、`feed`），不直接耦合播放器、窗口管理器或决策引擎。
+  - 一键搜选与多 P 自动连播入口 `bilibili.play` 由 `command` 模块作为预置可热改的 GraalJS 动态命令挂载在 `/openapi.json` 上，串联 `bilibili`、`decide`、`mpv` 与 `sway` 完成端到端播放；若用户希望调整自动开电视、冻结游戏或画中画上屏策略，可直接通过 `command` 模块热更新该命令。
+- **零 Chrome 进程 Cookie 复用与自动 WBI 签名**：
+  - 服务端以临时快照只读解析受管 Chrome 实例（默认 `bilibili`）的 SQLite Cookie 库（自动解密 Linux `v10` 并兼容 `meta` 版本 `24+` 域名摘要前缀），无需启动浏览器即可携带大会员登录态，并按文件修改时间热刷新。
+  - 自动缓存 `/x/web-interface/nav` 的 WBI 密钥（默认 `6h`），遇签名过期自动单次重签重试。
 - **安全红线**：严禁在回复、日志或中间输出中打印 `SESSDATA`、`bili_jct` 等任何 Cookie 明文。
 
 ## 关键参数、默认值与配置边界
 
 - **热加载配置（`$GROOT_HOME/application.conf` 的 `bilibili` 段）**：
-  - `apiBaseUrl`：上游接口地址，默认 `https://api.bilibili.com`。
-  - `chromeInstance`：提供登录 Cookie 的受管 Chrome 实例名，默认 `bilibili`（默认解析 `$GROOT_HOME/chrome/instances/bilibili/profile/Default/Cookies`）；也可通过 `cookiesDbPath` 显式指定 Cookie 库路径。
-  - `timeout` / `wbiCacheTtl` / `maxResponseBytes`：单次请求超时默认 `20s`，WBI 签名密钥缓存默认 `6h`，单次解压响应上限默认 `4 MiB`（范围 `4 KiB`–`32 MiB`）。
-- **搜索（`search`）**：
-  - `keyword` 为必填检索词（`1`–`128` 字符）；标题自动剥离上游高亮 HTML 标签并还原转义字符。
-  - `kind` 默认 `video`（UP 主投稿视频），查番剧动漫传 `bangumi`，查电影、纪录片或电视剧传 `media`。
-  - `order` 在 `kind` 为 `video` 时生效，默认 `totalrank`（综合），可选 `click`（最多播放）、`pubdate`（最新发布）、`dm`（最多弹幕）、`stow`（最多收藏）；`page` 默认 `1`（`1`–`50`），`limit` 默认 `15`（`1`–`50`）。
-- **视频、分 P 与合集详情（`video`）**：
-  - `id` 支持 `BV` 号、`av` 号、纯数字 `aid`、番剧季号 `ss`、单集号 `ep`、`bilibili.com` 链接及 `b23.tv` 短链。
-  - 返回总时长、计数评分、账号已看秒数 `progressSec` 与对应分集号 `lastPlayPage`、完整的 `pages` 分 P / 番剧剧集列表，以及 UP 主合集 `ugcSeasonId`、`ugcSeasonTitle` 与 `seasonEpisodes`。
-- **一键播放与分 P 自动连播（`play`）**：
-  - `id` 支持与 `video` 相同的全部标识符及带 `?p=N` 的链接。
-  - `page`（可选，`>= 1`）显式指定起始分 P 或剧集号；`startSec`（可选，`>= 0`）显式指定起始秒数。
-  - `resume` 默认 `true`：未显式传 `page` / `startSec` 时，自动定位到账号上次未看完的 `lastPlayPage` 与 `progressSec` 续播（若上一分 P 已看完且存在下一分 P，自动推进到下一分 P 开头；单集已看完则从头重播）。
-  - `autoNext` 默认 `true`（自动将后续分 P 或番剧剧集排入 `mpv` 队列，最多 `256` 项；设为 `false` 仅播当前单集）；`includeSeason` 默认 `true`（当 `autoNext` 为 `true` 且稿件属于 UP 主合集 `ugc_season` 时，顺延将合集内后续稿件一并排入队列）。
-  - `mpvName` 默认 `main`（保留名 `cast` 不可用）；`video` 默认 `true`（设为 `false` 以纯后台音频播放）；`present` 默认 `true`（自动将 `groot-mpv-<mpvName>` 全屏推上 Sway `stage` 台面）；可选 `volume`（`0`–`150`）与 `speed`（`0.25`–`4.0`）。
+  - `apiBaseUrl`：默认 `https://api.bilibili.com`。
+  - `chromeInstance`：默认 `bilibili`（读取 `$GROOT_HOME/chrome/instances/bilibili/profile/Default/Cookies`）；可通过 `cookiesDbPath` 显式覆盖路径。
+  - `timeout` / `wbiCacheTtl` / `maxResponseBytes`：请求超时默认 `20s`，WBI 缓存默认 `6h`，单次响应上限默认 `4 MiB`（范围 `4 KiB`–`32 MiB`）。
+- **搜索（`search`）与详情（`video`）**：
+  - `search`：`keyword` 必填（`1`–`128` 字符）；`kind` 默认 `video`（可选番剧 `bangumi`、影视纪录片 `media`）；`order` 在 `video` 下默认 `totalrank`（可选 `click`、`pubdate`、`dm`、`stow`）；`page` 默认 `1`（`1`–`50`），`limit` 默认 `15`（`1`–`50`）。
+  - `video`：`id` 支持 `BV`、`av`、数字 `aid`、`ss`、`ep`、`bilibili.com` 链接及 `b23.tv` 短链；返回总时长、评分、账号已看秒数 `progressSec` 与分集号 `lastPlayPage`、链接携带的目标分集 `requestedPage`、`pages` 分集列表及 UP 主合集 `seasonEpisodes`。
 - **观看历史（`history`）与信息流（`feed`）**：
-  - `history` 需已登录态，`limit` 默认 `20`（`1`–`50`），`business` 默认 `all`（可选 `archive`、`pgc`、`live`），通过 `max`、`viewAt`、`cursorBusiness` 游标翻页。
-  - `feed` 的 `source` 默认 `recommend`（首页个性化推荐），可选 `following`（关注动态，需已登录态，用 `offset` 游标翻页）与 `popular`（全站热门），`limit` 默认 `15`（`1`–`30`），`page` 默认 `1`（`1`–`50`）。
+  - `history` 需登录态，`limit` 默认 `20`（`1`–`50`），`business` 默认 `all`（可选 `archive`、`pgc`、`live`），用 `max`、`viewAt`、`cursorBusiness` 翻页。
+  - `feed` 的 `source` 默认 `recommend`（可选需登录态的 `following` 及 `popular`），`limit` 默认 `15`（`1`–`30`），`page` 默认 `1`（`1`–`50`）。
+- **预置动态播放命令（`bilibili.play`）**：
+  - `id` 与 `query` 互斥二选一：传 `query` 时并发召回 `media` / `bangumi` / `video` 候选并经 `decide` 选出最佳正片（可选 `model` 临时覆盖决策模型）。
+  - `resume` 默认 `true`（未传 `page` / `startSec` 时自动按 `lastPlayPage` 与 `progressSec` 续播），`autoNext` 默认 `true`（自动将后续分 P / 番剧剧集排入 `mpv` 队列，最多 `256` 项），`includeSeason` 默认 `true`（顺延排入 UP 主合集后续稿件）。
+  - `mpvName` 默认 `main`（禁止使用保留名 `cast`），`video` 默认 `true`，`present` 默认 `true`（自动将 `groot-mpv-<mpvName>` 全屏推上 Sway `stage`），可选 `volume`（`0`–`150`）与 `speed`（`0.25`–`4.0`）。
 
 ## 错误码与排障建议
 
-- `400`（`invalid_bilibili`）：检索词为空、`id` 格式非法、`page` 超出总分集数，或 `mpvName` 误传了保留名 `cast`。
-- `401`（`bilibili_unauthorized`）：调用 `history` 或 `feed`（`following`）时缺少有效 `SESSDATA` 登录态；引导用户临时打开 `bilibili` Chrome 实例扫码登录即可。
-- `403` / `404`（`bilibili_forbidden` / `bilibili_not_found`）：稿件不存在、已下架或存在地区/权限限制。
-- `413` / `429`（`bilibili_limit` / `bilibili_rate_limited`）：响应体积超限或触发上游风控限流。
-- `502` / `503` / `504`（`bilibili_upstream` / `bilibili_unavailable` / `bilibili_timeout`）：上游异常、本地 `mpv` / Sway 会话不可用或请求超时。
+- `400`（`invalid_bilibili`）：`id` 与 `query` 未二选一、格式非法、`page` 越界或误传保留实例名 `cast`。
+- `401`（`bilibili_unauthorized`）：缺少有效 `SESSDATA` 登录态，引导用户打开 `bilibili` Chrome 实例扫码登录。
+- `403` / `404`（`bilibili_forbidden` / `bilibili_not_found`）：稿件不存在、决策模型判定无匹配正片或受权限限制。
+- `413` / `429` / `502` / `504`：响应超限、触发风控限流、上游异常或请求超时。

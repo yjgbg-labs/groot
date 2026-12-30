@@ -86,18 +86,34 @@ enum MpvLoopMode derives JsonModel:
 enum MpvPlaylistStep derives JsonModel:
   case next, previous
 
+final case class MpvPlayItem(
+    @nonBlank url: String,
+    @nonBlank title: Option[String] = None,
+    @pattern("^[0-9A-Fa-f]{32}$") decryptionKey: Option[String] = None,
+    ytdl: Boolean = true,
+    @contract[Map[String, String]](
+      m =>
+        m.size <= 16 && m.forall { (k, v) =>
+          k != null && v != null &&
+          Contracts.nonBlank(k) &&
+          !k.exists(c => c == '=' || c == '\r' || c == '\n') &&
+          !v.exists(c => c == '\r' || c == '\n' || c == '\u0000')
+        },
+      "options must contain at most 16 valid mpv per-file option entries"
+    )
+    options: Map[String, String] = Map.empty
+) derives JsonModel, Validator
+
 final case class MpvPlayRequest(
     @pattern("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     name: String = "main",
-    @contract[Vector[String]](
-      v => v.nonEmpty && v.size <= 256 && v.forall(u => u != null && Contracts.nonBlank(u)),
-      "urls must contain 1..256 non-blank media URLs or file paths without NUL"
+    @contract[Vector[MpvPlayItem]](
+      v => v.nonEmpty && v.size <= 256 && v.forall(i => i != null && Contracts.nonBlank(i.url)),
+      "items must contain 1..256 valid media entries"
     )
-    urls: Vector[String],
+    items: Vector[MpvPlayItem],
     append: Boolean = false,
     video: Boolean = true,
-    ytdl: Boolean = true,
-    @nonBlank title: Option[String] = None,
     @contract[Option[Double]](_.forall(d => d.isFinite && d >= 0.0), "startSec must be >= 0")
     startSec: Option[Double] = None,
     @range(0, 150) volume: Option[Int] = None,
