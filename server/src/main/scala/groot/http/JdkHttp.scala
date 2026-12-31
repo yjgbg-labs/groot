@@ -1,6 +1,8 @@
-package groot.core.http
+package groot.http
 
 import cats.effect.{IO, Resource}
+import groot.GrootModule
+import groot.core.config.ConfigRegistry
 import fs2.io.readInputStream
 import java.io.{ByteArrayOutputStream, InputStream}
 import java.net.URI
@@ -20,7 +22,10 @@ final case class MultipartField(
     bytes: Array[Byte]
 )
 
-object JdkHttp:
+object JdkHttp extends GrootModule[Unit, HttpClient]:
+  override def service(in: Unit): ConfigRegistry ?=> Resource[IO, HttpClient] =
+    clientResource()
+
   private val restrictedHeaders = Set(
     "connection",
     "content-length",

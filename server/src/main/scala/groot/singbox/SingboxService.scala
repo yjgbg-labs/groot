@@ -7,7 +7,7 @@ import framework.model.JsonModel
 import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import groot.kv.KvService
 import groot.shell.{ShellConfig, ShellEnvironment, ShellRequest, ShellResult, ShellService}
 import io.circe.{Json, Printer}

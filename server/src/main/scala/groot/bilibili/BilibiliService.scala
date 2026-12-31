@@ -5,7 +5,7 @@ import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
 import fs2.compression.{Compression, InflateParams}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import io.circe.{ACursor, HCursor, Json}
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8

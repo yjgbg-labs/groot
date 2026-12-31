@@ -7,7 +7,7 @@ import framework.rpcDsl.*
 import framework.runtime.Application
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.typeChecks
 

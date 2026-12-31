@@ -8,7 +8,7 @@ import framework.rpc.{CommandsScope, PlainText}
 import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.*
-import groot.{BlockingStreamPool, Configured, DynamicOverlayRegistry, GrootHome, GrootModule, Main, ModuleMacros}
+import groot.{Configured, DynamicOverlayRegistry, GrootHome, GrootModule, Main, ModuleMacros}
 import groot.fs.{FsConfig, FsLimit, FsModule, FsService, WriteResult}
 import groot.fxtwitter.FxTwitterModule
 import groot.graaljs.GraalJsModule
@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Headers, Method, Request, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 34 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 34)
+  test("ModuleMacros.discover finds all 35 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 35)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -88,8 +88,7 @@ class ConfigSuite extends CatsEffectSuite:
         )
         given ConfigRegistry = configs
         dynamicOverlay <- Resource.eval(DynamicOverlayRegistry.create)
-        http <- JdkHttp.clientResource()
-        registrars <- ModuleMacros.assemble((GrootHome(dir), http, BlockingStreamPool.shared, dynamicOverlay))
+        registrars <- ModuleMacros.assemble((GrootHome(dir), dynamicOverlay))
       yield (configs, dynamicOverlay, registrars)).use { (configs, dynamicOverlay, registrars) =>
         val app = httpApp {
           openapi {

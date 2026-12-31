@@ -10,7 +10,7 @@ import java.io.{BufferedReader, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.client.Client
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*

@@ -11,7 +11,7 @@ import java.nio.charset.{CharacterCodingException, CodingErrorAction}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import java.util.Base64
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.Uri
 import scala.concurrent.duration.*
 

@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.core.http.JdkHttp
 import fs2.{Chunk, Stream}
 import io.circe.Json
 import java.io.ByteArrayOutputStream

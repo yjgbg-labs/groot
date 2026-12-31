@@ -6,7 +6,7 @@ import io.circe.{Decoder, Json}
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Response, Status, Uri}
 import org.http4s.circe.*
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.typelevel.ci.CIString
 import framework.http.ErrorBody
 import framework.model.Schema

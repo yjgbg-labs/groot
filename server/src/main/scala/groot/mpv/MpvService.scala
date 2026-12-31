@@ -4,7 +4,6 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
-import groot.BlockingStreamPool
 import groot.sway.{SwayIpc, SwayWindow}
 import io.circe.Json
 import java.io.{BufferedReader, InputStream, InputStreamReader}
@@ -59,7 +58,6 @@ final class MpvService private (
     gate: Semaphore[IO],
     config: IO[MpvConfig],
     launcher: MpvProcessLauncher,
-    streams: BlockingStreamPool,
     listeners: ConcurrentHashMap[String, CopyOnWriteArrayList[MpvInstanceEvent => Unit]]
 ):
   import MpvService.*
@@ -349,14 +347,13 @@ final class MpvService private (
       startedAt = Instant.now().toString
       holder = new Array[ManagedInstance](1)
       onExitIO = IO.fromCompletableFuture(IO(procHandle.onExit.copy()))
-      logPump = startLogReader(req.name, procHandle.inputStream, cfg.maxLogLines, streams)
+      logPump <- startLogReader(procHandle.inputStream, cfg.maxLogLines)
       ipcClient <- MpvIpcClient
         .connect(
           instanceName = req.name,
           socketPath = sockPath,
           onExit = onExitIO,
           timeout = ipcTimeout,
-          streams = streams,
           onEvent = ev => {
             val inst = holder(0)
             if inst != null then inst.applyEvent(ev)
@@ -585,22 +582,20 @@ object MpvService:
   private[groot] def resource(
       grootHome: Path,
       config: IO[MpvConfig],
-      launcher: MpvProcessLauncher = MpvProcessLauncher.System,
-      streams: BlockingStreamPool = BlockingStreamPool.shared
+      launcher: MpvProcessLauncher = MpvProcessLauncher.System
   ): Resource[IO, MpvService] =
-    Resource.make(createRaw(grootHome, config, launcher, streams))((_, closeIO) => closeIO).map(_._1)
+    Resource.make(createRaw(grootHome, config, launcher))((_, closeIO) => closeIO).map(_._1)
 
   private def createRaw(
       grootHome: Path,
       config: IO[MpvConfig],
-      launcher: MpvProcessLauncher,
-      streams: BlockingStreamPool
+      launcher: MpvProcessLauncher
   ): IO[(MpvService, IO[Unit])] =
     for
       entries <- Ref.of[IO, Map[String, ManagedInstance]](Map.empty)
       gate <- Semaphore[IO](1)
       listeners = new ConcurrentHashMap[String, CopyOnWriteArrayList[MpvInstanceEvent => Unit]]()
-      svc = new MpvService(grootHome, entries, gate, config, launcher, streams, listeners)
+      svc = new MpvService(grootHome, entries, gate, config, launcher, listeners)
     yield (svc, svc.closeAll)
 
   private[mpv] def buildCommandArgs(
@@ -700,13 +695,11 @@ object MpvService:
     }
 
   private def startLogReader(
-      instanceName: String,
       in: InputStream,
-      maxLines: Int,
-      streams: BlockingStreamPool
-  ): RingLogBuffer =
+      maxLines: Int
+  ): IO[RingLogBuffer] =
     val ring = new RingLogBuffer(maxLines)
-    val _ = streams.submit(s"mpv-log-$instanceName") {
+    IO.interruptible {
       try
         val reader = new BufferedReader(new InputStreamReader(in, UTF_8))
         var line = reader.readLine()
@@ -714,8 +707,7 @@ object MpvService:
           ring.append(line)
           line = reader.readLine()
       catch case _: Throwable => ()
-    }
-    ring
+    }.start.as(ring)
 
   private final class ManagedInstance(
       val name: String,

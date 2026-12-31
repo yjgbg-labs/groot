@@ -5,7 +5,6 @@ import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.Contracts
 import groot.core.config.{ApplicationConfig, ConfigLoader, ConfigRegistry, ConfigSection}
-import groot.core.http.JdkHttp
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
@@ -24,9 +23,7 @@ object Main extends IOApp.Simple:
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
     dynamicOverlay <- Resource.eval(DynamicOverlayRegistry.create)
-    http <- JdkHttp.clientResource()
-    streams <- BlockingStreamPool.resource()
-    registrars <- ModuleMacros.assemble((GrootHome(home), http, streams, dynamicOverlay))
+    registrars <- ModuleMacros.assemble((GrootHome(home), dynamicOverlay))
   yield (initServerCfg, serverSignal, dynamicOverlay, registrars)).use { (initServerCfg, serverSignal, dynamicOverlay, registrars) =>
     val app = httpApp {
       server {
