@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 32 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 32)
+  test("ModuleMacros.discover finds all 33 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 33)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -76,6 +76,7 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("mpv"))
     assert(keys.contains("cast"))
     assert(keys.contains("gamepad"))
+    assert(keys.contains("singbox"))
 
     tempDir.use { dir =>
       (for
