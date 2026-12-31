@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
 import munit.CatsEffectSuite
 import scala.jdk.CollectionConverters.*
+import scala.Option.when
 import scala.util.Using
 
 class VodSuite extends CatsEffectSuite:
@@ -380,6 +381,52 @@ class VodSuite extends CatsEffectSuite:
           // 5. Unknown source returns 404 vod_not_found
           notFoundRes <- sdk.call("vod.probe", Json.obj("source" -> Json.fromString("不存在的源")))
           _ = assertEquals(notFoundRes.hcursor.get[Int]("status"), Right(404))
+        yield ()
+      }
+    }
+  }
+
+  test("VodService aborts mid-body stalled HTTP 200 chunked streams within configured timeout without deadlocking") {
+    val stallServer = Resource.make(IO.blocking {
+      val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/stall/vod", ex => {
+        ex.getResponseHeaders.add("Content-Type", "application/json; charset=utf-8")
+        // Send chunked 200 headers + partial JSON and stall without closing response stream
+        ex.sendResponseHeaders(200, 0)
+        val out = ex.getResponseBody
+        out.write("""{"code":1,"list":[""".getBytes(UTF_8))
+        out.flush()
+        try Thread.sleep(2500L)
+        catch case _: InterruptedException => ()
+        finally
+          try out.close()
+          catch case _: Throwable => ()
+      })
+      server.start()
+      (server, s"http://127.0.0.1:${server.getAddress.getPort}")
+    }) { (server, _) => IO.blocking(server.stop(0)) }
+
+    (tempDir, stallServer).tupled.use { case (home, (_, baseUrl)) =>
+      val cfg = VodConfig(
+        sqliteEnv = "vod",
+        minIntervalMs = 0,
+        jitterMs = 0,
+        retryBaseDelayMs = 5,
+        timeout = "1s",
+        sources = Vector(VodSourceConfig("半开挂起源", s"$baseUrl/stall/vod"))
+      )
+      val kv = KvService.forHome(home)
+      (for
+        sqlite <- SqliteService.resource(home.resolve("sqlite"), kv = Some(kv))
+        vod <- VodService.resource(sqlite = sqlite, config = IO.pure(cfg))
+      yield vod).use { vod =>
+        for
+          t0 <- IO.realTime.map(_.toMillis)
+          probeRes <- vod.probe(None)
+          t1 <- IO.realTime.map(_.toMillis)
+          _ = assertEquals(probeRes.reachableSources, 0)
+          _ = assert(!probeRes.sources.head.reachable)
+          _ = assert((t1 - t0) < 3500L, s"Expected fast abort on stalled body, took ${t1 - t0}ms")
         yield ()
       }
     }

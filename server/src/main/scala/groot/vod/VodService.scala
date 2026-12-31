@@ -4,25 +4,25 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.{Mutex, Semaphore}
 import cats.syntax.all.*
 import framework.validation.Contracts
-import fs2.compression.{Compression, InflateParams}
 import groot.http.JdkHttp
 import groot.sqlite.SqliteService
 import io.circe.{ACursor, Json}
 import io.circe.parser.parse as parseJson
-import java.net.URLEncoder
-import java.net.http.HttpClient
+import java.io.InputStream
+import java.net.{URI, URLEncoder}
+import java.net.http.{HttpClient, HttpHeaders, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.time.Instant
+import java.time.{Duration as JDuration, Instant}
 import java.util.Locale
 import java.util.concurrent.ThreadLocalRandom
-import org.http4s.{Header, Headers, Method, Request, Response, Uri}
-import org.http4s.client.Client
-import org.typelevel.ci.CIString
+import java.util.zip.{GZIPInputStream, InflaterInputStream}
+import org.http4s.Uri
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 final class VodService private (
     store: VodStore,
-    http: Client[IO],
+    jdkHttp: HttpClient,
     config: IO[VodConfig],
     runtimesRef: Ref[IO, Map[String, VodService.SourceRuntime]],
     runtimeInitMutex: Mutex[IO],
@@ -618,7 +618,7 @@ final class VodService private (
       val singleIO = for
         _ <- throttleSource(rt, cfg)
         cookies <- rt.cookies.get
-        (bodyBytes, newCookies) <- sendGetFollowRedirects(fullUrl, cookies, cfg, hopsLeft = 3).timeoutTo(
+        (bodyBytes, newCookies) <- sendGetFollowRedirects(fullUrl, cookies, cfg, reqTimeout, hopsLeft = 3).timeoutTo(
           reqTimeout,
           IO.raiseError(VodFailure("vod_timeout", s"Upstream request timed out after ${cfg.timeout}: $fullUrl"))
         )
@@ -653,75 +653,117 @@ final class VodService private (
       targetUrl: String,
       cookies: Map[String, String],
       cfg: VodConfig,
+      reqTimeout: FiniteDuration,
       hopsLeft: Int
   ): IO[(Array[Byte], Map[String, String])] =
     IO.fromEither(
       Uri.fromString(targetUrl).left.map(e => VodFailure("invalid_vod", s"Invalid URL '$targetUrl': ${e.message}"))
     ).flatMap { uri =>
-      val req = Request[IO](
-        method = Method.GET,
-        uri = uri,
-        headers = buildHeaders(cfg, cookies)
-      )
-      http.run(req).use { resp =>
-        val code = resp.status.code
-        val respCookies = parseSetCookies(resp.headers)
-        if (code == 301 || code == 302 || code == 307 || code == 308) && hopsLeft > 0 then
-          resp.headers.get(CIString("Location")).map(_.head.value.trim).filter(_.nonEmpty) match
-            case Some(loc) =>
-              Uri.fromString(loc).map(rel => uri.resolve(rel)).toOption match
-                case Some(nextUri) =>
-                  val sameHost = nextUri.host == uri.host
-                  val forwardedCookies = if sameHost then cookies ++ respCookies else Map.empty[String, String]
-                  sendGetFollowRedirects(nextUri.renderString, forwardedCookies, cfg, hopsLeft - 1)
-                case None =>
-                  IO.raiseError(VodFailure("vod_upstream", s"Invalid redirect Location '$loc' from $targetUrl"))
-            case None =>
-              IO.raiseError(VodFailure("vod_upstream", s"HTTP $code without Location header from $targetUrl"))
-        else if code == 429 then
-          val retryAfter = parseRetryAfterSec(resp.headers)
-          IO.raiseError(
-            RetryableFailureException(
-              VodFailure("vod_rate_limited", s"Upstream rate limited (HTTP 429) at $targetUrl"),
-              retryAfter
-            )
-          )
-        else if code >= 500 then
-          val retryAfter = parseRetryAfterSec(resp.headers)
-          IO.raiseError(
-            RetryableFailureException(
-              VodFailure("vod_upstream", s"Upstream HTTP $code at $targetUrl"),
-              retryAfter
-            )
-          )
-        else if code >= 400 then
-          IO.raiseError(VodFailure("vod_upstream", s"Upstream HTTP $code at $targetUrl"))
-        else
-          readBoundedDecompressed(resp, cfg.maxResponseBytes).map(bytes => (bytes, respCookies))
+      val sendAndReadOne: IO[Either[String, (Array[Byte], Map[String, String])]] = IO.defer {
+        val jTimeout = JDuration.ofMillis(math.max(100L, reqTimeout.toMillis))
+        val builder = HttpRequest
+          .newBuilder(URI.create(uri.renderString))
+          .GET()
+          .timeout(jTimeout)
+          .header("User-Agent", cfg.userAgent.trim)
+          .header("Accept", "application/json, text/plain, */*")
+          .header("Accept-Encoding", "gzip, deflate")
+        if uri.scheme.exists(_.value.equalsIgnoreCase("http")) then
+          builder.version(HttpClient.Version.HTTP_1_1)
+        val nonEmptyCookies = cookies.filter((k, v) => k.trim.nonEmpty && v.trim.nonEmpty)
+        if nonEmptyCookies.nonEmpty then
+          val joined = nonEmptyCookies.toVector.sortBy(_._1).map((k, v) => s"$k=$v").mkString("; ")
+          builder.header("Cookie", joined)
+
+        IO.fromCompletableFuture(IO(jdkHttp.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofInputStream())))
+          .adaptError {
+            case _: java.net.http.HttpTimeoutException =>
+              VodFailure("vod_timeout", s"Upstream request timed out after ${cfg.timeout}: $targetUrl")
+          }
+          .flatMap { resp =>
+            val rawStream = resp.body()
+            val closeRaw = IO.blocking {
+              try rawStream.close()
+              catch case _: Throwable => ()
+            }
+            val processResp: IO[Either[String, (Array[Byte], Map[String, String])]] =
+              val code = resp.statusCode()
+              val hdrs = resp.headers()
+              val respCookies = parseSetCookies(hdrs)
+              if (code == 301 || code == 302 || code == 307 || code == 308) && hopsLeft > 0 then
+                closeRaw *> {
+                  val locOpt = Option(hdrs.firstValue("location").orElse(null)).map(_.trim).filter(_.nonEmpty)
+                  locOpt match
+                    case Some(loc) =>
+                      Uri.fromString(loc).map(rel => uri.resolve(rel)).toOption match
+                        case Some(nextUri) => IO.pure(Left(nextUri.renderString + "\u0000" + (if nextUri.host == uri.host then "1" else "0")))
+                        case None          => IO.raiseError(VodFailure("vod_upstream", s"Invalid redirect Location '$loc' from $targetUrl"))
+                    case None =>
+                      IO.raiseError(VodFailure("vod_upstream", s"HTTP $code without Location header from $targetUrl"))
+                }
+              else if code == 429 then
+                closeRaw *> IO.raiseError(
+                  RetryableFailureException(
+                    VodFailure("vod_rate_limited", s"Upstream rate limited (HTTP 429) at $targetUrl"),
+                    parseRetryAfterSec(hdrs)
+                  )
+                )
+              else if code >= 500 then
+                closeRaw *> IO.raiseError(
+                  RetryableFailureException(
+                    VodFailure("vod_upstream", s"Upstream HTTP $code at $targetUrl"),
+                    parseRetryAfterSec(hdrs)
+                  )
+                )
+              else if code >= 400 then
+                closeRaw *> IO.raiseError(VodFailure("vod_upstream", s"Upstream HTTP $code at $targetUrl"))
+              else
+                // Start blocking read on an independent fiber (.attempt avoids unhandled-error log when closeRaw unblocks read)
+                IO.blocking(readBoundedJdkStream(rawStream, hdrs, cfg.maxResponseBytes))
+                  .attempt
+                  .start
+                  .bracketCase { readerFiber =>
+                    readerFiber.joinWithNever.flatMap(IO.fromEither).map(bytes => Right((bytes, respCookies)))
+                  } { (readerFiber, outcome) =>
+                    outcome match
+                      case cats.effect.kernel.Outcome.Succeeded(_) => closeRaw
+                      case _                                       => closeRaw *> readerFiber.cancel
+                  }
+
+            processResp.guarantee(closeRaw)
+          }
+      }
+
+      sendAndReadOne.flatMap {
+        case Right(done) => IO.pure(done)
+        case Left(encodedRedirect) =>
+          val sep = encodedRedirect.lastIndexOf('\u0000')
+          val nextUrl = encodedRedirect.substring(0, sep)
+          val sameHost = encodedRedirect.substring(sep + 1) == "1"
+          val nextCookies = if sameHost then cookies else Map.empty[String, String]
+          sendGetFollowRedirects(nextUrl, nextCookies, cfg, reqTimeout, hopsLeft - 1)
       }
     }
 
-  private def readBoundedDecompressed(resp: Response[IO], cap: Int): IO[Array[Byte]] =
-    val encs = resp.headers
-      .get(CIString("Content-Encoding"))
+  private def readBoundedJdkStream(rawIn: InputStream, headers: HttpHeaders, cap: Int): Array[Byte] =
+    val encs = headers
+      .allValues("content-encoding")
+      .asScala
       .toList
-      .flatMap(_.toList)
-      .flatMap(_.value.split(",").toList.map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty))
-    val stream =
+      .flatMap(_.split(",").toList.map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty))
+    val wrappedIn: InputStream =
       if encs.forall(Set("gzip", "x-gzip", "deflate", "identity")) then
-        encs.reverse.foldLeft(resp.body) {
-          case (s, "gzip" | "x-gzip") => s.through(Compression[IO].gunzip()).flatMap(_.content)
-          case (s, "deflate")         => s.through(Compression[IO].inflate(InflateParams()))
-          case (s, _)                 => s
+        encs.reverse.foldLeft(rawIn) {
+          case (in, "gzip" | "x-gzip") => new GZIPInputStream(in)
+          case (in, "deflate")         => new InflaterInputStream(in)
+          case (in, _)                 => in
         }
-      else resp.body
-    stream.take(cap.toLong + 1L).compile.to(Array).flatMap { raw =>
-      if raw.length > cap then
-        IO.raiseError(
-          VodFailure("vod_limit", s"Upstream VOD response exceeds ${Contracts.formatBytes(cap.toLong)} limit")
-        )
-      else IO.pure(raw)
-    }
+      else rawIn
+    JdkHttp.readBounded(
+      wrappedIn,
+      cap,
+      VodFailure("vod_limit", s"Upstream VOD response exceeds ${Contracts.formatBytes(cap.toLong)} limit")
+    )
 
 object VodService:
   private val CategoryRefreshTtlSec = 24L * 3600L
@@ -768,13 +810,12 @@ object VodService:
   ): Resource[IO, VodService] =
     for
       jdk <- JdkHttp.sharedOrManaged(httpClient)
-      http = JdkHttp.fromJdkClient(jdk)
       store <- Resource.eval(VodStore.create(sqlite))
       runtimes <- Resource.eval(Ref.of[IO, Map[String, SourceRuntime]](Map.empty))
       initMutex <- Resource.eval(Mutex[IO])
     yield new VodService(
       store = store,
-      http = http,
+      jdkHttp = jdk,
       config = config,
       runtimesRef = runtimes,
       runtimeInitMutex = initMutex,
@@ -785,25 +826,12 @@ object VodService:
     val valid = times.iterator.map(_.trim).filter(_.nonEmpty).toVector
     if valid.isEmpty then None else Some(valid.max)
 
-  private def buildHeaders(cfg: VodConfig, cookies: Map[String, String]): Headers =
-    val base = Vector(
-      Header.Raw(CIString("User-Agent"), cfg.userAgent.trim),
-      Header.Raw(CIString("Accept"), "application/json, text/plain, */*"),
-      Header.Raw(CIString("Accept-Encoding"), "gzip, deflate")
-    )
-    val cookieHdr =
-      val nonEmpty = cookies.filter((k, v) => k.trim.nonEmpty && v.trim.nonEmpty)
-      if nonEmpty.isEmpty then None
-      else
-        val joined = nonEmpty.toVector.sortBy(_._1).map((k, v) => s"$k=$v").mkString("; ")
-        Some(Header.Raw(CIString("Cookie"), joined))
-    Headers((base ++ cookieHdr).toList)
-
-  private def parseSetCookies(headers: Headers): Map[String, String] =
-    headers.headers
-      .filter(_.name == CIString("Set-Cookie"))
-      .flatMap { h =>
-        val firstPair = h.value.takeWhile(_ != ';').trim
+  private def parseSetCookies(headers: HttpHeaders): Map[String, String] =
+    headers
+      .allValues("set-cookie")
+      .asScala
+      .flatMap { raw =>
+        val firstPair = raw.takeWhile(_ != ';').trim
         val eqIdx = firstPair.indexOf('=')
         if eqIdx > 0 then
           val name = firstPair.substring(0, eqIdx).trim
@@ -814,10 +842,9 @@ object VodService:
       }
       .toMap
 
-  private def parseRetryAfterSec(headers: Headers): Option[Long] =
-    headers
-      .get(CIString("Retry-After"))
-      .flatMap(_.head.value.trim.toLongOption)
+  private def parseRetryAfterSec(headers: HttpHeaders): Option[Long] =
+    Option(headers.firstValue("retry-after").orElse(null))
+      .flatMap(_.trim.toLongOption)
       .filter(_ >= 0L)
 
 private[vod] final case class ParsedMacCmsPage(
