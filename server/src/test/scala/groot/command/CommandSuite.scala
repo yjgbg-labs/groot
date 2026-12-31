@@ -15,6 +15,7 @@ import groot.core.graaljs.{GraalJsConfig, GraalManager, JavaScript}
 import groot.core.kv.KvService
 import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideOptionScore}
 import groot.mpv.{MpvInstanceStatus, MpvLoopMode, MpvPlayRequest, MpvValidation}
+import groot.mgtv.{MgtvEpisode, MgtvResolvedStream, MgtvSearchItem, MgtvSearchResult, MgtvStreamResult, MgtvVideo, MgtvVideoQuality}
 import groot.qishui.{QishuiArtist, QishuiAudioQuality, QishuiFeedMode, QishuiFeedResult, QishuiResolvedStream, QishuiSearchKind, QishuiSearchResult, QishuiStreamResult, QishuiTrackItem}
 import io.circe.Json
 import io.circe.parser.parse as parseJson
@@ -321,6 +322,89 @@ class CommandSuite extends CatsEffectSuite:
               }
             }
           }
+
+          commands("mgtv") {
+            exposeOn(cli, codemode, graaljs)
+            command[MgtvSearchResult]("search") {
+              val keyword = param[String]("keyword", "kw")
+              val page = param[Int]("page", "page") { default(1) }
+              val limit = param[Int]("limit", "limit") { default(15) }
+              handle {
+                IO.pure {
+                  val _ = limit.value
+                  MgtvSearchResult(
+                    keyword = keyword.value,
+                    page = page.value,
+                    totalHits = 1,
+                    items = Vector(
+                      MgtvSearchItem(
+                        kind = "program",
+                        cid = Some("796526"),
+                        vid = Some("24015754"),
+                        title = "再见爱人 第五季",
+                        year = Some("2025"),
+                        category = Some("综艺"),
+                        updateInfo = Some("全13期"),
+                        vipBadge = Some("VIP"),
+                        playUrl = "https://www.mgtv.com/h/796526.html"
+                      )
+                    )
+                  )
+                }
+              }
+            }
+            command[MgtvVideo]("video") {
+              val id = param[String]("id", "id")
+              val includeExtras = param[Boolean]("includeExtras", "extras") { default(false) }
+              handle {
+                IO.pure {
+                  val _ = (id.value, includeExtras.value)
+                  MgtvVideo(
+                    cid = Some("796526"),
+                    vid = "23632399",
+                    title = "再见爱人 第五季",
+                    videoTitle = "再见爱人第五季 第1期上",
+                    category = Some("综艺"),
+                    durationSec = 4108L,
+                    playUrl = "https://www.mgtv.com/b/796526/23632399.html",
+                    authenticated = true,
+                    progressSec = Some(480L),
+                    lastPlayVid = Some("23632403"),
+                    lastPlayIndex = Some(2),
+                    episodes = Vector(
+                      MgtvEpisode(1, "23632399", Some("796526"), Some("1"), "再见爱人第五季 第1期上", None, 4108L, false, true, None, "https://www.mgtv.com/b/796526/23632399.html"),
+                      MgtvEpisode(2, "23632403", Some("796526"), Some("2"), "再见爱人第五季 第1期中", None, 4357L, true, true, None, "https://www.mgtv.com/b/796526/23632403.html"),
+                      MgtvEpisode(3, "23608942", Some("796526"), Some("3"), "再见爱人第五季 第1期下", None, 4115L, true, true, None, "https://www.mgtv.com/b/796526/23608942.html")
+                    )
+                  )
+                }
+              }
+            }
+            command[MgtvStreamResult]("stream") {
+              val ids = param[List[String]]("ids", "ids")
+              val quality = param[Option[MgtvVideoQuality]]("quality", "quality")
+              handle {
+                IO.pure {
+                  val q = quality.value.getOrElse(MgtvVideoQuality.fhd)
+                  val streams = ids.value.toVector.map { v =>
+                    MgtvResolvedStream(
+                      vid = v,
+                      cid = Some("796526"),
+                      title = s"再见爱人第五季 ($v)",
+                      durationSec = 4357L,
+                      url = s"https://pcvideoaliyun.titan.mgtv.com/$v.m3u8",
+                      quality = q,
+                      qualityLabel = "1080P SDR",
+                      bitrateKbps = 1650,
+                      codec = "H264",
+                      vipRequired = true
+                    )
+                  }
+                  MgtvStreamResult(ids.value.size, streams.size, "https://www.mgtv.com/", streams)
+                }
+              }
+            }
+          }
         }
 
         val appSignal = overlay.bind(baseApp)
@@ -343,12 +427,13 @@ class CommandSuite extends CatsEffectSuite:
         for
           // 1. Built-in commands are seeded and valid OpenAPI 3.1 paths exist immediately
           listed0 <- cmdSvc.list()
-          _ = assertEquals(listed0.map(_.id), Vector("bilibili.play", "qishui.play"))
+          _ = assertEquals(listed0.map(_.id), Vector("bilibili.play", "mgtv.play", "qishui.play"))
           _ = assert(listed0.forall(_.builtin))
           (spec0, etag0) <- fetchOpenApi
           parsed0 = new io.swagger.v3.parser.OpenAPIV3Parser().readContents(spec0, null, null)
           _ = assert(parsed0.getOpenAPI != null, s"OpenAPI parse errors: ${parsed0.getMessages}")
           _ = assert(parsed0.getOpenAPI.getPaths.containsKey("/bilibili/play"))
+          _ = assert(parsed0.getOpenAPI.getPaths.containsKey("/mgtv/play"))
           _ = assert(parsed0.getOpenAPI.getPaths.containsKey("/qishui/play"))
 
           // 2. Built-in bilibili.play over HTTP: query -> stripQualifiers("美剧 洛基") -> decide -> video -> mpv + sway (NO presentedConIds!)
@@ -397,6 +482,18 @@ class CommandSuite extends CatsEffectSuite:
           _ = assertEquals(qMpvReq.items.size, 1)
           _ = assertEquals(qMpvReq.items.head.title, Some("我还想她 - 林俊杰"))
           _ = assertEquals(qMpvReq.items.head.decryptionKey, Some("0123456789abcdef0123456789abcdef"))
+
+          // 3b. Built-in mgtv.play: query -> decide (cid:796526) -> video (resume ep 2 at 480s) -> stream -> mpv (ytdl=false + Referer) -> sway
+          (mSt, mJson) <- callHttp("/mgtv/play?query=%E5%86%8D%E8%A7%81%E7%88%B1%E4%BA%BA")
+          _ = assertEquals(mSt, 200, mJson.noSpaces)
+          _ = assertEquals(mJson.hcursor.get[Int]("selectedEpisode"), Right(2))
+          _ = assertEquals(mJson.hcursor.get[Double]("startSec"), Right(480.0))
+          _ = assertEquals(mJson.hcursor.get[Int]("queuedCount"), Right(2))
+          _ = assertEquals(mJson.hcursor.get[Boolean]("presented"), Right(true))
+          mMpvReq = mpvCalls.get(3)
+          _ = assertEquals(mMpvReq.items.map(_.url), Vector("https://pcvideoaliyun.titan.mgtv.com/23632403.m3u8", "https://pcvideoaliyun.titan.mgtv.com/23608942.m3u8"))
+          _ = assertEquals(mMpvReq.items.head.ytdl, false)
+          _ = assertEquals(mMpvReq.headers.get("Referer"), Some("https://www.mgtv.com/"))
 
           // 4. Reject shadowing compiled static commands or reserved namespaces with 409 command_conflict
           conflictStatic <- cmdSvc.add(

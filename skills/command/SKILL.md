@@ -11,7 +11,7 @@ description: 创建、查看、热修改、删除或重置Groot动态GraalJS子�
 
 - **驱动与策略彻底解耦**：编译期 Scala 模块仅承担单一外部协议或本地进程的正交原子驱动（如 `bilibili`、`qishui`、`mpv`、`sway`、`gamescope`、`adb`、`decide`），跨模块业务编排与场景策略统一由 `command` 命名空间（`add`、`list`、`get`、`remove`、`reset`）托管为缓存的带参 GraalJS 函数。
 - **实时挂载 OpenAPI 与全端同步**：动态命令持久化于共享键值存储键 `command:state`（落盘于 `$GROOT_HOME/kv.jsonl`）。每次新增、修改、启停、删除或重置后，服务端立即刷新 `/openapi.json` 及其 `ETag` 和内存工具路由表，无需重启服务或改动客户端，终端命令树、参数类型校验、帮助文档、Code Mode 与 GraalJS 工具树即时同步生效。
-- **预置可热改媒体播放命令**：默认自动预置 `bilibili.play` 与 `qishui.play` 两个内置动态命令（`builtin` 为 `true`）。未作人工改写时随服务端版本自动同步最新出厂定义；用户覆盖修改后标记 `modified` 为 `true` 并永久保留定制逻辑，也可随时按需单独或全量重置回出厂状态；用户显式删除内置命令后会记录墓碑标记，重启不会自动复活，直至执行重置。
+- **预置可热改媒体播放命令**：默认自动预置 `bilibili.play`、`mgtv.play` 与 `qishui.play` 三个内置动态命令（`builtin` 为 `true`）。未作人工改写时随服务端版本自动同步最新出厂定义；用户覆盖修改后标记 `modified` 为 `true` 并永久保留定制逻辑，也可随时按需单独或全量重置回出厂状态；用户显式删除内置命令后会记录墓碑标记，重启不会自动复活，直至执行重置。
 - **防覆盖与无死锁嵌套保护**：
   - 严禁覆盖任何编译期静态模块命令，且禁止占用保留顶层命名空间 `command`、`graaljs` 与 `health`（冲突返回 `409`）。
   - 动态命令从 GraalJS 内部嵌套调用时，自动关联父任务以豁免顶层并发槽位阻塞（即使 `graaljs.maxConcurrent` 设为 `1` 也不会死锁），并按调用链深度上限拦截无限递归。

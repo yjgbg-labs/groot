@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 33 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 33)
+  test("ModuleMacros.discover finds all 34 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 34)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -66,6 +66,7 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("bilibili"))
     assert(keys.contains("decide"))
     assert(keys.contains("qishui"))
+    assert(keys.contains("mgtv"))
     assert(keys.contains("command"))
     assert(keys.contains("notifications"))
     assert(keys.contains("okx"))
@@ -133,6 +134,9 @@ class ConfigSuite extends CatsEffectSuite:
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/search"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/stream"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/qishui/play"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mgtv/search"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mgtv/stream"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mgtv/play"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/bilibili/play"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/command/list"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
