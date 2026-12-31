@@ -11,9 +11,9 @@ description: 管理路由器上的sing-box代理服务、订阅渲染、静态DN
 
 - 统一通过 Groot 服务端的 `singbox` 命名空间操作，调用前先按需检索最新签名，不要裸跑远端命令直接手工覆盖线上文件。
 - 采用控制面与数据面分离设计：
-  - **控制面源配置**：保存在 Groot 键值存储的 `singbox:source` 键中（节点快照缓存于 `singbox:sub:<name>`），包含顶层扩展字段 `refreshInterval`、`subscriptions`、`groups` 以及其余标准 sing-box 基础配置（`log`、`dns`、`inbounds`、`outbounds`、`route`、`experimental`）。
+  - **控制面源配置**：保存在 Groot 键值存储的 `singbox:source` 键中（节点快照缓存于 `singbox:sub:<name>`），结构为标准 sing-box JSON 的直接超集：顶层仅扩展 `refreshInterval` 与 `subscriptions` 两个字段，并在根 `outbounds` 内的 `selector` / `urltest` 策略组对象上原地支持可选的 `use`（订阅名列表）、`filter`（白名单正则）与 `exclude`（黑名单正则）扩展属性；其余配置（`log`、`dns`、`inbounds`、`outbounds`、`route`、`experimental`）保持原生格式不变。
   - **数据面正式配置**：默认绑定 `r6s` 环境，远端可执行文件为 `/usr/bin/sing-box`，数据目录为 `/var/lib/sing-box`，配置目录为 `/etc/sing-box`，正式配置文件为 `/etc/sing-box/config.json`，服务单元为 `sing-box.service`。
-- Groot 拉取订阅（自动识别原生 sing-box JSON 与 Clash YAML 两种订阅响应）后，按 `groups` 的 `filter` 与 `exclude` 正则筛选节点并剔除扩展元数据字段，渲染为纯标准 sing-box JSON 推送至路由器。
+- Groot 拉取订阅（自动识别原生 sing-box JSON 与 Clash YAML 两种订阅响应）后，按根 `outbounds` 中各 `selector` / `urltest` 组的 `use`、`filter` 与 `exclude` 规则原地展开候选节点 tag 列表、剔除全部扩展元数据字段，并仅将被引用的订阅节点本体追加至根 `outbounds` 末尾，渲染为纯标准 sing-box JSON 推送至路由器。
 - 修改前先读取当前服务状态、订阅状态或源配置；修改完成后再次验证服务状态、代理组及近期日志。
 - 回复中严禁泄露密码、订阅地址、token、secret、uuid 或私钥。
 - 路由器上原有的 mihomo 服务管理仍归属 `mihomo`、`dns` 与 `proxy` skill，两者不要混用。

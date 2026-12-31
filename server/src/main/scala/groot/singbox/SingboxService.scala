@@ -233,9 +233,16 @@ final class SingboxService(
     yield ()
 
   private def loadSourceText: IO[String] =
-    kv.get(SourceKvKey).map {
-      case Some(existing) if existing.trim.nonEmpty => existing
-      case _ => SourcePrinter.print(SingboxRenderer.defaultSourceJson) + "\n"
+    kv.get(SourceKvKey).flatMap {
+      case Some(existing) if existing.trim.nonEmpty =>
+        SingboxRenderer.upgradeLegacyGroupsJson(existing) match
+          case Some(upgradedJson) if SingboxRenderer.parseSourceJson(upgradedJson).isRight =>
+            val formatted = SourcePrinter.print(upgradedJson) + "\n"
+            kv.set(SourceKvKey, formatted).as(formatted)
+          case _ =>
+            IO.pure(existing)
+      case _ =>
+        IO.pure(SourcePrinter.print(SingboxRenderer.defaultSourceJson) + "\n")
     }
 
   private def resolveAllSubscriptions(

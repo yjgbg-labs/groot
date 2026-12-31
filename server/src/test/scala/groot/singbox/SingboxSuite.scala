@@ -375,6 +375,81 @@ class SingboxSuite extends CatsEffectSuite:
     )
   }
 
+  test("SingboxRenderer extends root outbounds in-place, preserves native fields, omits unreferenced nodes and rejects legacy groups") {
+    val subNodes = Map(
+      "sub-a" -> SubscriptionParser.parseSubscription(sampleSingboxSubJson, Some("剩余流量")).toOption.get.nodes
+    )
+    val sourceWithSelectiveFilter =
+      """{
+        |  "refreshInterval": "30m",
+        |  "subscriptions": [
+        |    { "name": "sub-a", "url": "https://subs.example.com/sb.json?token=secret" }
+        |  ],
+        |  "outbounds": [
+        |    {
+        |      "type": "selector",
+        |      "tag": "SELECT",
+        |      "outbounds": ["HK-ONLY", "DIRECT"],
+        |      "default": "HK-ONLY"
+        |    },
+        |    {
+        |      "type": "urltest",
+        |      "tag": "HK-ONLY",
+        |      "use": ["sub-a"],
+        |      "filter": "香港",
+        |      "url": "https://www.gstatic.com/generate_204",
+        |      "interval": "5m",
+        |      "tolerance": 50,
+        |      "idle_timeout": "30m"
+        |    },
+        |    { "type": "direct", "tag": "DIRECT" }
+        |  ]
+        |}""".stripMargin
+
+    val parsed = SingboxRenderer.parseSource(sourceWithSelectiveFilter)
+    assert(parsed.isRight)
+    val rendered = SingboxRenderer.render(parsed.toOption.get, subNodes)
+    assert(rendered.isRight)
+    val r = rendered.toOption.get
+    // Only the 1 matched HK node is appended; JP and KR nodes from sub-a are omitted
+    assertEquals(r.totalNodes, 1)
+    assertEquals(r.groupCounts, Map("SELECT" -> 2, "HK-ONLY" -> 1))
+    val outArr = r.json.hcursor.downField("outbounds").as[Vector[Json]].toOption.get
+    assertEquals(outArr.map(SubscriptionParser.tagOf), Vector("SELECT", "HK-ONLY", "DIRECT", "🇭🇰 香港 01"))
+    val hkGroup = outArr(1)
+    assertEquals(hkGroup.hcursor.get[String]("idle_timeout"), Right("30m"))
+    assert(hkGroup.hcursor.downField("use").focus.isEmpty)
+    assert(hkGroup.hcursor.downField("filter").focus.isEmpty)
+
+    // Top-level "groups" is explicitly rejected
+    val legacyGroups = SingboxRenderer.parseSource("""{"groups": [{"tag": "SELECT", "type": "selector", "outbounds": ["DIRECT"]}]}""")
+    assert(legacyGroups.isLeft)
+
+    // Extension keys on non-group outbounds are rejected
+    val invalidExtOnDirect = SingboxRenderer.parseSource(
+      """{
+        |  "subscriptions": [{ "name": "sub-a", "url": "https://subs.example.com/sb.json" }],
+        |  "outbounds": [{ "type": "direct", "tag": "DIRECT", "use": ["sub-a"] }]
+        |}""".stripMargin
+    )
+    assert(invalidExtOnDirect.isLeft)
+
+    // Pre-existing KV entry with legacy top-level "groups" upgrades cleanly into root "outbounds"
+    val upgraded = SingboxRenderer.upgradeLegacyGroupsJson(
+      """{
+        |  "subscriptions": [{ "name": "sub-a", "url": "https://subs.example.com/sb.json" }],
+        |  "groups": [
+        |    { "tag": "SELECT", "type": "selector", "outbounds": ["HK-ONLY", "DIRECT"], "default": "HK-ONLY" },
+        |    { "tag": "HK-ONLY", "type": "urltest", "use": ["sub-a"], "filter": "香港" }
+        |  ],
+        |  "outbounds": [{ "type": "direct", "tag": "DIRECT" }]
+        |}""".stripMargin
+    )
+    assert(upgraded.isDefined)
+    assert(upgraded.get.hcursor.downField("groups").focus.isEmpty)
+    assert(SingboxRenderer.parseSourceJson(upgraded.get).isRight)
+  }
+
   test("source write, subscription sync, cache fallback on outage, DNS mutation, backup pruning and OpenAPI/SDK contract") {
     tempDir.use { root =>
       for
@@ -396,29 +471,6 @@ class SingboxSuite extends CatsEffectSuite:
             |      "exclude": "剩余流量|套餐到期"
             |    }
             |  ],
-            |  "groups": [
-            |    {
-            |      "tag": "SELECT",
-            |      "type": "selector",
-            |      "outbounds": ["AUTO", "AI", "DIRECT"],
-            |      "default": "AUTO"
-            |    },
-            |    {
-            |      "tag": "AUTO",
-            |      "type": "urltest",
-            |      "use": ["sub-json", "sub-yaml"],
-            |      "url": "https://cp.cloudflare.com/generate_204",
-            |      "interval": "5m",
-            |      "tolerance": 100
-            |    },
-            |    {
-            |      "tag": "AI",
-            |      "type": "selector",
-            |      "use": ["sub-json", "sub-yaml"],
-            |      "filter": "家宽",
-            |      "default": "🇰🇷 韩国 家宽"
-            |    }
-            |  ],
             |  "log": { "level": "info", "timestamp": true },
             |  "dns": {
             |    "servers": [
@@ -432,6 +484,27 @@ class SingboxSuite extends CatsEffectSuite:
             |    { "type": "mixed", "tag": "mixed-in", "listen": "0.0.0.0", "listen_port": 17890 }
             |  ],
             |  "outbounds": [
+            |    {
+            |      "type": "selector",
+            |      "tag": "SELECT",
+            |      "outbounds": ["AUTO", "AI", "DIRECT"],
+            |      "default": "AUTO"
+            |    },
+            |    {
+            |      "type": "urltest",
+            |      "tag": "AUTO",
+            |      "use": ["sub-json", "sub-yaml"],
+            |      "url": "https://cp.cloudflare.com/generate_204",
+            |      "interval": "5m",
+            |      "tolerance": 100
+            |    },
+            |    {
+            |      "type": "selector",
+            |      "tag": "AI",
+            |      "use": ["sub-json", "sub-yaml"],
+            |      "filter": "家宽",
+            |      "default": "🇰🇷 韩国 家宽"
+            |    },
             |    { "type": "direct", "tag": "DIRECT" }
             |  ],
             |  "route": {
@@ -449,6 +522,7 @@ class SingboxSuite extends CatsEffectSuite:
         _ = assert(writeRes.saved && writeRes.synced.exists(_.changed))
         sync1 = writeRes.synced.get
         _ = assertEquals(sync1.totalNodes, 5)
+        _ = assertEquals(sync1.groupCounts("SELECT"), 3)
         _ = assertEquals(sync1.groupCounts("AI"), 2)
         _ = assertEquals(sync1.groupCounts("AUTO"), 5)
         _ = assertEquals(sync1.usedCacheFallback, Vector.empty)
@@ -457,11 +531,12 @@ class SingboxSuite extends CatsEffectSuite:
         renderedText <- h.service.readConfig
         renderedJson = parse(renderedText).toOption.get
         _ = assert(renderedJson.hcursor.downField("subscriptions").focus.isEmpty)
-        _ = assert(renderedJson.hcursor.downField("groups").focus.isEmpty)
         _ = assert(renderedJson.hcursor.downField("refreshInterval").focus.isEmpty)
         outbounds = renderedJson.hcursor.downField("outbounds").as[Vector[Json]].toOption.get
         aiOut = outbounds.find(SubscriptionParser.tagOf(_) == "AI").get
         _ = assertEquals(aiOut.hcursor.get[String]("default"), Right("🇰🇷 韩国 家宽"))
+        _ = assert(aiOut.hcursor.downField("use").focus.isEmpty)
+        _ = assert(aiOut.hcursor.downField("filter").focus.isEmpty)
 
         // Re-sync with identical nodes skips write & reload
         syncNoop <- h.service.sync(forceRefresh = true, allowStale = true)

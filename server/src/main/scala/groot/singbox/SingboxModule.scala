@@ -87,7 +87,7 @@ object SingboxModule extends GrootModule[SingboxService, SingboxConfig]("singbox
     }
 
     commands("source") {
-      description("Read and update Groot's sing-box source JSON (subscriptions, refreshInterval, groups and base sing-box config)")
+      description("Read and update Groot's sing-box source JSON (subscriptions, refreshInterval and extended root outbounds)")
 
       command[PlainText]("read") {
         description("Read the complete Groot sing-box source JSON stored in KV")
@@ -97,7 +97,7 @@ object SingboxModule extends GrootModule[SingboxService, SingboxConfig]("singbox
       command[SingboxSourceWriteResult]("write") {
         description("Validate and persist Groot's sing-box source JSON, optionally syncing and reloading the router immediately")
         val syncNow = param[Boolean]("sync", "Immediately render subscriptions and deploy to the router after saving") { default(true) }
-        val content = body.text("Extended sing-box source JSON containing subscriptions, groups, refreshInterval and base config") { minLength(2); logSkip() }
+        val content = body.text("Extended sing-box source JSON containing subscriptions, refreshInterval and selector/urltest outbounds with use/filter/exclude") { minLength(2); logSkip() }
         handle { service.writeSource(content.value, syncNow = syncNow.value) }
       }
     }
