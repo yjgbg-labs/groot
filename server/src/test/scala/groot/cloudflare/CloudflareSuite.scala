@@ -5,7 +5,7 @@ import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
 import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
@@ -85,7 +85,7 @@ class CloudflareSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly and hides login/logout from codemode and graaljs") {
     temporary.use { root =>
-      CloudflareService.resource(groot.core.kv.KvService.forHome(root)).use { svc =>
+      CloudflareService.resource(groot.kv.KvService.forHome(root)).use { svc =>
         IO {
           val app = httpApp {
             openapi {
@@ -174,7 +174,7 @@ class CloudflareSuite extends CatsEffectSuite:
     temporary.use { root =>
       serve(mock).use { apiBase =>
         val cfg = CloudflareConfig(apiBase = apiBase.renderString)
-        CloudflareService.resource(groot.core.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
+        CloudflareService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)).use { svc =>
           for
             w1 <- svc.login(s"Bearer $syntheticUserToken")
             _ = assertEquals(w1.tokenType, "user")
@@ -406,12 +406,12 @@ class CloudflareSuite extends CatsEffectSuite:
         temporary.use { root =>
           serve(mock).use { apiBase =>
             val cfg = CloudflareConfig(apiBase = apiBase.renderString, maxRateLimitWaitMs = 5000)
-            val kv = groot.core.kv.KvService.forHome(root)
+            val kv = groot.kv.KvService.forHome(root)
             for
               _ <- CloudflareService.resource(kv, IO.pure(cfg)).use(_.login(syntheticUserToken))
               commands <- Deferred[IO, GraalCommandSdk]
               _ <- CloudflareService.resource(kv, IO.pure(cfg)).use { svc =>
-                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
+                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp {
                     GraalJsModule.routes(manager)
                     CloudflareModule.routes(svc)
@@ -646,7 +646,7 @@ class CloudflareSuite extends CatsEffectSuite:
         EmberServerBuilder.default[IO].withHost(ipv4"127.0.0.1").withPort(port"0").withHttpApp(fakeCf).build.use { server =>
           val apiBase = s"http://127.0.0.1:${server.address.getPort}/client/v4"
           val cfg = CloudflareConfig(apiBase = apiBase, timeout = "10s")
-          val kv = groot.core.kv.KvService.forHome(dir)
+          val kv = groot.kv.KvService.forHome(dir)
           CloudflareService.resource(kv, IO.pure(cfg)).use { service =>
             for
               _ <- service.login(validToken)

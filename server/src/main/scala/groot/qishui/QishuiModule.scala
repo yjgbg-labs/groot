@@ -6,7 +6,7 @@ import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.net.http.HttpClient
 
 object QishuiModule extends GrootModule[(KvService, GrootHome, HttpClient), QishuiService], Configured["qishui", QishuiConfig]:

@@ -9,7 +9,7 @@ import framework.validation.Contracts
 import fs2.Stream
 import fs2.compression.{Compression, InflateParams}
 import groot.core.http.JdkHttp
-import groot.core.kv.KvService
+import groot.kv.KvService
 import io.circe.{ACursor, Json}
 import io.circe.parser.parse as parseJson
 import java.net.URLEncoder

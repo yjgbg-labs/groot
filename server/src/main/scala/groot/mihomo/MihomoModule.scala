@@ -6,7 +6,7 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.shell.ShellService
+import groot.shell.ShellService
 import java.net.http.HttpClient
 
 object MihomoModule extends GrootModule[(ShellService, HttpClient), MihomoService], Configured["mihomo", MihomoConfig]:

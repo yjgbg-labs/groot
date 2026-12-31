@@ -8,7 +8,7 @@ import framework.validation.Contracts
 import groot.{Configured, GrootModule}
 import groot.adb.AdbService
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 import groot.gamescope.GamescopeService
 import groot.mpv.{MpvPlaylistStep, MpvService}
 import groot.sway.SwayService

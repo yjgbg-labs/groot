@@ -1,12 +1,12 @@
-package groot.core.kv
+package groot.kv
 
 import groot.kv.{KvModule}
 
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.core.graaljs.GraalTestSupport.*
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalTestSupport.*
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8
@@ -158,7 +158,7 @@ class KvSuite extends CatsEffectSuite:
     temporary.use { home =>
       def run(source: String, expected: String = "succeeded"): IO[Unit] = KvService.resource(home.resolve("kv")).use { service =>
         val sdk = GraalCommandSdk(httpApp { KvModule.routes(service) })
-        GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => for
+        GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => for
           task <- manager.submit(JavaScript.source(source), "1s", "10s")
           done <- manager.await(task.id)
         yield assertEquals(done.state, expected, done.error.toString) }

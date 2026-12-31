@@ -1,11 +1,11 @@
-package groot.core.shell
+package groot.shell
 
 import cats.effect.{Deferred, IO, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.{Contracts, Validator}
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}

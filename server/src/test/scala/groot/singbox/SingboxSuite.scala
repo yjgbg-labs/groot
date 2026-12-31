@@ -5,9 +5,9 @@ import framework.rpc.PlainText
 import framework.rpcDsl.*
 import fs2.Stream
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
-import groot.core.kv.{KvConfig, KvService}
-import groot.core.shell.{ShellConfig, ShellEnvironment, ShellKind, ShellRequest, ShellResult, ShellService}
+import groot.graaljs.GraalCommandSdk
+import groot.kv.{KvConfig, KvService}
+import groot.shell.{ShellConfig, ShellEnvironment, ShellKind, ShellRequest, ShellResult, ShellService}
 import io.circe.Json
 import io.circe.parser.parse
 import io.swagger.v3.parser.OpenAPIV3Parser

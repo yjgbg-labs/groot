@@ -1,4 +1,4 @@
-package groot.core.kv
+package groot.kv
 
 import framework.model.JsonModel
 import framework.validation.{Validator, contract}

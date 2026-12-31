@@ -2,7 +2,7 @@ package groot.schedule
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path, StandardOpenOption}
 

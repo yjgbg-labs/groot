@@ -4,9 +4,9 @@ import cats.effect.{Deferred, IO}
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
-import groot.core.graaljs.GraalTestSupport.*
-import groot.core.kv.KvService
+import groot.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
+import groot.graaljs.GraalTestSupport.*
+import groot.kv.KvService
 import java.net.Socket
 import java.nio.charset.StandardCharsets.UTF_8
 import munit.CatsEffectSuite

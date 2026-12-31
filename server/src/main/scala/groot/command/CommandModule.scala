@@ -6,8 +6,8 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, DynamicOverlayRegistry, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.graaljs.GraalManager
-import groot.core.kv.KvService
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
 object CommandModule
     extends GrootModule[(KvService, GraalManager, DynamicOverlayRegistry), CommandService],

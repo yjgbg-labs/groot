@@ -6,8 +6,8 @@ import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.Contracts
 import groot.BlockingStreamPool
-import groot.core.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
-import groot.core.kv.KvService
+import groot.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
+import groot.kv.KvService
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.InputStream

@@ -1,4 +1,4 @@
-package groot.core.graaljs
+package groot.graaljs
 
 import framework.model.JsonModel
 import framework.validation.*

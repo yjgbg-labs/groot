@@ -7,7 +7,7 @@ import framework.rpcDsl.*
 import framework.validation.Validator
 import fs2.{Pipe, Stream}
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
 import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
@@ -102,7 +102,7 @@ class OkxSuite extends CatsEffectSuite:
 
   test("OpenAPI contract validates cleanly; unsupported withdrawal/profile.use endpoints are absent and explicit profile is required") {
     temporary.use { root =>
-      OkxService.resource(groot.core.kv.KvService.forHome(root)).use { svc =>
+      OkxService.resource(groot.kv.KvService.forHome(root)).use { svc =>
         val app = httpApp {
           openapi {
             endpoint("/openapi.json")
@@ -307,7 +307,7 @@ class OkxSuite extends CatsEffectSuite:
       _ <- (temporary, serveMockOkx(restHandler, wsNoop)).tupled.use { (root, port) =>
         for
           cfgRef <- Ref.of[IO, OkxConfig](OkxConfig(apiBase = s"http://127.0.0.1:$port"))
-          _ <- OkxService.resource(groot.core.kv.KvService.forHome(root), cfgRef.get).use { svc =>
+          _ <- OkxService.resource(groot.kv.KvService.forHome(root), cfgRef.get).use { svc =>
             for
               ticker <- svc.marketTicker("btc-usdt")
               _ = assertEquals(ticker.instId, "BTC-USDT")
@@ -439,8 +439,8 @@ class OkxSuite extends CatsEffectSuite:
         for
           sdkDeferred <- Deferred[IO, GraalCommandSdk]
           _ <- (
-            OkxService.resource(groot.core.kv.KvService.forHome(root), IO.pure(cfg)),
-            GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get, config = fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
+            OkxService.resource(groot.kv.KvService.forHome(root), IO.pure(cfg)),
+            GraalManager.resource(root.resolve("graaljs"), commands = sdkDeferred.get, config = fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
           ).tupled.use { (svc, graal) =>
             val app = httpApp {
               OkxModule.routes(svc)
@@ -563,7 +563,7 @@ class OkxSuite extends CatsEffectSuite:
            |    }
            |  ]
            |}""".stripMargin
-      val kv = groot.core.kv.KvService.forHome(root)
+      val kv = groot.kv.KvService.forHome(root)
       for
         _ <- kv.set(OkxService.StateKey, legacyJson)
         cfg = OkxConfig(apiBase = s"http://127.0.0.1:$port")

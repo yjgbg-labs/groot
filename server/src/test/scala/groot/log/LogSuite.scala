@@ -4,7 +4,7 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import framework.rpcDsl.*
 import framework.runtime.{LogConfig, LogLevel}
 import fs2.concurrent.Signal
-import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager, GraalTestSupport, JavaScript}
+import groot.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager, GraalTestSupport, JavaScript}
 import groot.graaljs.GraalJsModule
 import io.circe.Json
 import java.io.{ByteArrayOutputStream, PrintStream}

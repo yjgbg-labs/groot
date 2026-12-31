@@ -9,7 +9,7 @@ import framework.validation.Validator
 import fs2.Stream
 import fs2.concurrent.{Signal, SignallingRef}
 import groot.core.config.{ConfigRegistry, ConfigSection}
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference

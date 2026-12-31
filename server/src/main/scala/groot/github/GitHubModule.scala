@@ -7,7 +7,7 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 import io.circe.Json
 import java.net.http.HttpClient
 

@@ -3,8 +3,8 @@ package groot.cast
 import cats.effect.{IO, Resource}
 import framework.rpcDsl.*
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
-import groot.core.kv.{KvConfig, KvService}
+import groot.graaljs.GraalCommandSdk
+import groot.kv.{KvConfig, KvService}
 import groot.mpv.*
 import io.circe.Json
 import io.circe.parser.parse

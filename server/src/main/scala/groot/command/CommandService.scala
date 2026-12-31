@@ -7,8 +7,8 @@ import framework.http.ErrorBody
 import framework.runtime.{DynamicCommandEndpoint, DynamicQueryParam}
 import fs2.concurrent.Signal
 import groot.DynamicOverlayRegistry
-import groot.core.graaljs.{GraalManager, JavaScript, TaskError}
-import groot.core.kv.KvService
+import groot.graaljs.{GraalManager, JavaScript, TaskError}
+import groot.kv.KvService
 import io.circe.{Json, JsonObject}
 import io.circe.parser.parse as parseJson
 import java.nio.charset.StandardCharsets.UTF_8

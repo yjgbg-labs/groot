@@ -1,4 +1,4 @@
-package groot.core.shell
+package groot.shell
 
 import framework.model.JsonModel
 import framework.validation.*

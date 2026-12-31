@@ -6,7 +6,6 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.*
 import java.io.IOException
 import java.nio.file.InvalidPathException
 

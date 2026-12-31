@@ -6,8 +6,8 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import framework.model.JsonModel
 import framework.rpcDsl.*
 import framework.validation.Validator
-import groot.core.graaljs.GraalCommandSdk
-import groot.core.kv.KvService
+import groot.graaljs.GraalCommandSdk
+import groot.kv.KvService
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.io.ByteArrayOutputStream

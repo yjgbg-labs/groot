@@ -11,8 +11,8 @@ import fs2.concurrent.Signal
 import groot.DynamicOverlayRegistry
 import groot.bilibili.{BilibiliSearchItem, BilibiliSearchKind, BilibiliSearchOrder, BilibiliSearchResult, BilibiliSeasonEpisode, BilibiliVideo, BilibiliVideoPage}
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalJsConfig, GraalManager, JavaScript}
-import groot.core.kv.KvService
+import groot.graaljs.{GraalJsConfig, GraalManager, JavaScript}
+import groot.kv.KvService
 import groot.decide.{DecideChoiceRequest, DecideChoiceResult, DecideOptionScore}
 import groot.mpv.{MpvInstanceStatus, MpvLoopMode, MpvPlayRequest, MpvValidation}
 import groot.mgtv.{MgtvEpisode, MgtvResolvedStream, MgtvSearchItem, MgtvSearchResult, MgtvStreamResult, MgtvVideo, MgtvVideoQuality}

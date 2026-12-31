@@ -13,7 +13,7 @@ import groot.fs.{FsConfig, FsLimit, FsModule, FsService, WriteResult}
 import groot.fxtwitter.FxTwitterModule
 import groot.graaljs.GraalJsModule
 import groot.http.HttpModule
-import groot.core.kv.KvService
+import groot.kv.KvService
 import groot.kv.KvModule
 import groot.notify.NotifyModule
 import groot.sqlite.SqliteModule

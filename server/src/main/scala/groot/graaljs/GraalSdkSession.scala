@@ -1,4 +1,4 @@
-package groot.core.graaljs
+package groot.graaljs
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher

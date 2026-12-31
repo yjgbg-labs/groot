@@ -1,4 +1,4 @@
-package groot.core.graaljs
+package groot.graaljs
 
 import java.net.URI
 import org.graalvm.polyglot.Source

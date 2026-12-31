@@ -5,7 +5,7 @@ import com.comcast.ip4s.*
 import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
 import groot.graaljs.GraalJsModule
 import io.circe.{Json, JsonObject}
 import io.circe.parser.parse
@@ -442,7 +442,7 @@ class KubeSuite extends CatsEffectSuite:
       cfg = KubeConfig(kubeconfig = kc.toString)
       svc <- KubeService.resource(IO.pure(cfg))
       sdkDeferred <- Resource.eval(Deferred[IO, GraalCommandSdk])
-      graal <- GraalManager.resource(dir.resolve("graal"), sdkDeferred.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig()))
+      graal <- GraalManager.resource(dir.resolve("graal"), sdkDeferred.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig()))
     yield (svc, sdkDeferred, graal)).use { case (svc, sdkDeferred, graal) =>
       val app = httpApp {
         openapi {

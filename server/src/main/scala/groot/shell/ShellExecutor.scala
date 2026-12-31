@@ -1,4 +1,4 @@
-package groot.core.shell
+package groot.shell
 
 import cats.effect.{IO, Resource}
 import cats.effect.kernel.Resource.ExitCase

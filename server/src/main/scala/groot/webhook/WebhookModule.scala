@@ -7,8 +7,8 @@ import framework.rpcDsl.*
 import framework.validation.Contracts
 import groot.{Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.graaljs.GraalManager
-import groot.core.kv.KvService
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
 object WebhookModule extends GrootModule[(KvService, GraalManager), WebhookService], Configured["webhook", WebhookConfig]:
   override def service(in: (KvService, GraalManager)): ConfigRegistry ?=> Resource[IO, WebhookService] =

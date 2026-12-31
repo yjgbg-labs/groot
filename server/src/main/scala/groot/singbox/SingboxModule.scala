@@ -6,8 +6,8 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
-import groot.core.shell.ShellService
+import groot.kv.KvService
+import groot.shell.ShellService
 import java.net.http.HttpClient
 
 object SingboxModule extends GrootModule[(ShellService, KvService, HttpClient), SingboxService], Configured["singbox", SingboxConfig]:

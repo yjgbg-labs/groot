@@ -7,7 +7,6 @@ import framework.rpcDsl.*
 import framework.validation.Contracts
 import groot.{Configured, DynamicOverlayRegistry, GrootHome, GrootModule}
 import groot.core.config.{ApplicationConfig, ConfigRegistry}
-import groot.core.graaljs.*
 
 object GraalJsModule
     extends GrootModule[(GrootHome, DynamicOverlayRegistry), GraalManager],

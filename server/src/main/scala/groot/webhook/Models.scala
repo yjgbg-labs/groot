@@ -2,7 +2,7 @@ package groot.webhook
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.core.graaljs.TaskError
+import groot.graaljs.TaskError
 
 final case class WebhookConfig(
     enabled: Boolean = true,

@@ -6,7 +6,7 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 
 object WidgetModule extends GrootModule[(GrootHome, KvService), WidgetService], Configured["widget", WidgetConfig]:
   override def service(in: (GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, WidgetService] =

@@ -7,7 +7,7 @@ import framework.model.JsonModel
 import framework.validation.{Contracts, Validator}
 import fs2.Stream
 import fs2.concurrent.SignallingRef
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import scala.concurrent.duration.*

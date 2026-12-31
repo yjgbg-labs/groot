@@ -7,8 +7,7 @@ import framework.rpcDsl.*
 import framework.validation.Contracts
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
-import groot.core.shell.*
+import groot.kv.KvService
 
 object ShellModule extends GrootModule[(GrootHome, KvService), ShellService], Configured["shell", ShellConfig]:
   override def service(in: (GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, ShellService] =

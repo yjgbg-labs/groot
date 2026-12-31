@@ -6,7 +6,7 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 import org.sqlite.SQLiteException
 
 object SqliteModule extends GrootModule[(GrootHome, KvService), SqliteService], Configured["sqlite", SqliteConfig]:

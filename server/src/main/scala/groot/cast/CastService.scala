@@ -6,7 +6,7 @@ import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.Contracts
 import groot.adb.{AdbService, ExecRequest, ScreenAction, ScreenRequest}
-import groot.core.kv.KvService
+import groot.kv.KvService
 import groot.gamescope.{GamescopeService, GamescopeSignalAction}
 import groot.mpv.*
 import groot.sway.{PresentMode, SwayService}

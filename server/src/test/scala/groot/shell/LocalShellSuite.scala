@@ -1,12 +1,12 @@
-package groot.core.shell
+package groot.shell
 
 import groot.shell.{ShellModule}
 
 import cats.effect.IO
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.core.graaljs.GraalTestSupport.*
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalTestSupport.*
 import io.circe.Json
 import java.nio.file.{Files, Path}
 import munit.CatsEffectSuite
@@ -110,7 +110,7 @@ class LocalShellSuite extends CatsEffectSuite:
   }
 
   test("real GraalJS SDK returns results and cancels subprocesses on task timeout and explicit cancellation") {
-    registered.use { (_, sdk) => temporary.use { home => GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
+    registered.use { (_, sdk) => temporary.use { home => GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
       for
         ok <- manager.submit(JavaScript.source("const r=(await tools.shell.execute({env:'local',script:\"printf 'sdk'; exit 9\"})).body; if(r.exitCode!==9||r.stdout!=='sdk')throw Error(JSON.stringify(r)); return r.stdout;"), "1s", "10s")
         done <- manager.await(ok.id)

@@ -1,4 +1,4 @@
-package groot.core.kv
+package groot.kv
 
 import cats.effect.{IO, Resource}
 import framework.model.JsonModel

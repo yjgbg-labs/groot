@@ -1,4 +1,4 @@
-package groot.core.shell
+package groot.shell
 
 import java.nio.charset.StandardCharsets.{UTF_8, UTF_16LE}
 import java.util.Base64

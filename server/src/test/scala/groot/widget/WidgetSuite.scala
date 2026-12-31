@@ -3,7 +3,7 @@ package groot.widget
 import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
@@ -43,7 +43,7 @@ class WidgetSuite extends CatsEffectSuite:
         yield current }
         _ = assertEquals(after.revision, "3")
         _ = assertEquals(after.items.map(_.key), Vector("z"))
-        _ <- groot.core.kv.KvService.forHome(home).set(
+        _ <- groot.kv.KvService.forHome(home).set(
           WidgetService.StateKey,
           """{"revision":9,"items":[{"key":"legacy","label":"旧数据","value":"OK","color":"green","order":1,"updatedAt":"2026-12-25T00:00:00Z"}],"settings":{"x":100,"y":200,"width":440,"topMost":true,"opacity":1.0,"fontSize":15,"rowHeight":40}}"""
         )

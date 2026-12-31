@@ -1,12 +1,12 @@
-package groot.core.shell
+package groot.shell
 
 import groot.shell.{ShellModule}
 
 import cats.effect.IO
 import cats.syntax.all.*
 import framework.rpcDsl.*
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
-import groot.core.graaljs.GraalTestSupport.*
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.GraalTestSupport.*
 import io.circe.Json
 import java.nio.file.Files
 import munit.CatsEffectSuite
@@ -30,7 +30,7 @@ class ShellSuite extends CatsEffectSuite:
             _ = assertEquals(duplicate.hcursor.get[Int]("status"), Right(409))
             missing <- sdk.call("shell.execute", JsonModel[ShellRequest].encoder(ShellRequest("missing", "exit 0")))
             _ = assertEquals(missing.hcursor.get[Int]("status"), Right(404))
-            _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager => for
+            _ <- GraalManager.resource(home.resolve("tasks"), IO.pure(sdk), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => for
               task <- manager.submit(JavaScript.source("""
                 const r = (await tools.shell.execute({env:'custom',script:"printf 'named'; exit 7"})).body;
                 if (r.stdout !== 'named' || r.exitCode !== 7) throw Error(JSON.stringify(r));
@@ -87,7 +87,7 @@ class ShellSuite extends CatsEffectSuite:
       _ <- ShellService.resource(home, Vector.empty).use { _ =>
         ShellService.resource(home, Vector.empty).use(_ => IO.unit).attempt.map(result => assert(result.isLeft))
       }
-      kv = groot.core.kv.KvService.forHome(home)
+      kv = groot.kv.KvService.forHome(home)
       corrupt = "{broken registry"
       _ <- kv.set(ShellService.RegistryKey, corrupt)
       failed <- ShellService.resource(home, Vector(ShellEnvironment("local"))).use(_ => IO.unit).attempt

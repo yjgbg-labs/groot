@@ -6,7 +6,7 @@ import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
 import groot.{Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.net.http.HttpClient
 
 object OkxModule extends GrootModule[(KvService, HttpClient), OkxService], Configured["okx", OkxConfig]:

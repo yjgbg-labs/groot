@@ -3,7 +3,7 @@ package groot.github
 import cats.effect.{Deferred, IO, Ref, Resource}
 import com.comcast.ip4s.*
 import framework.rpcDsl.*
-import groot.core.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
+import groot.graaljs.{GraalCommandSdk, GraalManager, JavaScript}
 import groot.graaljs.GraalJsModule
 import io.circe.Json
 import io.circe.parser.parse
@@ -76,7 +76,7 @@ class GitHubSuite extends CatsEffectSuite:
             case _ => IO.pure(jsonResp(Status.Unauthorized, """{"message":"Bad credentials"}"""))
         }
         serve(mock).use { uri =>
-          val kv = groot.core.kv.KvService.forHome(home)
+          val kv = groot.kv.KvService.forHome(home)
           for
             _ <- GitHubService.resource(kv, apiBase = uri, oauthBase = uri).use { svc =>
               for
@@ -121,8 +121,8 @@ class GitHubSuite extends CatsEffectSuite:
                 Files.writeString(repoDir.resolve(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/yjgbg-labs/groot.git\n", UTF_8)
               }
               commands <- Deferred[IO, GraalCommandSdk]
-              _ <- GitHubService.resource(groot.core.kv.KvService.forHome(root.resolve("groot-home")), apiBase = apiUri, oauthBase = apiUri).use { ghSvc =>
-                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.core.graaljs.GraalJsConfig())).use { manager =>
+              _ <- GitHubService.resource(groot.kv.KvService.forHome(root.resolve("groot-home")), apiBase = apiUri, oauthBase = apiUri).use { ghSvc =>
+                GraalManager.resource(root.resolve("graal"), commands.get, fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
                   val app = httpApp { GraalJsModule.routes(manager); GitHubModule.routes(ghSvc) }
                   for
                     _ <- commands.complete(GraalCommandSdk(app))

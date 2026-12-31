@@ -7,8 +7,8 @@ import framework.rpcDsl.*
 import framework.validation.Contracts
 import groot.{Configured, GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.graaljs.GraalManager
-import groot.core.kv.KvService
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 import java.net.http.HttpClient
 
 object NotifyModule

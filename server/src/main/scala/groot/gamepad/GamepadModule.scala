@@ -7,8 +7,8 @@ import framework.rpcDsl.*
 import framework.validation.Contracts
 import groot.{BlockingStreamPool, Configured, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.graaljs.GraalManager
-import groot.core.kv.KvService
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
 object GamepadModule
     extends GrootModule[(KvService, GraalManager, BlockingStreamPool), GamepadService],

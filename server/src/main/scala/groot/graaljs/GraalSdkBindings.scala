@@ -1,4 +1,4 @@
-package groot.core.graaljs
+package groot.graaljs
 
 import java.util.HashMap as JavaHashMap
 import java.util.Map as JavaMap

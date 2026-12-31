@@ -6,8 +6,8 @@ import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import groot.{GrootHome, GrootModule}
 import groot.core.config.ConfigRegistry
-import groot.core.graaljs.GraalManager
-import groot.core.kv.KvService
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
 object ScheduleModule extends GrootModule[(GraalManager, GrootHome, KvService), Scheduler]:
   override def service(in: (GraalManager, GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, Scheduler] =

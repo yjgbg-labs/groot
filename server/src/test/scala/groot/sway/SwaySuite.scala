@@ -4,7 +4,7 @@ import cats.effect.{IO, Resource}
 import framework.model.JsonModel
 import framework.rpcDsl.*
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.net.{StandardProtocolFamily, UnixDomainSocketAddress}
 import java.nio.{ByteBuffer, ByteOrder}
