@@ -11,36 +11,48 @@ import java.util.Locale
 import java.util.regex.Pattern
 import org.http4s.Uri
 
-/** Parses Groot's extended sing-box source JSON (`subscriptions`, `refreshInterval`, `groups` + base sing-box fields),
-  * renders standard sing-box JSON configurations, edits static `hosts` DNS servers, and extracts Clash API endpoints.
+/** Parses Groot's extended sing-box source JSON (`subscriptions`, `refreshInterval`, and `use`/`filter`/`exclude`
+  * selectors on `selector`/`urltest` entries inside root `outbounds`), renders standard sing-box JSON configurations,
+  * edits static `hosts` DNS servers, and extracts Clash API endpoints.
   */
 object SingboxRenderer:
 
   val MaxRenderedBytes: Int = 60 * 1024
-  private val GrootMetaKeys = Set("refreshInterval", "subscriptions", "groups")
+  private val GrootMetaKeys = Set("refreshInterval", "subscriptions")
+  private val OutboundExtensionKeys = Set("use", "filter", "exclude")
+  private val GroupOutboundTypes = Set("selector", "urltest")
   private val HostNamePattern = "^\\*?(\\.[A-Za-z0-9_-]+)+$|^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$".r
   private val PrettyPrinter = Printer.spaces2.copy(dropNullValues = true)
   private val CompactPrinter = Printer.noSpaces.copy(dropNullValues = true)
 
-  final case class ParsedGroupSpec(
-      tag: String,
-      groupType: String,
-      staticOutbounds: Vector[String],
-      useSubscriptions: Vector[String],
-      filter: Option[Pattern],
-      exclude: Option[Pattern],
-      defaultTag: Option[String],
-      url: Option[String],
-      interval: Option[String],
-      tolerance: Option[Int],
-      interruptExistConnections: Option[Boolean],
-      fallbackTag: Option[String]
-  )
+  sealed trait ParsedOutboundEntry:
+    def tag: String
+    def outboundType: String
+
+  object ParsedOutboundEntry:
+    final case class StaticOutbound(
+        tag: String,
+        outboundType: String,
+        raw: Json
+    ) extends ParsedOutboundEntry
+
+    final case class GroupOutbound(
+        tag: String,
+        outboundType: String,
+        rawObj: JsonObject,
+        staticOutbounds: Vector[String],
+        useSubscriptions: Vector[String],
+        filter: Option[Pattern],
+        exclude: Option[Pattern],
+        defaultTag: Option[String]
+    ) extends ParsedOutboundEntry:
+      def hasSubscriptionSelector: Boolean =
+        useSubscriptions.nonEmpty || filter.nonEmpty || exclude.nonEmpty
 
   final case class ParsedSource(
       refreshInterval: Option[String],
       subscriptions: Vector[SubscriptionSpec],
-      groups: Vector[ParsedGroupSpec],
+      outbounds: Vector[ParsedOutboundEntry],
       baseObject: JsonObject,
       rawJson: Json
   )
@@ -56,14 +68,6 @@ object SingboxRenderer:
     Json.obj(
       "refreshInterval" -> Json.fromString("1h"),
       "subscriptions" -> Json.arr(),
-      "groups" -> Json.arr(
-        Json.obj(
-          "tag" -> Json.fromString("SELECT"),
-          "type" -> Json.fromString("selector"),
-          "outbounds" -> Json.arr(Json.fromString("DIRECT")),
-          "default" -> Json.fromString("DIRECT")
-        )
-      ),
       "log" -> Json.obj(
         "level" -> Json.fromString("info"),
         "timestamp" -> Json.True
@@ -95,6 +99,12 @@ object SingboxRenderer:
         )
       ),
       "outbounds" -> Json.arr(
+        Json.obj(
+          "type" -> Json.fromString("selector"),
+          "tag" -> Json.fromString("SELECT"),
+          "outbounds" -> Json.arr(Json.fromString("DIRECT")),
+          "default" -> Json.fromString("DIRECT")
+        ),
         Json.obj(
           "type" -> Json.fromString("direct"),
           "tag" -> Json.fromString("DIRECT")
@@ -134,6 +144,14 @@ object SingboxRenderer:
         Left(SingboxFailure("invalid_singbox", "Sing-box source configuration root must be a JSON object"))
       case Some(obj) =>
         for
+          _ <- Either.cond(
+            !obj.contains("groups"),
+            (),
+            SingboxFailure(
+              "invalid_singbox",
+              "Top-level 'groups' is not supported; configure selector/urltest entries directly inside root 'outbounds' with 'use', 'filter' or 'exclude'"
+            )
+          )
           refreshOpt <- decodeRefreshInterval(obj("refreshInterval"))
           subs <- decodeSubscriptions(obj("subscriptions"))
           subNames = subs.map(_.name)
@@ -142,9 +160,9 @@ object SingboxRenderer:
             (),
             SingboxFailure("invalid_singbox", s"Duplicate subscription names: ${subNames.diff(subNames.distinct).distinct.mkString(", ")}")
           )
-          groups <- decodeGroups(obj("groups"), subNames.toSet)
+          outbounds <- decodeOutbounds(obj("outbounds"), subNames.toSet)
           baseObj = JsonObject.fromIterable(obj.toIterable.filterNot((k, _) => GrootMetaKeys.contains(k)))
-        yield ParsedSource(refreshOpt, subs, groups, baseObj, json)
+        yield ParsedSource(refreshOpt, subs, outbounds, baseObj, json)
 
   private def decodeRefreshInterval(field: Option[Json]): Either[SingboxFailure, Option[String]] =
     field.filterNot(_.isNull) match
@@ -172,104 +190,83 @@ object SingboxRenderer:
                   SubscriptionParser.compileOptRegex(s"subscriptions[${spec.name}].exclude", spec.exclude).as(spec)
                 }
 
-  private def decodeGroups(field: Option[Json], knownSubs: Set[String]): Either[SingboxFailure, Vector[ParsedGroupSpec]] =
+  private def decodeOutbounds(field: Option[Json], knownSubs: Set[String]): Either[SingboxFailure, Vector[ParsedOutboundEntry]] =
     field.filterNot(_.isNull) match
       case None => Right(Vector.empty)
       case Some(v) =>
-        v.as[Vector[Json]].left.map(e => SingboxFailure("invalid_singbox", s"'groups' must be an array: ${e.message}")).flatMap { arr =>
+        v.as[Vector[Json]].left.map(e => SingboxFailure("invalid_singbox", s"'outbounds' must be an array: ${e.message}")).flatMap { arr =>
           for
-            parsed <- arr.zipWithIndex.traverse { (item, idx) => decodeOneGroup(item, idx, knownSubs) }
+            parsed <- arr.zipWithIndex.traverse { (item, idx) => decodeOneOutbound(item, idx, knownSubs) }
             tags = parsed.map(_.tag)
             _ <- Either.cond(
               tags.distinct.size == tags.size,
               (),
-              SingboxFailure("invalid_singbox", s"Duplicate group tags: ${tags.diff(tags.distinct).distinct.mkString(", ")}")
+              SingboxFailure("invalid_singbox", s"Duplicate outbound tags: ${tags.diff(tags.distinct).distinct.mkString(", ")}")
             )
           yield parsed
         }
 
-  private def decodeOneGroup(item: Json, idx: Int, knownSubs: Set[String]): Either[SingboxFailure, ParsedGroupSpec] =
+  private def decodeOneOutbound(item: Json, idx: Int, knownSubs: Set[String]): Either[SingboxFailure, ParsedOutboundEntry] =
     val c = item.hcursor
-    val prefix = s"groups[$idx]"
+    val prefix = s"outbounds[$idx]"
     for
-      _ <- Either.cond(item.isObject, (), SingboxFailure("invalid_singbox", s"$prefix must be an object"))
-      tag <- c.get[String]("tag").orElse(c.get[String]("name")).left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.tag is required"))
+      rawObj <- item.asObject.toRight(SingboxFailure("invalid_singbox", s"$prefix must be an object"))
+      tag <- c.get[String]("tag").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.tag is required"))
       cleanTag = tag.trim
       _ <- Either.cond(Contracts.nonBlank(cleanTag), (), SingboxFailure("invalid_singbox", s"$prefix.tag must not be blank"))
-      rawType <- c.get[Option[String]]("type").orElse(c.get[Option[String]]("kind"))
-        .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.type must be a string"))
-      groupType = rawType.map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty).getOrElse("selector")
-      _ <- Either.cond(
-        groupType == "selector" || groupType == "urltest",
-        (),
-        SingboxFailure("invalid_singbox", s"$prefix.type must be 'selector' or 'urltest' (got '$groupType')")
-      )
-      staticOut <- c.get[Option[Vector[String]]]("outbounds").orElse(c.get[Option[Vector[String]]]("proxies"))
-        .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.outbounds must be an array of strings"))
-        .map(_.getOrElse(Vector.empty).map(_.trim).filter(_.nonEmpty))
-      useSubs <- c.get[Option[Vector[String]]]("use")
-        .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.use must be an array of subscription names"))
-        .map(_.getOrElse(Vector.empty).map(_.trim).filter(_.nonEmpty))
-      unknownSub = useSubs.find(u => !knownSubs.contains(u))
-      _ <- Either.cond(
-        unknownSub.isEmpty,
-        (),
-        SingboxFailure("invalid_singbox", s"$prefix.use references unknown subscription '${unknownSub.get}'")
-      )
-      rawFilter <- c.get[Option[String]]("filter").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.filter must be a string"))
-      filterPat <- SubscriptionParser.compileOptRegex(s"$prefix.filter", rawFilter)
-      rawExclude <- c.get[Option[String]]("exclude").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.exclude must be a string"))
-      excludePat <- SubscriptionParser.compileOptRegex(s"$prefix.exclude", rawExclude)
-      defaultTag <- c.get[Option[String]]("default").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.default must be a string"))
-      urlOpt <- c.get[Option[String]]("url").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.url must be a string"))
-      _ <- Either.cond(
-        urlOpt.map(_.trim).filter(_.nonEmpty).forall(Contracts.isHttpUrl),
-        (),
-        SingboxFailure("invalid_singbox", s"$prefix.url must be an absolute http(s) URL")
-      )
-      intervalOpt <- c.get[Option[String]]("interval").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.interval must be a duration string"))
-      _ <- Either.cond(
-        intervalOpt.map(_.trim).filter(_.nonEmpty).forall(Contracts.isDuration),
-        (),
-        SingboxFailure("invalid_singbox", s"$prefix.interval must be a positive duration such as '300s' or '5m'")
-      )
-      toleranceOpt <- c.get[Option[Int]]("tolerance").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.tolerance must be an integer"))
-      _ <- Either.cond(
-        toleranceOpt.forall(v => v >= 0 && v <= 60000),
-        (),
-        SingboxFailure("invalid_singbox", s"$prefix.tolerance must be between 0 and 60000")
-      )
-      interruptOpt <- c.get[Option[Boolean]]("interrupt_exist_connections").orElse(c.get[Option[Boolean]]("interruptExistConnections"))
-        .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.interrupt_exist_connections must be a boolean"))
-      fallbackOpt <- c.get[Option[String]]("fallbackTag").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.fallbackTag must be a string"))
-    yield ParsedGroupSpec(
-      tag = cleanTag,
-      groupType = groupType,
-      staticOutbounds = staticOut,
-      useSubscriptions = useSubs,
-      filter = filterPat,
-      exclude = excludePat,
-      defaultTag = defaultTag.map(_.trim).filter(_.nonEmpty),
-      url = urlOpt.map(_.trim).filter(_.nonEmpty),
-      interval = intervalOpt.map(_.trim).filter(_.nonEmpty),
-      tolerance = toleranceOpt,
-      interruptExistConnections = interruptOpt,
-      fallbackTag = fallbackOpt.map(_.trim).filter(_.nonEmpty)
-    )
+      rawType <- c.get[String]("type").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.type is required"))
+      outboundType = rawType.trim.toLowerCase(Locale.ROOT)
+      _ <- Either.cond(Contracts.nonBlank(outboundType), (), SingboxFailure("invalid_singbox", s"$prefix.type must not be blank"))
+      hasExtFields = OutboundExtensionKeys.exists(k => rawObj(k).exists(!_.isNull))
+      entry <-
+        if GroupOutboundTypes.contains(outboundType) then
+          for
+            staticOut <- c.get[Option[Vector[String]]]("outbounds")
+              .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.outbounds must be an array of strings"))
+              .map(_.getOrElse(Vector.empty).map(_.trim).filter(_.nonEmpty))
+            useSubs <- c.get[Option[Vector[String]]]("use")
+              .left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.use must be an array of subscription names"))
+              .map(_.getOrElse(Vector.empty).map(_.trim).filter(_.nonEmpty))
+            unknownSub = useSubs.find(u => !knownSubs.contains(u))
+            _ <- Either.cond(
+              unknownSub.isEmpty,
+              (),
+              SingboxFailure("invalid_singbox", s"$prefix ('$cleanTag').use references unknown subscription '${unknownSub.get}'")
+            )
+            rawFilter <- c.get[Option[String]]("filter").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.filter must be a string"))
+            filterPat <- SubscriptionParser.compileOptRegex(s"$prefix.filter", rawFilter)
+            rawExclude <- c.get[Option[String]]("exclude").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.exclude must be a string"))
+            excludePat <- SubscriptionParser.compileOptRegex(s"$prefix.exclude", rawExclude)
+            defaultTag <- c.get[Option[String]]("default").left.map(_ => SingboxFailure("invalid_singbox", s"$prefix.default must be a string"))
+            _ <- Either.cond(
+              staticOut.nonEmpty || useSubs.nonEmpty || filterPat.nonEmpty || excludePat.nonEmpty,
+              (),
+              SingboxFailure("invalid_singbox", s"$prefix ('$cleanTag') must specify 'outbounds' or subscription selectors ('use'/'filter'/'exclude')")
+            )
+          yield ParsedOutboundEntry.GroupOutbound(
+            tag = cleanTag,
+            outboundType = outboundType,
+            rawObj = rawObj,
+            staticOutbounds = staticOut,
+            useSubscriptions = useSubs,
+            filter = filterPat,
+            exclude = excludePat,
+            defaultTag = defaultTag.map(_.trim).filter(_.nonEmpty)
+          )
+        else if hasExtFields then
+          Left(
+            SingboxFailure(
+              "invalid_singbox",
+              s"$prefix ('$cleanTag', type '$outboundType') cannot use 'use', 'filter' or 'exclude' (only 'selector' and 'urltest' support subscription filtering)"
+            )
+          )
+        else
+          val cleanedStatic = Json.fromJsonObject(JsonObject.fromIterable(rawObj.toIterable.filterNot((k, _) => OutboundExtensionKeys.contains(k))))
+          Right(ParsedOutboundEntry.StaticOutbound(cleanTag, outboundType, cleanedStatic))
+    yield entry
 
   def render(source: ParsedSource, subscriptionNodes: Map[String, Vector[Json]]): Either[SingboxFailure, RenderedConfig] =
-    val staticOutboundsRaw = source.baseObject("outbounds")
-      .flatMap(_.asArray)
-      .getOrElse(Vector.empty)
-      .filter(_.isObject)
-
-    val groupTags = source.groups.map(_.tag).toSet
-    // Drop any static outbound whose tag collides with a managed group tag
-    val staticOutboundsFiltered = staticOutboundsRaw.filterNot { o =>
-      groupTags.contains(SubscriptionParser.tagOf(o))
-    }
-    val existingStaticTags = staticOutboundsFiltered.map(SubscriptionParser.tagOf).filter(_.nonEmpty).toSet
-    val reservedTags = groupTags ++ existingStaticTags
+    val reservedTags = source.outbounds.map(_.tag).toSet
 
     // Deduplicate tags across all active subscriptions in deterministic subscription order
     var runningReserved = reservedTags
@@ -280,68 +277,88 @@ object SingboxRenderer:
       runningReserved ++= deduped.map(SubscriptionParser.tagOf)
       normalizedBySub += (sub.name -> deduped)
     }
-    val subMap = normalizedBySub.result().toMap
-    val allSubNodes = normalizedBySub.result().flatMap(_._2)
+    val subEntries = normalizedBySub.result()
+    val subMap = subEntries.toMap
+    val allSubNodes = subEntries.flatMap(_._2)
+    val subTagSet = allSubNodes.map(SubscriptionParser.tagOf).toSet
+    val referencedSubTags = scala.collection.mutable.HashSet.empty[String]
 
-    val staticOutboundsWithDirect =
-      if existingStaticTags.contains("DIRECT") || groupTags.contains("DIRECT") then staticOutboundsFiltered
-      else staticOutboundsFiltered :+ Json.obj("type" -> Json.fromString("direct"), "tag" -> Json.fromString("DIRECT"))
-    val availableStaticTags = staticOutboundsWithDirect.map(SubscriptionParser.tagOf).toSet
+    val renderedEntriesEither: Either[SingboxFailure, Vector[(Json, Option[(String, Int)])]] =
+      source.outbounds.traverse {
+        case staticEntry: ParsedOutboundEntry.StaticOutbound =>
+          collectReferencedTags(staticEntry.raw, subTagSet, referencedSubTags)
+          Right((staticEntry.raw, None))
 
-    val groupJsonsAndCounts: Either[SingboxFailure, Vector[(Json, (String, Int))]] =
-      source.groups.traverse { spec =>
-        val candidateNodes: Vector[Json] =
-          if spec.useSubscriptions.nonEmpty then
-            spec.useSubscriptions.flatMap(name => subMap.getOrElse(name, Vector.empty))
-          else if spec.filter.nonEmpty || spec.exclude.nonEmpty then
-            allSubNodes
+        case spec: ParsedOutboundEntry.GroupOutbound =>
+          if !spec.hasSubscriptionSelector then
+            spec.staticOutbounds.filter(subTagSet.contains).foreach(referencedSubTags.+=)
+            val cleanObj = JsonObject.fromIterable(spec.rawObj.toIterable.filterNot((k, _) => OutboundExtensionKeys.contains(k)))
+            Right((Json.fromJsonObject(cleanObj), Some(spec.tag -> spec.staticOutbounds.size)))
           else
-            Vector.empty
+            val candidateNodes: Vector[Json] =
+              if spec.useSubscriptions.nonEmpty then
+                spec.useSubscriptions.flatMap(name => subMap.getOrElse(name, Vector.empty))
+              else
+                allSubNodes
 
-        val matchedTags = candidateNodes
-          .map(SubscriptionParser.tagOf)
-          .filter(_.nonEmpty)
-          .filter(tag => spec.filter.forall(_.matcher(tag).find()))
-          .filter(tag => spec.exclude.forall(p => !p.matcher(tag).find()))
+            val matchedTags = candidateNodes
+              .map(SubscriptionParser.tagOf)
+              .filter(_.nonEmpty)
+              .filter(tag => spec.filter.forall(_.matcher(tag).find()))
+              .filter(tag => spec.exclude.forall(p => !p.matcher(tag).find()))
 
-        val combined = (spec.staticOutbounds ++ matchedTags).distinct
-        val resolvedTags: Either[SingboxFailure, Vector[String]] =
-          if combined.nonEmpty then Right(combined)
-          else
-            spec.fallbackTag.filter(fb => availableStaticTags.contains(fb) || groupTags.contains(fb)) match
-              case Some(fb) => Right(Vector(fb))
-              case None =>
-                Left(SingboxFailure("singbox_config_invalid", s"Group '${spec.tag}' matched 0 outbounds after filtering"))
-
-        resolvedTags.map { tags =>
-          val fields = Vector.newBuilder[(String, Json)]
-          fields += ("type" -> Json.fromString(spec.groupType))
-          fields += ("tag" -> Json.fromString(spec.tag))
-          fields += ("outbounds" -> Json.fromValues(tags.map(Json.fromString)))
-          if spec.groupType == "selector" then
-            spec.defaultTag.filter(tags.contains).foreach(d => fields += ("default" -> Json.fromString(d)))
-          else
-            spec.url.foreach(u => fields += ("url" -> Json.fromString(u)))
-            spec.interval.foreach(iv => fields += ("interval" -> Json.fromString(iv)))
-            spec.tolerance.foreach(tol => fields += ("tolerance" -> Json.fromInt(tol)))
-          spec.interruptExistConnections.foreach(iec => fields += ("interrupt_exist_connections" -> Json.fromBoolean(iec)))
-          (Json.fromFields(fields.result()), spec.tag -> tags.size)
-        }
+            val combined = (spec.staticOutbounds ++ matchedTags).distinct
+            if combined.isEmpty then
+              Left(SingboxFailure("singbox_config_invalid", s"Outbound group '${spec.tag}' matched 0 outbounds after filtering"))
+            else
+              combined.filter(subTagSet.contains).foreach(referencedSubTags.+=)
+              val strippedKeys = OutboundExtensionKeys ++ Set("type", "tag", "outbounds", "default")
+              val headFields = Vector.newBuilder[(String, Json)]
+              headFields += ("type" -> Json.fromString(spec.outboundType))
+              headFields += ("tag" -> Json.fromString(spec.tag))
+              headFields += ("outbounds" -> Json.fromValues(combined.map(Json.fromString)))
+              if spec.outboundType == "selector" then
+                spec.defaultTag.filter(combined.contains).foreach { d =>
+                  headFields += ("default" -> Json.fromString(d))
+                }
+              else
+                spec.rawObj("default").foreach { d =>
+                  headFields += ("default" -> d)
+                }
+              val tailFields = spec.rawObj.toVector.filterNot((k, _) => strippedKeys.contains(k))
+              val builtGroup = Json.fromFields(headFields.result() ++ tailFields)
+              collectReferencedTags(builtGroup, subTagSet, referencedSubTags)
+              Right((builtGroup, Some(spec.tag -> combined.size)))
       }
 
-    groupJsonsAndCounts.flatMap { builtGroups =>
-      val combinedOutbounds = builtGroups.map(_._1) ++ staticOutboundsWithDirect ++ allSubNodes
+    renderedEntriesEither.flatMap { renderedEntries =>
+      // Also preserve any subscription node directly referenced by tag in route/dns/other top-level sections
+      collectReferencedTags(Json.fromJsonObject(source.baseObject.remove("outbounds")), subTagSet, referencedSubTags)
+      val usedSubNodes = allSubNodes.filter(n => referencedSubTags.contains(SubscriptionParser.tagOf(n)))
+      val combinedOutbounds = renderedEntries.map(_._1) ++ usedSubNodes
+      val groupCounts = renderedEntries.flatMap(_._2).toMap
       val finalObj = source.baseObject.add("outbounds", Json.fromValues(combinedOutbounds))
       val finalJson = Json.fromJsonObject(finalObj)
       encodeBounded(finalJson).map { encoded =>
         RenderedConfig(
           json = finalJson,
           text = encoded,
-          totalNodes = allSubNodes.size,
-          groupCounts = builtGroups.map(_._2).toMap
+          totalNodes = usedSubNodes.size,
+          groupCounts = groupCounts
         )
       }
     }
+
+  private def collectReferencedTags(json: Json, candidates: Set[String], acc: scala.collection.mutable.Set[String]): Unit =
+    if candidates.nonEmpty then
+      json.fold(
+        jsonNull = (),
+        jsonBoolean = _ => (),
+        jsonNumber = _ => (),
+        jsonString = s => if candidates.contains(s) then acc += s,
+        jsonArray = arr => arr.foreach(collectReferencedTags(_, candidates, acc)),
+        jsonObject = obj => obj.values.foreach(collectReferencedTags(_, candidates, acc))
+      )
 
   def encodeBounded(json: Json): Either[SingboxFailure, String] =
     val pretty = PrettyPrinter.print(json) + "\n"
