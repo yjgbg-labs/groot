@@ -377,34 +377,6 @@ object SingboxRenderer:
         s"$scheme://$host$portSuffix/***"
       case None => "***"
 
-  /** One-time KV upgrade helper: folds legacy top-level `groups` entries into root `outbounds` and removes `groups`.
-    * User-facing `parseSource` / `writeSource` continues to reject top-level `groups`.
-    */
-  private[singbox] def upgradeLegacyGroupsJson(rawText: String): Option[Json] =
-    parse(rawText.stripPrefix("\uFEFF").trim).toOption.flatMap(_.asObject).flatMap { obj =>
-      obj("groups").flatMap(_.asArray).map { legacyGroups =>
-        val groupEntries = legacyGroups.flatMap(_.asObject).map { gObj =>
-          val tagOpt = gObj("tag").orElse(gObj("name")).flatMap(_.asString).map(_.trim).filter(_.nonEmpty)
-          val typeOpt = gObj("type").orElse(gObj("kind")).flatMap(_.asString).map(_.trim.toLowerCase(Locale.ROOT)).filter(_.nonEmpty)
-          val outsOpt = gObj("outbounds").orElse(gObj("proxies"))
-          val dropKeys = Set("type", "kind", "tag", "name", "outbounds", "proxies", "fallbackTag")
-          val head = Vector.newBuilder[(String, Json)]
-          head += ("type" -> Json.fromString(typeOpt.getOrElse("selector")))
-          tagOpt.foreach(t => head += ("tag" -> Json.fromString(t)))
-          outsOpt.filterNot(_.isNull).foreach(o => head += ("outbounds" -> o))
-          val tail = gObj.toVector.filterNot((k, _) => dropKeys.contains(k))
-          Json.fromFields(head.result() ++ tail)
-        }
-        val groupTags = groupEntries.map(SubscriptionParser.tagOf).filter(_.nonEmpty).toSet
-        val existingOuts = obj("outbounds").flatMap(_.asArray).getOrElse(Vector.empty)
-          .filterNot(o => groupTags.contains(SubscriptionParser.tagOf(o)))
-        val cleanedRoot = JsonObject.fromIterable(
-          obj.toIterable.filterNot((k, _) => k == "groups")
-        ).add("outbounds", Json.fromValues(groupEntries ++ existingOuts))
-        Json.fromJsonObject(cleanedRoot)
-      }
-    }
-
   // --- Clash API Endpoint Discovery from sing-box JSON ---
 
   def parseApiEndpoint(

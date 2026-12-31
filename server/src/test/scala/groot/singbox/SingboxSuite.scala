@@ -433,21 +433,6 @@ class SingboxSuite extends CatsEffectSuite:
         |}""".stripMargin
     )
     assert(invalidExtOnDirect.isLeft)
-
-    // Pre-existing KV entry with legacy top-level "groups" upgrades cleanly into root "outbounds"
-    val upgraded = SingboxRenderer.upgradeLegacyGroupsJson(
-      """{
-        |  "subscriptions": [{ "name": "sub-a", "url": "https://subs.example.com/sb.json" }],
-        |  "groups": [
-        |    { "tag": "SELECT", "type": "selector", "outbounds": ["HK-ONLY", "DIRECT"], "default": "HK-ONLY" },
-        |    { "tag": "HK-ONLY", "type": "urltest", "use": ["sub-a"], "filter": "香港" }
-        |  ],
-        |  "outbounds": [{ "type": "direct", "tag": "DIRECT" }]
-        |}""".stripMargin
-    )
-    assert(upgraded.isDefined)
-    assert(upgraded.get.hcursor.downField("groups").focus.isEmpty)
-    assert(SingboxRenderer.parseSourceJson(upgraded.get).isRight)
   }
 
   test("source write, subscription sync, cache fallback on outage, DNS mutation, backup pruning and OpenAPI/SDK contract") {
