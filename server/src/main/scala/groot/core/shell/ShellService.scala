@@ -26,6 +26,8 @@ final class ShellService private (
   private var retired = Set.empty[Entry]
   private var stopping = false
 
+  def currentConfig: IO[ShellConfig] = config
+
   private def serial[A](action: => IO[A]): IO[A] = mutex.lock.surround(IO.uncancelable(_ => IO.defer(action)))
   private def ensureOpen(): Unit = if stopping then throw ShellFailure("invalid_shell", "Shell service is shutting down")
   private def find(name: String): Entry = entries.getOrElse(name, throw ShellFailure("shell_not_found", s"No shell environment named $name"))

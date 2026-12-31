@@ -8,17 +8,15 @@ import framework.runtime.{Application, DynamicCommandEndpoint}
 import framework.validation.Validator
 import fs2.Stream
 import fs2.concurrent.{Signal, SignallingRef}
-import groot.core.config.{ConfigRegistry, ConfigSection, ConfigSnapshot}
-import groot.core.graaljs.{GraalCommandSdk, GraalManager}
-import groot.core.http.JdkHttp
-import groot.core.kv.KvService
-import groot.core.shell.ShellService
-import java.net.http.HttpClient
+import groot.core.config.{ConfigRegistry, ConfigSection}
+import groot.core.graaljs.GraalCommandSdk
+import io.circe.Json
 import java.nio.file.Path
-import java.time.Duration as JDuration
 import java.util.concurrent.atomic.AtomicReference
-import org.http4s.client.Client
-import scala.util.NotGiven
+
+/** Nominal wrapper for `$GROOT_HOME` passed through compile-time module dependency injection. */
+final case class GrootHome(path: Path):
+  def resolve(other: String): Path = path.resolve(other)
 
 /** Live registry bridging dynamic GraalJS-backed OpenAPI commands onto the static compiled `Application`. */
 final class DynamicOverlayRegistry private (
@@ -96,47 +94,43 @@ object DynamicOverlayRegistry:
       None
     )
 
-/** Shared core runtime infrastructure provided to all auto-discovered `GrootModule`s. */
-final case class ServerContext(
-    home: Path,
-    configs: ConfigRegistry,
-    http: HttpClient,
-    kv: KvService,
-    shell: ShellService,
-    graaljs: GraalManager,
-    streams: BlockingStreamPool = BlockingStreamPool.shared,
-    dynamicOverlay: DynamicOverlayRegistry = DynamicOverlayRegistry.createUnsafe()
-):
-  def signal[A](section: ConfigSection[A]): Signal[IO, A] = configs.signal(section)
-  def config[A](section: ConfigSection[A]): IO[A] = configs.get(section)
-  def snapshot: Signal[IO, ConfigSnapshot] = configs.snapshot
-  def http4sClient(requestTimeout: Option[JDuration] = None): Client[IO] =
-    JdkHttp.fromJdkClient(http, requestTimeout)
+/** Type-erased marker parent for `Configured[K, C]` allowing warning-free runtime section collection. */
+sealed trait AnyConfigured:
+  def config: ConfigSection[?]
 
-/** Self-contained command module discovered at compile time under package `groot`.
-  * Pass `(key, default)` or an existing `ConfigSection[Config]` for configured modules,
-  * or set `Config = Unit` (`extends GrootModule[MyService, Unit]`) when no configuration section is needed.
+/** Mixin declaring a module's typed HOCON configuration section `"key"` and providing contextual accessors.
+  * Automatically synthesizes the default `C` instance from `JsonModel[C]` constructor defaults unless `defaultConfig` is overridden.
   */
-abstract class GrootModule[Service, Config] private (
-    private[groot] val configSection: Option[ConfigSection[Config]]
-):
-  def this(section: ConfigSection[Config]) =
-    this(Some(section))
+trait Configured[K <: String & Singleton, C](using
+    keyOf: ValueOf[K],
+    model: JsonModel[C],
+    validator: Validator[C]
+) extends AnyConfigured:
+  protected def defaultConfig: C = Configured.synthesizeDefault(model)
 
-  def this(key: String, default: Config)(using JsonModel[Config], Validator[Config]) =
-    this(Some(ConfigSection(key, default)))
+  override final lazy val config: ConfigSection[C] =
+    ConfigSection(keyOf.value, defaultConfig)
 
-  def this()(using Config =:= Unit) =
-    this(None)
+  protected final def configSignal(using reg: ConfigRegistry): Signal[IO, C] =
+    reg.signal(config)
 
-  final def config(using NotGiven[Config =:= Unit]): ConfigSection[Config] =
-    configSection.get
+  protected final def currentConfig(using reg: ConfigRegistry): IO[C] =
+    reg.get(config)
 
-  def service(ctx: ServerContext, cfg: Signal[IO, Config]): Resource[IO, Service]
-  def routes(svc: Service): CommandsScope ?=> Unit
+object Configured:
+  def synthesizeDefault[C](model: JsonModel[C]): C =
+    model.decoder.decodeJson(Json.obj()) match
+      case Right(value) => value
+      case Left(err) =>
+        throw new IllegalStateException(
+          s"Cannot synthesize default configuration for ${model.typeId} (ensure all config fields define defaults or override defaultConfig): ${err.message}"
+        )
 
-  final def mount(ctx: ServerContext): Resource[IO, CommandsScope ?=> Unit] =
-    val sig: Signal[IO, Config] = configSection match
-      case Some(sec) => ctx.signal(sec)
-      case None      => Signal.constant(().asInstanceOf[Config])
-    service(ctx, sig).map(svc => routes(svc))
+/** Self-contained command module discovered and wired in topological dependency order at compile time.
+  *
+  * @tparam In  Required dependencies: `Unit` (or `EmptyTuple`) for none, a single type `A`, or a tuple `(A, B, ...)`.
+  * @tparam Out Provided service(s): a single type `S`, a tuple `(S1, S2, ...)` whose elements are individually exported, or `Unit`.
+  */
+trait GrootModule[In, Out]:
+  def service(in: In): ConfigRegistry ?=> Resource[IO, Out]
+  def routes(svc: Out): CommandsScope ?=> Unit = ()

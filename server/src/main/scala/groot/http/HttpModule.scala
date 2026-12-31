@@ -3,12 +3,13 @@ package groot.http
 import cats.effect.{IO, Resource}
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import java.net.http.HttpClient
 
-object HttpModule extends GrootModule[HttpService, HttpConfig]("http", HttpConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, HttpConfig]): Resource[IO, HttpService] =
-    HttpService.resource(cfg.get, httpClient = Some(ctx.http))
+object HttpModule extends GrootModule[HttpClient, HttpService], Configured["http", HttpConfig]:
+  override def service(http: HttpClient): ConfigRegistry ?=> Resource[IO, HttpService] =
+    HttpService.resource(currentConfig, httpClient = Some(http))
 
   override def routes(service: HttpService): CommandsScope ?=> Unit = command[HttpResponse]("http") {
     exposeOn(graaljs)

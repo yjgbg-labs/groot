@@ -4,12 +4,12 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 
-object KubeModule extends GrootModule[KubeService, KubeConfig]("kube", KubeConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, KubeConfig]): Resource[IO, KubeService] =
-    KubeService.resource(config = cfg.get)
+object KubeModule extends GrootModule[Unit, KubeService], Configured["kube", KubeConfig]:
+  override def service(in: Unit): ConfigRegistry ?=> Resource[IO, KubeService] =
+    KubeService.resource(config = currentConfig)
 
   override def routes(service: KubeService): CommandsScope ?=> Unit = commands("kube") {
     description("Manage Kubernetes clusters via native REST API, in-process Server-Side Apply app lifecycle (kube.app) and managed port-forwards")

@@ -5,7 +5,6 @@ import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
 import fs2.compression.{Compression, InflateParams}
-import groot.ServerContext
 import groot.core.http.JdkHttp
 import io.circe.{ACursor, HCursor, Json}
 import io.circe.parser.parse
@@ -562,13 +561,6 @@ object BilibiliService:
   private val UrlEpRe = "(?i)/ep(\\d{1,20})(?:[/?#]|$)".r
   private val UrlSsRe = "(?i)/ss(\\d{1,20})(?:[/?#]|$)".r
   private val UrlPageParamRe = "(?:\\?|&)p=(\\d{1,5})(?:[&#]|$)".r
-
-  def liveResource(ctx: ServerContext, config: IO[BilibiliConfig]): Resource[IO, BilibiliService] =
-    resource(
-      grootHome = ctx.home,
-      config = config,
-      httpClient = Some(ctx.http)
-    )
 
   def resource(
       grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,

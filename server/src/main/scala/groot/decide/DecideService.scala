@@ -13,7 +13,6 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, LinkOption, Path, StandardCopyOption}
 import java.util.{Locale, UUID}
-import java.util.concurrent.ConcurrentHashMap
 import org.http4s.{Header, Headers, Method, Request, Response, Uri}
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
@@ -349,11 +348,6 @@ final class DecideService private (
     Headers(base)
 
 object DecideService:
-  private val registry = new ConcurrentHashMap[Path, DecideService]()
-
-  private[groot] def lookup(grootHome: Path): Option[DecideService] =
-    Option(registry.get(grootHome.toAbsolutePath.normalize()))
-
   private val ChoiceSystemPrompt =
     "你是严谨的System-1结构化决策引擎。请通盘横向对比全部候选项，仅输出最符合要求的单个选项代号字符，严禁输出任何思考过程、标点或解释。\n/no_think"
 
@@ -363,26 +357,13 @@ object DecideService:
   def resource(
       grootHome: Path = groot.core.config.ApplicationConfig.defaultHome,
       config: IO[DecideConfig] = IO.pure(DecideConfig()),
-      httpClient: Option[HttpClient] = None,
-      registerGlobal: Boolean = false
+      httpClient: Option[HttpClient] = None
   ): Resource[IO, DecideService] =
     val key = grootHome.toAbsolutePath.normalize()
     for
       jdk <- JdkHttp.sharedOrManaged(httpClient)
       pullGate <- Resource.eval(Semaphore[IO](1))
-      svc <- Resource.make(
-        IO {
-          val instance = new DecideService(key, jdk, JdkHttp.fromJdkClient(jdk), pullGate, config)
-          if registerGlobal then registry.put(key, instance)
-          instance
-        }
-      )(instance =>
-        IO {
-          if registerGlobal then registry.remove(key, instance)
-          ()
-        }
-      )
-    yield svc
+    yield new DecideService(key, jdk, JdkHttp.fromJdkClient(jdk), pullGate, config)
 
   private[decide] def stripGgufSuffix(name: String): String =
     val t = Option(name).map(_.trim).getOrElse("")

@@ -4,12 +4,19 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, DynamicOverlayRegistry, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.core.graaljs.GraalManager
+import groot.core.kv.KvService
 
-object CommandModule extends GrootModule[CommandService, CommandConfig]("command", CommandConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, CommandConfig]): Resource[IO, CommandService] =
-    CommandService.resource(ctx.kv, ctx.graaljs, ctx.dynamicOverlay, cfg)
+object CommandModule
+    extends GrootModule[(KvService, GraalManager, DynamicOverlayRegistry), CommandService],
+      Configured["command", CommandConfig]:
+  override def service(
+      in: (KvService, GraalManager, DynamicOverlayRegistry)
+  ): ConfigRegistry ?=> Resource[IO, CommandService] =
+    val (kv, graaljs, overlay) = in
+    CommandService.resource(kv, graaljs, overlay, configSignal)
 
   override def routes(service: CommandService): CommandsScope ?=> Unit = commands("command") {
     description("Register, inspect, update, remove or reset dynamic GraalJS-backed OpenAPI commands (mounted live into /openapi.json, CLI, Code Mode and tools.*)")

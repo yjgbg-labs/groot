@@ -8,7 +8,6 @@ import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
 import fs2.compression.{Compression, InflateParams}
-import groot.ServerContext
 import groot.core.http.JdkHttp
 import groot.core.kv.KvService
 import io.circe.{ACursor, Json}
@@ -1111,14 +1110,6 @@ object MgtvService:
       vip: Boolean,
       relativeUrl: Option[String]
   )
-
-  def liveResource(ctx: ServerContext, config: IO[MgtvConfig]): Resource[IO, MgtvService] =
-    resource(
-      kv = ctx.kv,
-      grootHome = ctx.home,
-      config = config,
-      httpClient = Some(ctx.http)
-    )
 
   def resource(
       kv: KvService,

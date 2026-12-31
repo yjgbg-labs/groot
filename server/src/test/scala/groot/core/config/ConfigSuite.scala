@@ -4,11 +4,11 @@ import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
 import framework.http.ServerConfig
 import framework.model.JsonModel
-import framework.rpc.PlainText
+import framework.rpc.{CommandsScope, PlainText}
 import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.*
-import groot.Main
+import groot.{BlockingStreamPool, Configured, DynamicOverlayRegistry, GrootHome, GrootModule, Main, ModuleMacros}
 import groot.fs.{FsConfig, FsLimit, FsModule, FsService, WriteResult}
 import groot.fxtwitter.FxTwitterModule
 import groot.graaljs.GraalJsModule
@@ -86,15 +86,11 @@ class ConfigSuite extends CatsEffectSuite:
           resolvePath = IO.pure(ApplicationConfig.resolveConfigFile(dir)),
           sections = Main.configSections
         )
-        commands <- Resource.eval(cats.effect.Deferred[IO, groot.core.graaljs.GraalCommandSdk])
-        dynamicOverlay <- Resource.eval(groot.DynamicOverlayRegistry.create)
+        given ConfigRegistry = configs
+        dynamicOverlay <- Resource.eval(DynamicOverlayRegistry.create)
         http <- JdkHttp.clientResource()
-        kv <- KvService.resource(dir, config = configs.get(KvModule.config))
-        shell <- groot.core.shell.ShellService.resource(dir.resolve("shell"), config = configs.get(groot.shell.ShellModule.config), kv = Some(kv))
-        graaljs <- groot.core.graaljs.GraalManager.resource(dir.resolve("graaljs"), commands = commands.get, config = configs.signal(GraalJsModule.config))
-        ctx = groot.ServerContext(dir, configs, http, kv, shell, graaljs, dynamicOverlay = dynamicOverlay)
-        registrars <- Main.modules.traverse(_.mount(ctx))
-      yield (configs, commands, dynamicOverlay, registrars)).use { (configs, commands, dynamicOverlay, registrars) =>
+        registrars <- ModuleMacros.assemble((GrootHome(dir), http, BlockingStreamPool.shared, dynamicOverlay))
+      yield (configs, dynamicOverlay, registrars)).use { (configs, dynamicOverlay, registrars) =>
         val app = httpApp {
           openapi {
             endpoint("/openapi.json")
@@ -111,8 +107,7 @@ class ConfigSuite extends CatsEffectSuite:
         val appSignal = dynamicOverlay.bind(app)
         val http = DynamicServer.httpApp(appSignal, configs.signal(ApplicationConfig.ServerSection).map(_.toSettings))
         for
-          sdk <- dynamicOverlay.sdk(configs.get(ApplicationConfig.ServerSection).map(_.toSettings))
-          _ <- commands.complete(sdk)
+          _ <- dynamicOverlay.sdk(configs.get(ApplicationConfig.ServerSection).map(_.toSettings))
           req = Request[IO](Method.GET, Uri.unsafeFromString("/openapi.json"))
           specText <- http.run(req).flatMap(_.bodyText.compile.string)
           parsed = new io.swagger.v3.parser.OpenAPIV3Parser().readContents(specText, null, null)
@@ -456,3 +451,110 @@ class ConfigSuite extends CatsEffectSuite:
       }
     }
   }
+
+  final case class DagAlphaCfg(@nonBlank prefix: String = "alpha") derives JsonModel, Validator
+  final case class DagSeed(log: Ref[IO, Vector[String]])
+  final case class AlphaOut(value: String)
+  final case class BetaOut(num: Int)
+  final case class GammaExtra(tag: String)
+  final case class DeltaOut(summary: String)
+
+  object DagConsumerMod extends GrootModule[(AlphaOut, BetaOut, GammaExtra), DeltaOut]:
+    override def service(in: (AlphaOut, BetaOut, GammaExtra)): ConfigRegistry ?=> Resource[IO, DeltaOut] =
+      val (a, b, g) = in
+      Resource.pure(DeltaOut(s"${a.value}:${b.num}:${g.tag}"))
+
+    override def routes(svc: DeltaOut): CommandsScope ?=> Unit =
+      command[PlainText]("dagSummary") {
+        handle { IO.pure(PlainText(svc.summary)) }
+      }
+
+  object DagTupleOutMod extends GrootModule[(DagSeed, AlphaOut), (BetaOut, GammaExtra)]:
+    override def service(in: (DagSeed, AlphaOut)): ConfigRegistry ?=> Resource[IO, (BetaOut, GammaExtra)] =
+      val (seed, alpha) = in
+      Resource.make(
+        seed.log.update(_ :+ "acquire:tuple").as((BetaOut(alpha.value.length), GammaExtra("extra")))
+      )(_ => seed.log.update(_ :+ "release:tuple"))
+
+  object DagAlphaMod extends GrootModule[DagSeed, AlphaOut], Configured["dagAlpha", DagAlphaCfg]:
+    override def service(seed: DagSeed): ConfigRegistry ?=> Resource[IO, AlphaOut] =
+      Resource.make(
+        currentConfig.flatMap(cfg => seed.log.update(_ :+ s"acquire:${cfg.prefix}").as(AlphaOut(cfg.prefix)))
+      )(_ => seed.log.update(_ :+ "release:alpha"))
+
+  object DagNoOpUnitMod extends GrootModule[Unit, Unit]:
+    override def service(in: Unit): ConfigRegistry ?=> Resource[IO, Unit] =
+      Resource.unit
+
+  test("GrootModule[In, Out] + Configured[K, C] wires tuple dependencies in topological order, tears down in reverse order, and rejects invalid graphs at compile time") {
+    tempDir.use { dir =>
+      val confPath = dir.resolve("application.conf")
+      for
+        _ <- IO.blocking(Files.writeString(confPath, """dagAlpha { prefix = "configured-ok" }""", UTF_8))
+        eventsRef <- Ref.of[IO, Vector[String]](Vector.empty)
+        _ <- ConfigLoader.sectionsResource(
+          resolvePath = IO.pure(confPath),
+          sections = Vector(DagAlphaMod.config)
+        ).use { registry =>
+          given ConfigRegistry = registry
+          // Deliberately pass modules in reverse dependency order to verify topological sorting
+          ModuleMacros
+            .wire((DagConsumerMod, DagTupleOutMod, DagAlphaMod, DagNoOpUnitMod), DagSeed(eventsRef))
+            .use { registrars =>
+              val app = httpApp {
+                registrars.foreach(_(using summon))
+              }
+              val req = Request[IO](Method.GET, Uri.unsafeFromString("/dagSummary"))
+              for
+                during <- eventsRef.get
+                _ = assertEquals(during, Vector("acquire:configured-ok", "acquire:tuple"))
+                body <- app.httpApp.run(req).flatMap(_.bodyText.compile.string)
+                _ = assertEquals(body, "configured-ok:13:extra")
+              yield ()
+            }
+        }
+        afterRelease <- eventsRef.get
+        _ = assertEquals(
+          afterRelease,
+          Vector("acquire:configured-ok", "acquire:tuple", "release:tuple", "release:alpha")
+        )
+      yield ()
+    }
+  }
+
+  test("ModuleMacros.wire rejects missing providers, duplicate providers, duplicate Configured keys, and dependency cycles at compile time") {
+    val missingErr = compileErrors("""
+      object MissingMod extends GrootModule[AlphaOut, BetaOut]:
+        override def service(in: AlphaOut): ConfigRegistry ?=> Resource[IO, BetaOut] = Resource.pure(BetaOut(1))
+      def runMissing(using ConfigRegistry) = ModuleMacros.wire((MissingMod, DagNoOpUnitMod), ())
+    """)
+    assert(missingErr.contains("Missing dependency"), missingErr)
+
+    val dupProviderErr = compileErrors("""
+      object DupA extends GrootModule[Unit, AlphaOut]:
+        override def service(in: Unit): ConfigRegistry ?=> Resource[IO, AlphaOut] = Resource.pure(AlphaOut("a"))
+      object DupB extends GrootModule[Unit, AlphaOut]:
+        override def service(in: Unit): ConfigRegistry ?=> Resource[IO, AlphaOut] = Resource.pure(AlphaOut("b"))
+      def runDup(using ConfigRegistry) = ModuleMacros.wire((DupA, DupB), ())
+    """)
+    assert(dupProviderErr.contains("Duplicate dependency provider"), dupProviderErr)
+
+    val dupKeyErr = compileErrors("""
+      object KeyA extends GrootModule[Unit, AlphaOut], Configured["sameKey", DagAlphaCfg]:
+        override def service(in: Unit): ConfigRegistry ?=> Resource[IO, AlphaOut] = Resource.pure(AlphaOut("a"))
+      object KeyB extends GrootModule[Unit, BetaOut], Configured["sameKey", DagAlphaCfg]:
+        override def service(in: Unit): ConfigRegistry ?=> Resource[IO, BetaOut] = Resource.pure(BetaOut(2))
+      def runDupKey(using ConfigRegistry) = ModuleMacros.wire((KeyA, KeyB), ())
+    """)
+    assert(dupKeyErr.contains("Duplicate Configured section key"), dupKeyErr)
+
+    val cycleErr = compileErrors("""
+      object Cycle1 extends GrootModule[BetaOut, AlphaOut]:
+        override def service(in: BetaOut): ConfigRegistry ?=> Resource[IO, AlphaOut] = Resource.pure(AlphaOut("c1"))
+      object Cycle2 extends GrootModule[AlphaOut, BetaOut]:
+        override def service(in: AlphaOut): ConfigRegistry ?=> Resource[IO, BetaOut] = Resource.pure(BetaOut(2))
+      def runCycle(using ConfigRegistry) = ModuleMacros.wire((Cycle1, Cycle2), ())
+    """)
+    assert(cycleErr.contains("Circular GrootModule dependency detected"), cycleErr)
+  }
+

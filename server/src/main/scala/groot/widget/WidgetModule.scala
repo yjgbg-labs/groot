@@ -4,12 +4,14 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.core.kv.KvService
 
-object WidgetModule extends GrootModule[WidgetService, WidgetConfig]("widget", WidgetConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, WidgetConfig]): Resource[IO, WidgetService] =
-    WidgetService.resource(ctx.home, config = cfg.get, kv = Some(ctx.kv))
+object WidgetModule extends GrootModule[(GrootHome, KvService), WidgetService], Configured["widget", WidgetConfig]:
+  override def service(in: (GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, WidgetService] =
+    val (home, kv) = in
+    WidgetService.resource(home.path, config = currentConfig, kv = Some(kv))
 
   override def routes(service: WidgetService): CommandsScope ?=> Unit = commands("widget") {
     description("Manage persistent status items and subscribe to complete live snapshots")

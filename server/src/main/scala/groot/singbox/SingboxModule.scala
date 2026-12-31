@@ -4,18 +4,21 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.core.shell.ShellConfig
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.core.kv.KvService
+import groot.core.shell.ShellService
+import java.net.http.HttpClient
 
-object SingboxModule extends GrootModule[SingboxService, SingboxConfig]("singbox", SingboxConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, SingboxConfig]): Resource[IO, SingboxService] =
+object SingboxModule extends GrootModule[(ShellService, KvService, HttpClient), SingboxService], Configured["singbox", SingboxConfig]:
+  override def service(in: (ShellService, KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, SingboxService] =
+    val (shell, kv, http) = in
     SingboxService.resource(
-      shell = ctx.shell,
-      kv = ctx.kv,
-      singboxCfg = cfg.get,
-      shellCfg = ctx.config(ShellConfig.Section),
-      httpClient = Some(ctx.http)
+      shell = shell,
+      kv = kv,
+      singboxCfg = currentConfig,
+      shellCfg = shell.currentConfig,
+      httpClient = Some(http)
     )
 
   override def routes(service: SingboxService): CommandsScope ?=> Unit = commands("singbox") {

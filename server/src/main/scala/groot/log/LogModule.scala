@@ -4,14 +4,14 @@ import cats.effect.{IO, Resource}
 import cats.kernel.Eq
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import framework.runtime.LogLevel
-import framework.runtime.{LogConfig, Logging}
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import framework.runtime.{LogConfig, LogLevel, Logging}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 import io.circe.Json
 
-object LogModule extends GrootModule[LogService, LogConfig]("log", LogConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, LogConfig]): Resource[IO, LogService] =
+object LogModule extends GrootModule[Unit, LogService], Configured["log", LogConfig]:
+  override def service(in: Unit): ConfigRegistry ?=> Resource[IO, LogService] =
+    val cfg = configSignal
     for
       init <- Resource.eval(cfg.get)
       _ <- Resource.eval(Logging.applyLevel(init.level))

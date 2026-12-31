@@ -2,7 +2,6 @@ package groot.core.shell
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.core.config.ConfigSection
 import java.nio.file.{InvalidPathException, Path}
 
 enum ShellKind derives JsonModel:
@@ -58,6 +57,3 @@ final case class ShellConfig(
     @positive maxOutputBytes: Int = 64 * 1024,
     @nonBlank sshExecutable: String = "/usr/bin/ssh"
 ) derives JsonModel, Validator
-
-object ShellConfig:
-  val Section: ConfigSection[ShellConfig] = ConfigSection("shell", ShellConfig())

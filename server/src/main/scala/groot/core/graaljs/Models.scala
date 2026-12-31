@@ -2,7 +2,6 @@ package groot.core.graaljs
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.core.config.ConfigSection
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -22,9 +21,6 @@ final case class GraalJsConfig(
     resources: Map[String, Double] = Map.empty
 ) derives JsonModel, Validator:
   def isolateBytes: Long = engineBytes + maxConcurrent.toLong * taskBytes
-
-object GraalJsConfig:
-  val Section: ConfigSection[GraalJsConfig] = ConfigSection("graaljs", GraalJsConfig())
 
 case class TaskError(code: String, message: String) derives JsonModel
 

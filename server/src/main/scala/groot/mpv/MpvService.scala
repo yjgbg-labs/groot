@@ -582,59 +582,6 @@ final class MpvService private (
     }
 
 object MpvService:
-  private final case class SharedHandle(service: MpvService, close: IO[Unit], refCount: Int)
-  private val sharedLock = new Object()
-  private var sharedByHome = Map.empty[Path, SharedHandle]
-
-  /** Shared ref-counted MpvService per ServerContext.home so `groot.mpv` and `groot.cast` coordinate directly in-process. */
-  private[groot] def sharedResource(
-      grootHome: Path,
-      config: IO[MpvConfig],
-      streams: BlockingStreamPool = BlockingStreamPool.shared
-  ): Resource[IO, MpvService] =
-    val key = grootHome.toAbsolutePath.normalize()
-    Resource.make(
-      IO.defer {
-        sharedLock.synchronized {
-          sharedByHome.get(key) match
-            case Some(existing) =>
-              sharedByHome = sharedByHome.updated(key, existing.copy(refCount = existing.refCount + 1))
-              IO.pure(existing.service)
-            case None =>
-              createRaw(key, config, MpvProcessLauncher.System, streams).flatMap { (svc, closeIO) =>
-                IO {
-                  sharedLock.synchronized {
-                    sharedByHome.get(key) match
-                      case Some(raced) =>
-                        sharedByHome = sharedByHome.updated(key, raced.copy(refCount = raced.refCount + 1))
-                        (raced.service, Some(closeIO))
-                      case None =>
-                        sharedByHome = sharedByHome.updated(key, SharedHandle(svc, closeIO, 1))
-                        (svc, None)
-                  }
-                }.flatMap {
-                  case (winner, Some(discardClose)) => discardClose.attempt.as(winner)
-                  case (winner, None)               => IO.pure(winner)
-                }
-              }
-        }
-      }
-    ) { _ =>
-      IO.defer {
-        val toClose: Option[IO[Unit]] = sharedLock.synchronized {
-          sharedByHome.get(key) match
-            case Some(h) if h.refCount <= 1 =>
-              sharedByHome = sharedByHome - key
-              Some(h.close)
-            case Some(h) =>
-              sharedByHome = sharedByHome.updated(key, h.copy(refCount = h.refCount - 1))
-              None
-            case None => None
-        }
-        toClose.getOrElse(IO.unit)
-      }
-    }
-
   private[groot] def resource(
       grootHome: Path,
       config: IO[MpvConfig],

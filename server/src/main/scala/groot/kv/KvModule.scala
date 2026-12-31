@@ -4,15 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
 import groot.core.kv.*
-import groot.{GrootModule, ServerContext}
 import java.io.IOException
 import java.nio.file.InvalidPathException
 
-object KvModule extends GrootModule[KvService, KvConfig](KvConfig.Section):
-  override def service(ctx: ServerContext, cfg: Signal[IO, KvConfig]): Resource[IO, KvService] =
-    Resource.pure(ctx.kv)
+object KvModule extends GrootModule[GrootHome, KvService], Configured["kv", KvConfig]:
+  override def service(home: GrootHome): ConfigRegistry ?=> Resource[IO, KvService] =
+    KvService.resource(home.path, config = currentConfig)
 
   override def routes(service: KvService): CommandsScope ?=> Unit = commands("kv") {
     exposeOn(graaljs)

@@ -264,28 +264,14 @@ final class GamescopeService private (
         }
 
 object GamescopeService:
-  private val registry = new java.util.concurrent.ConcurrentHashMap[Path, GamescopeService]()
-
-  private[groot] def lookup(home: Path): Option[GamescopeService] =
-    Option(registry.get(home.toAbsolutePath.normalize()))
-
   def resource(
       config: IO[GamescopeConfig],
-      home: Option[Path] = None,
       streams: BlockingStreamPool = BlockingStreamPool.shared
   ): Resource[IO, GamescopeService] =
     for
       entries <- Resource.eval(Ref.of[IO, Map[String, ManagedEntry]](Map.empty))
       gate <- Resource.eval(Semaphore[IO](1))
-      svc <- Resource.make(
-        IO {
-          val s = new GamescopeService(entries, gate, config, streams)
-          home.foreach(h => registry.put(h.toAbsolutePath.normalize(), s))
-          s
-        }
-      )(s =>
-        IO(home.foreach(h => registry.remove(h.toAbsolutePath.normalize(), s))) *> s.closeAll
-      )
+      svc <- Resource.make(IO(new GamescopeService(entries, gate, config, streams)))(_.closeAll)
     yield svc
 
   private[gamescope] def buildCommandArgs(

@@ -4,13 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
 import io.circe.Json
+import java.net.http.HttpClient
 
-object ChromeModule extends GrootModule[ChromeService, ChromeConfig]("chrome", ChromeConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, ChromeConfig]): Resource[IO, ChromeService] =
-    ChromeService.resource(config = cfg.get, grootHome = ctx.home, httpClient = Some(ctx.http))
+object ChromeModule extends GrootModule[(GrootHome, HttpClient), ChromeService], Configured["chrome", ChromeConfig]:
+  override def service(in: (GrootHome, HttpClient)): ConfigRegistry ?=> Resource[IO, ChromeService] =
+    val (home, http) = in
+    ChromeService.resource(config = currentConfig, grootHome = home.path, httpClient = Some(http))
 
   override def routes(service: ChromeService): CommandsScope ?=> Unit = commands("chrome") {
     description("Manage named Linux Chromium instances, tabs and pages through persistent CDP connections")
