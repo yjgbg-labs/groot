@@ -5,14 +5,23 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.graaljs.GraalManager
+import groot.kv.KvService
+import java.net.http.HttpClient
 
-object NotifyModule extends GrootModule[(NotifyService, NotifyTriggerManager), NotifyConfig]("notifications", NotifyConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, NotifyConfig]): Resource[IO, (NotifyService, NotifyTriggerManager)] =
+object NotifyModule
+    extends GrootModule[(GrootHome, KvService, GraalManager, HttpClient), (NotifyService, NotifyTriggerManager)],
+      Configured["notifications", NotifyConfig]:
+  override def service(
+      in: (GrootHome, KvService, GraalManager, HttpClient)
+  ): ConfigRegistry ?=> Resource[IO, (NotifyService, NotifyTriggerManager)] =
+    val (home, kv, graaljs, http) = in
+    val cfg = currentConfig
     for
-      notify <- NotifyService.resource(config = cfg.get, httpClient = Some(ctx.http))
-      triggers <- NotifyTriggerManager.resource(notify, ctx.graaljs, home = ctx.home, config = cfg.get, kv = Some(ctx.kv))
+      notify <- NotifyService.resource(config = cfg, httpClient = Some(http))
+      triggers <- NotifyTriggerManager.resource(notify, graaljs, home = home.path, config = cfg, kv = Some(kv))
     yield (notify, triggers)
 
   override def routes(svc: (NotifyService, NotifyTriggerManager)): CommandsScope ?=> Unit =

@@ -5,9 +5,8 @@ import cats.effect.std.{Dispatcher, Mutex, Supervisor}
 import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.Contracts
-import groot.BlockingStreamPool
-import groot.core.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
-import groot.core.kv.KvService
+import groot.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
+import groot.kv.KvService
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.InputStream
@@ -39,7 +38,6 @@ final class GamepadService private (
     supervisor: Supervisor[IO],
     dispatcher: Dispatcher[IO],
     scheduler: ScheduledExecutorService,
-    streams: BlockingStreamPool,
     opener: EvdevStreamOpener
 ):
   import GamepadService.*
@@ -106,9 +104,12 @@ final class GamepadService private (
       val stream: InputStream,
       val closed: AtomicBoolean = new AtomicBoolean(false)
   ):
+    @volatile var cancelPump: () => Unit = () => ()
+
     def close(): Unit =
       if closed.compareAndSet(false, true) then
         try stream.close() catch case _: Throwable => ()
+        try cancelPump() catch case _: Throwable => ()
 
   private val closed = new AtomicBoolean(false)
   private val scanLock = new Object()
@@ -396,31 +397,34 @@ final class GamepadService private (
   }
 
   private def startDevicePump(dev: OpenDevice, sysUsbRoot: Path): Unit =
-    val _ = streams.submit(s"gamepad-${dev.eventName}") {
-      val buf = new Array[Byte](24 * 16)
-      var pendingBytes = 0
-      try
-        var n = dev.stream.read(buf, pendingBytes, buf.length - pendingBytes)
-        while n >= 0 && !dev.closed.get() && !closed.get() do
-          val total = pendingBytes + n
-          val fullFramesBytes = (total / 24) * 24
-          if fullFramesBytes > 0 then
-            chordEngine.feedEvdevBytes(buf, fullFramesBytes, System.currentTimeMillis(), dev.name, dev.path.toString)
-          val rem = total - fullFramesBytes
-          if rem > 0 then
-            System.arraycopy(buf, fullFramesBytes, buf, 0, rem)
-          pendingBytes = rem
-          n = dev.stream.read(buf, pendingBytes, buf.length - pendingBytes)
-      catch case _: Throwable => ()
-      finally
-        dev.close()
-        val wasRemoved = openDevices.remove(dev.eventName, dev)
-        if wasRemoved && !closed.get() && openDevices.isEmpty then
-          scanLock.synchronized {
-            if openDevices.isEmpty then
-              handleAllDisconnected(dev.name, dev.path.toString, sysUsbRoot)
-          }
-    }
+    val (_, cancel) = dispatcher.unsafeToFutureCancelable(
+      IO.interruptible {
+        val buf = new Array[Byte](24 * 16)
+        var pendingBytes = 0
+        try
+          var n = dev.stream.read(buf, pendingBytes, buf.length - pendingBytes)
+          while n >= 0 && !dev.closed.get() && !closed.get() do
+            val total = pendingBytes + n
+            val fullFramesBytes = (total / 24) * 24
+            if fullFramesBytes > 0 then
+              chordEngine.feedEvdevBytes(buf, fullFramesBytes, System.currentTimeMillis(), dev.name, dev.path.toString)
+            val rem = total - fullFramesBytes
+            if rem > 0 then
+              System.arraycopy(buf, fullFramesBytes, buf, 0, rem)
+            pendingBytes = rem
+            n = dev.stream.read(buf, pendingBytes, buf.length - pendingBytes)
+        catch case _: Throwable => ()
+        finally
+          dev.close()
+          val wasRemoved = openDevices.remove(dev.eventName, dev)
+          if wasRemoved && !closed.get() && openDevices.isEmpty then
+            scanLock.synchronized {
+              if openDevices.isEmpty then
+                handleAllDisconnected(dev.name, dev.path.toString, sysUsbRoot)
+            }
+      }
+    )
+    dev.cancelPump = () => { val _ = cancel() }
 
   private def handleAllDisconnected(lastName: String, lastPath: String, sysUsbRoot: Path): Unit =
     chordEngine.resetInputs()
@@ -643,8 +647,7 @@ object GamepadService:
       kv: KvService,
       graaljs: GraalManager,
       config: IO[GamepadConfig] = IO.pure(GamepadConfig()),
-      opener: EvdevStreamOpener = EvdevStreamOpener.System,
-      streams: BlockingStreamPool = BlockingStreamPool.shared
+      opener: EvdevStreamOpener = EvdevStreamOpener.System
   ): Resource[IO, GamepadService] =
     for
       mutex <- Resource.eval(Mutex[IO])
@@ -660,6 +663,6 @@ object GamepadService:
         )
       )(ex => IO.blocking { ex.shutdownNow(); () })
       svc <- Resource.make(
-        IO(new GamepadService(kv, graaljs, config, mutex, supervisor, dispatcher, scheduler, streams, opener)).flatTap(_.initialize)
+        IO(new GamepadService(kv, graaljs, config, mutex, supervisor, dispatcher, scheduler, opener)).flatTap(_.initialize)
       )(_.shutdownAll)
     yield svc

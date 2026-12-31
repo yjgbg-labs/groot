@@ -5,12 +5,15 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
-object WebhookModule extends GrootModule[WebhookService, WebhookConfig]("webhook", WebhookConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, WebhookConfig]): Resource[IO, WebhookService] =
-    WebhookService.resource(ctx.kv, ctx.graaljs, cfg.get)
+object WebhookModule extends GrootModule[(KvService, GraalManager), WebhookService], Configured["webhook", WebhookConfig]:
+  override def service(in: (KvService, GraalManager)): ConfigRegistry ?=> Resource[IO, WebhookService] =
+    val (kv, graaljs) = in
+    WebhookService.resource(kv, graaljs, currentConfig)
 
   override def routes(service: WebhookService): CommandsScope ?=> Unit = commands("webhook") {
     description("HTTP webhooks with host routing, auth guards, immediate 200 ok reply and cached GraalJS handlers")

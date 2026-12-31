@@ -1,7 +1,7 @@
 package groot.schedule
 
 import cats.effect.{IO, Resource}
-import groot.core.graaljs.JavaScript
+import groot.graaljs.JavaScript
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}

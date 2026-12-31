@@ -5,13 +5,22 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
-import groot.mpv.MpvPlaylistStep
+import groot.{Configured, GrootModule}
+import groot.adb.AdbService
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
+import groot.gamescope.GamescopeService
+import groot.mpv.{MpvPlaylistStep, MpvService}
+import groot.sway.SwayService
 
-object CastModule extends GrootModule[CastService, CastConfig]("cast", CastConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, CastConfig]): Resource[IO, CastService] =
-    CastService.resource(ctx, cfg.get)
+object CastModule
+    extends GrootModule[(KvService, MpvService, SwayService, AdbService, GamescopeService), CastService],
+      Configured["cast", CastConfig]:
+  override def service(
+      in: (KvService, MpvService, SwayService, AdbService, GamescopeService)
+  ): ConfigRegistry ?=> Resource[IO, CastService] =
+    val (kv, mpv, sway, adb, gamescope) = in
+    CastService.resource(kv, mpv, sway, adb, gamescope, currentConfig)
 
   override def routes(service: CastService): CommandsScope ?=> Unit = commands("cast") {
     description("Always-on UPnP/DLNA and Bilibili NirvanaControl (NVA/1.0) mobile casting receiver that drives groot.mpv ('groot-mpv-cast') and auto-stages on Sway")

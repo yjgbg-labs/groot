@@ -5,13 +5,16 @@ import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
 import io.circe.Json
+import java.net.http.HttpClient
 
-object GitHubModule extends GrootModule[GitHubService, GitHubConfig]("github", GitHubConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, GitHubConfig]): Resource[IO, GitHubService] =
-    GitHubService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
+object GitHubModule extends GrootModule[(KvService, HttpClient), GitHubService], Configured["github", GitHubConfig]:
+  override def service(in: (KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, GitHubService] =
+    val (kv, http) = in
+    GitHubService.resource(kv, config = currentConfig, httpClient = Some(http))
 
   private given ParamCodec[SearchKind] = ParamCodec.scalar { value =>
     JsonModel[SearchKind].decoder.decodeJson(Json.fromString(value)).left.map(_.message)

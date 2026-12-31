@@ -3,7 +3,7 @@ package groot.mpv
 import cats.effect.{IO, Resource}
 import framework.rpcDsl.*
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.{BufferedReader, ByteArrayInputStream, InputStream, InputStreamReader}

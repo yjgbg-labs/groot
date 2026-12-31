@@ -4,12 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
+import java.net.http.HttpClient
 
-object MgtvModule extends GrootModule[MgtvService, MgtvConfig]("mgtv", MgtvConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, MgtvConfig]): Resource[IO, MgtvService] =
-    MgtvService.liveResource(ctx, cfg.get)
+object MgtvModule extends GrootModule[(KvService, GrootHome, HttpClient), MgtvService], Configured["mgtv", MgtvConfig]:
+  override def service(in: (KvService, GrootHome, HttpClient)): ConfigRegistry ?=> Resource[IO, MgtvService] =
+    val (kv, home, http) = in
+    MgtvService.resource(kv = kv, grootHome = home.path, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: MgtvService): CommandsScope ?=> Unit = commands("mgtv") {
     description("Search Mango TV (芒果TV) shows/dramas/movies, log in via terminal QR code, inspect full season episodes and cloud watch history, browse channel feeds, and resolve direct HLS m3u8 streams up to 1080P")

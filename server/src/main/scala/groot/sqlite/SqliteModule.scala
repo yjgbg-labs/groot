@@ -4,13 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
 import org.sqlite.SQLiteException
 
-object SqliteModule extends GrootModule[SqliteService, SqliteConfig]("sqlite", SqliteConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, SqliteConfig]): Resource[IO, SqliteService] =
-    SqliteService.resource(ctx.home.resolve("sqlite"), config = cfg.get, kv = Some(ctx.kv))
+object SqliteModule extends GrootModule[(GrootHome, KvService), SqliteService], Configured["sqlite", SqliteConfig]:
+  override def service(in: (GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, SqliteService] =
+    val (home, kv) = in
+    SqliteService.resource(home.resolve("sqlite"), config = currentConfig, kv = Some(kv))
 
   override def routes(service: SqliteService): CommandsScope ?=> Unit = commands("sqlite") {
     description("Manage named SQLite databases and execute SQL on the server")

@@ -4,15 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 import io.circe.Json
 import java.nio.charset.CharacterCodingException
 import java.nio.file.*
 
-object FsModule extends GrootModule[FsService, FsConfig]("fs", FsConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, FsConfig]): Resource[IO, FsService] =
-    Resource.pure(new FsService(cfg.get))
+object FsModule extends GrootModule[Unit, FsService], Configured["fs", FsConfig]:
+  override def service(in: Unit): ConfigRegistry ?=> Resource[IO, FsService] =
+    Resource.pure(new FsService(currentConfig))
 
   override def routes(service: FsService): CommandsScope ?=> Unit = commands("fs") {
     description("Read and manage files on the server using absolute paths")

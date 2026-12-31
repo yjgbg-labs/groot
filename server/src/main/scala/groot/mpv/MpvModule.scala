@@ -5,12 +5,12 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
 
-object MpvModule extends GrootModule[MpvService, MpvConfig]("mpv", MpvConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, MpvConfig]): Resource[IO, MpvService] =
-    MpvService.sharedResource(ctx.home, cfg.get, ctx.streams)
+object MpvModule extends GrootModule[GrootHome, MpvService], Configured["mpv", MpvConfig]:
+  override def service(home: GrootHome): ConfigRegistry ?=> Resource[IO, MpvService] =
+    MpvService.resource(home.path, currentConfig)
 
   override def routes(service: MpvService): CommandsScope ?=> Unit = commands("mpv") {
     description("Play local or streaming audio/video via named Wayland/headless mpv instances (windowClass = groot-mpv-<name>) controlled over Unix JSON IPC")

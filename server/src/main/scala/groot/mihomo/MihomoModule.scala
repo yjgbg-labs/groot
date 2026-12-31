@@ -4,13 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.core.shell.ShellConfig
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.shell.ShellService
+import java.net.http.HttpClient
 
-object MihomoModule extends GrootModule[MihomoService, MihomoConfig]("mihomo", MihomoConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, MihomoConfig]): Resource[IO, MihomoService] =
-    MihomoService.resource(ctx.shell, cfg.get, ctx.config(ShellConfig.Section), httpClient = Some(ctx.http))
+object MihomoModule extends GrootModule[(ShellService, HttpClient), MihomoService], Configured["mihomo", MihomoConfig]:
+  override def service(in: (ShellService, HttpClient)): ConfigRegistry ?=> Resource[IO, MihomoService] =
+    val (shell, http) = in
+    MihomoService.resource(shell, currentConfig, shell.currentConfig, httpClient = Some(http))
 
   override def routes(service: MihomoService): CommandsScope ?=> Unit = commands("mihomo") {
     description("Manage the router Mihomo service, YAML configuration, static DNS hosts and runtime proxies")

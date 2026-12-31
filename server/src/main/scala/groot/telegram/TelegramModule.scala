@@ -4,13 +4,16 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
 import io.circe.Json
+import java.net.http.HttpClient
 
-object TelegramModule extends GrootModule[TelegramService, TelegramConfig]("telegram", TelegramConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, TelegramConfig]): Resource[IO, TelegramService] =
-    TelegramService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
+object TelegramModule extends GrootModule[(KvService, HttpClient), TelegramService], Configured["telegram", TelegramConfig]:
+  override def service(in: (KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, TelegramService] =
+    val (kv, http) = in
+    TelegramService.resource(kv, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: TelegramService): CommandsScope ?=> Unit = commands("telegram") {
     description("Send, edit, pin and receive Telegram Bot messages, upload/download media, manage known chats and call Bot API methods")

@@ -294,7 +294,7 @@ object AutobotService:
       isProcessAlive: Long => Boolean = AutobotClient.defaultIsProcessAlive,
       httpClient: Option[HttpClient] = None
   ): Resource[IO, AutobotService] =
-    groot.core.http.JdkHttp
+    groot.http.JdkHttp
       .sharedOrManaged(httpClient, JDuration.ofSeconds(5))
       .map(client => new AutobotService(new AutobotClient(client, isProcessAlive), config))
 

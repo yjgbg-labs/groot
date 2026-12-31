@@ -7,7 +7,7 @@ import framework.model.JsonModel
 import framework.rpcDsl.*
 import framework.validation.Validator
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import io.circe.parser.parse
 import java.net.InetSocketAddress

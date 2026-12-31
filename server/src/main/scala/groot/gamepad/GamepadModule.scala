@@ -5,12 +5,19 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
-object GamepadModule extends GrootModule[GamepadService, GamepadConfig]("gamepad", GamepadConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, GamepadConfig]): Resource[IO, GamepadService] =
-    GamepadService.resource(ctx.kv, ctx.graaljs, cfg.get, streams = ctx.streams)
+object GamepadModule
+    extends GrootModule[(KvService, GraalManager), GamepadService],
+      Configured["gamepad", GamepadConfig]:
+  override def service(
+      in: (KvService, GraalManager)
+  ): ConfigRegistry ?=> Resource[IO, GamepadService] =
+    val (kv, graaljs) = in
+    GamepadService.resource(kv, graaljs, currentConfig)
 
   override def routes(service: GamepadService): CommandsScope ?=> Unit = commands("gamepad") {
     description("Non-grabbing Linux evdev gamepad button-chord and charging-dock triggers with cached GraalJS handlers (zero interference with in-game controller input)")

@@ -4,12 +4,13 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import java.net.http.HttpClient
 
-object AutobotModule extends GrootModule[AutobotService, AutobotConfig]("autobot", AutobotConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, AutobotConfig]): Resource[IO, AutobotService] =
-    AutobotService.resource(config = cfg.get, httpClient = Some(ctx.http))
+object AutobotModule extends GrootModule[HttpClient, AutobotService], Configured["autobot", AutobotConfig]:
+  override def service(http: HttpClient): ConfigRegistry ?=> Resource[IO, AutobotService] =
+    AutobotService.resource(config = currentConfig, httpClient = Some(http))
 
   override def routes(service: AutobotService): CommandsScope ?=> Unit = commands("autobot") {
     description("Create, inspect, message, read transcripts of, archive and delete local Antigravity conversations (autobots) via Connect-RPC")

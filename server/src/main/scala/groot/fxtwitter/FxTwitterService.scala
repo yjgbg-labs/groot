@@ -7,7 +7,7 @@ import io.circe.parser.parse
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets.UTF_8
 import org.http4s.{Header, Headers, Method, Query, Request, Response, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*

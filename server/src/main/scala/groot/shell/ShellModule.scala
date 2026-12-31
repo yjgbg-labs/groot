@@ -5,13 +5,14 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.core.shell.*
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
 
-object ShellModule extends GrootModule[ShellService, ShellConfig](ShellConfig.Section):
-  override def service(ctx: ServerContext, cfg: Signal[IO, ShellConfig]): Resource[IO, ShellService] =
-    Resource.pure(ctx.shell)
+object ShellModule extends GrootModule[(GrootHome, KvService), ShellService], Configured["shell", ShellConfig]:
+  override def service(in: (GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, ShellService] =
+    val (home, kv) = in
+    ShellService.resource(home.resolve("shell"), config = currentConfig, kv = Some(kv))
 
   override def routes(service: ShellService): CommandsScope ?=> Unit = commands("shell") {
     description("Run scripts in named local Bash or SSH Bash, macOS Zsh and Windows PowerShell environments")

@@ -9,7 +9,7 @@ import io.circe.Json
 import java.util.concurrent.atomic.AtomicInteger
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Response, Status, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 

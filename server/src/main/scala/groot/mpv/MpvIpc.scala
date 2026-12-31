@@ -1,7 +1,6 @@
 package groot.mpv
 
 import cats.effect.IO
-import groot.BlockingStreamPool
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.{BufferedReader, InputStreamReader}
@@ -32,8 +31,8 @@ private[mpv] final class MpvIpcClient private (
 
   def isOpen: Boolean = !closed.get() && channel.isOpen
 
-  private def startReaderLoop(streams: BlockingStreamPool): Unit =
-    val _ = streams.submit(s"mpv-ipc-$instanceName") {
+  private def readerLoop: IO[Unit] =
+    IO.interruptible {
       try
         val reader = new BufferedReader(new InputStreamReader(Channels.newInputStream(channel), UTF_8))
         var line = reader.readLine()
@@ -167,7 +166,6 @@ private[mpv] object MpvIpcClient:
       socketPath: Path,
       onExit: IO[Unit],
       timeout: FiniteDuration,
-      streams: BlockingStreamPool,
       onEvent: MpvInstanceEvent => Unit
   ): IO[MpvIpcClient] =
     def tryOpen: IO[SocketChannel] = IO.blocking {
@@ -193,12 +191,11 @@ private[mpv] object MpvIpcClient:
       case Left(_) =>
         IO.raiseError(MpvFailure("mpv_start_failed", s"mpv instance '$instanceName' exited before opening IPC socket"))
       case Right(ch) =>
-        IO.blocking {
-          val client = new MpvIpcClient(instanceName, socketPath, ch, onEvent)
-          client.startReaderLoop(streams)
-          client.observeDefaultProperties()
-          client
-        }
+        for
+          client <- IO(new MpvIpcClient(instanceName, socketPath, ch, onEvent))
+          _ <- client.readerLoop.start
+          _ <- IO.blocking(client.observeDefaultProperties())
+        yield client
     }.adaptError {
       case _: scala.concurrent.TimeoutException =>
         MpvFailure("mpv_timeout", s"Timed out waiting $timeout for mpv IPC socket '$socketPath'")

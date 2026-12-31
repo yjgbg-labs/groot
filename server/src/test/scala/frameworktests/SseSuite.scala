@@ -7,7 +7,7 @@ import fs2.Stream
 import io.circe.Json
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.headers.`Content-Type`
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.{typeCheckErrors, typeChecks}

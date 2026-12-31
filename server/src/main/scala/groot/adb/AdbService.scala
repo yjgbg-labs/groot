@@ -5,7 +5,7 @@ import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
 import fs2.Stream
-import groot.core.kv.KvService
+import groot.kv.KvService
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
@@ -664,28 +664,14 @@ object AdbService:
       Option.when(w > 0 && h > 0)((w, h))
     else None
 
-  private val registry = new java.util.concurrent.ConcurrentHashMap[Path, AdbService]()
-
-  private[groot] def lookup(home: Path): Option[AdbService] =
-    Option(registry.get(home.toAbsolutePath.normalize()))
-
   def resource(
       kv: KvService,
       config: IO[AdbConfig] = IO.pure(AdbConfig()),
-      reaperInterval: FiniteDuration = 5.seconds,
-      home: Option[Path] = None
+      reaperInterval: FiniteDuration = 5.seconds
   ): Resource[IO, AdbService] =
     for
       lock <- Resource.eval(Semaphore[IO](1))
       poolRef <- Resource.eval(Ref.of[IO, Map[String, AdbConnection]](Map.empty))
-      svc <- Resource.make(
-        IO {
-          val s = new AdbService(kv, config, lock, poolRef)
-          home.foreach(h => registry.put(h.toAbsolutePath.normalize(), s))
-          s
-        }
-      )(s =>
-        IO(home.foreach(h => registry.remove(h.toAbsolutePath.normalize(), s))) *> s.shutdownAll
-      )
+      svc <- Resource.make(IO(new AdbService(kv, config, lock, poolRef)))(_.shutdownAll)
       _ <- Stream.awakeEvery[IO](reaperInterval).evalMap(_ => svc.evictIdleConnections.attempt.void).compile.drain.background
     yield svc

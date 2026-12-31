@@ -4,13 +4,16 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
 import io.circe.Json
+import java.net.http.HttpClient
 
-object CloudflareModule extends GrootModule[CloudflareService, CloudflareConfig]("cloudflare", CloudflareConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, CloudflareConfig]): Resource[IO, CloudflareService] =
-    CloudflareService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
+object CloudflareModule extends GrootModule[(KvService, HttpClient), CloudflareService], Configured["cloudflare", CloudflareConfig]:
+  override def service(in: (KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, CloudflareService] =
+    val (kv, http) = in
+    CloudflareService.resource(kv, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: CloudflareService): CommandsScope ?=> Unit = commands("cloudflare") {
     description("Manage Cloudflare accounts, zones, DNS records, Workers, Pages, D1 databases and raw REST/GraphQL APIs")

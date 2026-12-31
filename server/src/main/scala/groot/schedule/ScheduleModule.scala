@@ -4,12 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.graaljs.GraalManager
+import groot.kv.KvService
 
-object ScheduleModule extends GrootModule[Scheduler, Unit]:
-  override def service(ctx: ServerContext, cfg: Signal[IO, Unit]): Resource[IO, Scheduler] =
-    Scheduler.resource(ctx.graaljs, home = ctx.home, kv = Some(ctx.kv))
+object ScheduleModule extends GrootModule[(GraalManager, GrootHome, KvService), Scheduler]:
+  override def service(in: (GraalManager, GrootHome, KvService)): ConfigRegistry ?=> Resource[IO, Scheduler] =
+    val (graaljs, home, kv) = in
+    Scheduler.resource(graaljs, home = home.path, kv = Some(kv))
 
   override def routes(scheduler: Scheduler): CommandsScope ?=> Unit = commands("schedule") {
     description("Event-driven scheduling of isolated GraalJS tasks with persistent retries")

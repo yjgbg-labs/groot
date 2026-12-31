@@ -5,13 +5,14 @@ import framework.http.ErrorBody
 import framework.model.JsonModel
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 import io.circe.Json
+import java.net.http.HttpClient
 
-object FxTwitterModule extends GrootModule[FxTwitterService, FxTwitterConfig]("fxTwitter", FxTwitterConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, FxTwitterConfig]): Resource[IO, FxTwitterService] =
-    FxTwitterService.resource(config = cfg.get, httpClient = Some(ctx.http))
+object FxTwitterModule extends GrootModule[HttpClient, FxTwitterService], Configured["fxTwitter", FxTwitterConfig]:
+  override def service(http: HttpClient): ConfigRegistry ?=> Resource[IO, FxTwitterService] =
+    FxTwitterService.resource(config = currentConfig, httpClient = Some(http))
 
   override def routes(service: FxTwitterService): CommandsScope ?=> Unit = commands("fxTwitter") {
     description("Read public X/Twitter posts, threads, conversations, user profiles, timelines and trends anonymously via FxTwitter API v2")

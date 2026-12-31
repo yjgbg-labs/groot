@@ -4,16 +4,17 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import java.net.http.HttpClient
 
-object DecideModule extends GrootModule[DecideService, DecideConfig]("decide", DecideConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, DecideConfig]): Resource[IO, DecideService] =
+object DecideModule extends GrootModule[(GrootHome, HttpClient), DecideService], Configured["decide", DecideConfig]:
+  override def service(in: (GrootHome, HttpClient)): ConfigRegistry ?=> Resource[IO, DecideService] =
+    val (home, http) = in
     DecideService.resource(
-      grootHome = ctx.home,
-      config = cfg.get,
-      httpClient = Some(ctx.http),
-      registerGlobal = true
+      grootHome = home.path,
+      config = currentConfig,
+      httpClient = Some(http)
     )
 
   override def routes(service: DecideService): CommandsScope ?=> Unit = commands("decide") {

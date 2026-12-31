@@ -4,13 +4,14 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 import io.circe.Json
+import java.net.http.HttpClient
 
-object ResendModule extends GrootModule[ResendService, ResendConfig]("resend", ResendConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, ResendConfig]): Resource[IO, ResendService] =
-    ResendService.resource(ctx.http, cfg.get)
+object ResendModule extends GrootModule[HttpClient, ResendService], Configured["resend", ResendConfig]:
+  override def service(http: HttpClient): ConfigRegistry ?=> Resource[IO, ResendService] =
+    ResendService.resource(http, currentConfig)
 
   override def routes(service: ResendService): CommandsScope ?=> Unit = commands("resend") {
     description("Send emails, inspect delivery status, read inbound received emails/attachments and call raw Resend REST APIs")

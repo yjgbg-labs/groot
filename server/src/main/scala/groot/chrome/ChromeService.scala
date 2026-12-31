@@ -185,7 +185,7 @@ object ChromeService:
     initCfg <- Resource.eval(config)
     resolvedHome = Option(home).getOrElse(ChromeStore.resolveHome(initCfg.home, grootHome))
     store <- ChromeStore.resource(resolvedHome)
-    client <- groot.core.http.JdkHttp.sharedOrManaged(httpClient, java.time.Duration.ofSeconds(10))
+    client <- groot.http.JdkHttp.sharedOrManaged(httpClient, java.time.Duration.ofSeconds(10))
     states <- Resource.eval(store.load)
     initial <- Resource.eval(states.traverse(s => Semaphore[IO](1).map(gate => s.instanceName -> new Entry(s, gate))))
     entries <- Resource.eval(Ref.of[IO, Map[String, Entry]](initial.toMap))

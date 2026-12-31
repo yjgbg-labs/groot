@@ -5,8 +5,8 @@ import cats.effect.std.{Mutex, Supervisor}
 import cats.syntax.all.*
 import com.comcast.ip4s.{Host, Port}
 import framework.model.JsonModel
-import groot.core.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
-import groot.core.kv.KvService
+import groot.graaljs.{GraalManager, InvalidGraalTask, JavaScript, TaskError}
+import groot.kv.KvService
 import io.circe.Json
 import io.circe.parser.parse
 import java.nio.charset.StandardCharsets.UTF_8

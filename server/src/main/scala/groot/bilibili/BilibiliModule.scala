@@ -4,12 +4,14 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import java.net.http.HttpClient
 
-object BilibiliModule extends GrootModule[BilibiliService, BilibiliConfig]("bilibili", BilibiliConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, BilibiliConfig]): Resource[IO, BilibiliService] =
-    BilibiliService.liveResource(ctx, cfg.get)
+object BilibiliModule extends GrootModule[(GrootHome, HttpClient), BilibiliService], Configured["bilibili", BilibiliConfig]:
+  override def service(in: (GrootHome, HttpClient)): ConfigRegistry ?=> Resource[IO, BilibiliService] =
+    val (home, http) = in
+    BilibiliService.resource(grootHome = home.path, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: BilibiliService): CommandsScope ?=> Unit = commands("bilibili") {
     description("Search Bilibili videos/anime/movies, inspect multi-part/anthology metadata and account watch progress, and read watch history and feeds")

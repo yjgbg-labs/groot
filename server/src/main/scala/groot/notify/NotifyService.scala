@@ -67,6 +67,6 @@ object NotifyService:
       httpClient: Option[HttpClient] = None
   ): Resource[IO, NotifyService] =
     for
-      client <- groot.core.http.JdkHttp.sharedOrManaged(httpClient, JDuration.ofSeconds(5))
+      client <- groot.http.JdkHttp.sharedOrManaged(httpClient, JDuration.ofSeconds(5))
       service <- withDeliverer(NotifyDeliverers.default(client, config, isProcessAlive))
     yield service

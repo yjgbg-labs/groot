@@ -4,12 +4,12 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
 
-object GamescopeModule extends GrootModule[GamescopeService, GamescopeConfig]("gamescope", GamescopeConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, GamescopeConfig]): Resource[IO, GamescopeService] =
-    GamescopeService.resource(cfg.get, Some(ctx.home), ctx.streams)
+object GamescopeModule extends GrootModule[Unit, GamescopeService], Configured["gamescope", GamescopeConfig]:
+  override def service(in: Unit): ConfigRegistry ?=> Resource[IO, GamescopeService] =
+    GamescopeService.resource(currentConfig)
 
   override def routes(service: GamescopeService): CommandsScope ?=> Unit = commands("gamescope") {
     description("Run GUI apps and games inside isolated single-window gamescope virtual screens with deterministic groot-gamescope-<name> window classes")

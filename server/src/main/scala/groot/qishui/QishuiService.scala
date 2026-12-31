@@ -8,9 +8,8 @@ import framework.rpc.{PlainText, SSE}
 import framework.validation.Contracts
 import fs2.Stream
 import fs2.compression.{Compression, InflateParams}
-import groot.ServerContext
-import groot.core.http.JdkHttp
-import groot.core.kv.KvService
+import groot.http.JdkHttp
+import groot.kv.KvService
 import io.circe.{ACursor, HCursor, Json}
 import io.circe.parser.parse as parseJson
 import java.net.{URLDecoder, URLEncoder}
@@ -1313,14 +1312,6 @@ object QishuiService:
       spadeKeyHex: Option[String],
       previewOnly: Boolean
   )
-
-  def liveResource(ctx: ServerContext, config: IO[QishuiConfig]): Resource[IO, QishuiService] =
-    resource(
-      kv = ctx.kv,
-      grootHome = ctx.home,
-      config = config,
-      httpClient = Some(ctx.http)
-    )
 
   def resource(
       kv: KvService,

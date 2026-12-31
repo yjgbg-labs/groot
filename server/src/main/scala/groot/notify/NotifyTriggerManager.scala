@@ -4,8 +4,8 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import framework.model.JsonModel
-import groot.core.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
-import groot.core.kv.{KvLimit, KvService}
+import groot.graaljs.{GraalManager, GraalTask, JavaScript, TaskError, Validation => GraalValidation}
+import groot.kv.{KvLimit, KvService}
 import groot.schedule.{JobState, RetryPolicy, ScheduleBackend, ScheduledItem, Scheduler, Validation => ScheduleValidation}
 import io.circe.Json
 import io.circe.parser.parse
@@ -51,7 +51,7 @@ final class NotifyTriggerManager private (
         NotifyTriggerManager.parseNonNegativeDurationMs("delay", delayText)
       }
       _ <- graaljs.validateResources(resMap, Some("Notify trigger")).adaptError {
-        case e: groot.core.graaljs.InvalidGraalTask => NotifyFailure("invalid_notify", e.getMessage)
+        case e: groot.graaljs.InvalidGraalTask => NotifyFailure("invalid_notify", e.getMessage)
       }
       firstRunAt = Option.when(delayMs > 0L)(now.plusMillis(delayMs).toString)
       expiresAt = timeoutText.map(t => now.plusMillis(parsePositiveDurationMs("timeout", t)).toString)

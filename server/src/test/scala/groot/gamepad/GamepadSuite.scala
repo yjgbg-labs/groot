@@ -5,9 +5,9 @@ import cats.effect.std.Queue
 import framework.rpcDsl.*
 import fs2.concurrent.Signal
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
-import groot.core.graaljs.GraalTestSupport.*
-import groot.core.kv.KvService
+import groot.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
+import groot.graaljs.GraalTestSupport.*
+import groot.kv.KvService
 import java.io.{InputStream, PipedInputStream, PipedOutputStream}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8

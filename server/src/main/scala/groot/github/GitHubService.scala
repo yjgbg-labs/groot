@@ -3,7 +3,7 @@ package groot.github
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
-import groot.core.kv.KvService
+import groot.kv.KvService
 import io.circe.{ACursor, HCursor, Json}
 import java.net.URLEncoder
 import java.nio.ByteBuffer
@@ -11,7 +11,7 @@ import java.nio.charset.{CharacterCodingException, CodingErrorAction}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import java.util.Base64
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.Uri
 import scala.concurrent.duration.*
 

@@ -4,12 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
+import java.net.http.HttpClient
 
-object OkxModule extends GrootModule[OkxService, OkxConfig]("okx", OkxConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, OkxConfig]): Resource[IO, OkxService] =
-    OkxService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
+object OkxModule extends GrootModule[(KvService, HttpClient), OkxService], Configured["okx", OkxConfig]:
+  override def service(in: (KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, OkxService] =
+    val (kv, http) = in
+    OkxService.resource(kv, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: OkxService): CommandsScope ?=> Unit = commands("okx") {
     description("Access OKX v5 spot/derivatives market data, public metrics, unified accounts, trading, transfers and live public streams via OAuth Device Flow or V5 API Key profiles")

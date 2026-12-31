@@ -2,7 +2,7 @@ package groot.gamepad
 
 import framework.model.JsonModel
 import framework.validation.*
-import groot.core.graaljs.TaskError
+import groot.graaljs.TaskError
 import java.util.Locale
 
 enum GamepadButton derives JsonModel:

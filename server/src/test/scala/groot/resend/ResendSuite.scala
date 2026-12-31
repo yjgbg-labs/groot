@@ -3,7 +3,7 @@ package groot.resend
 import cats.effect.{IO, Resource}
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import groot.core.config.ConfigLoader
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import io.circe.Json
 import io.circe.parser.parse
 import java.net.InetSocketAddress

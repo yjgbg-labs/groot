@@ -5,13 +5,13 @@ import cats.syntax.all.*
 import framework.http.LogScope
 import framework.rpc.{CommandScope, CommandsScope}
 import framework.rpcDsl.*
-import groot.core.graaljs.GraalCommandSdk
+import groot.graaljs.GraalCommandSdk
 import io.circe.Json
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import munit.CatsEffectSuite
 import org.http4s.{Header, Method, Request, Status, Uri}
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.typelevel.ci.CIString
 import scala.compiletime.testing.typeCheckErrors
 

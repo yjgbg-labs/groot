@@ -4,7 +4,6 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import framework.validation.Contracts
-import groot.BlockingStreamPool
 import groot.sway.{SwayIpc, SwayWindow}
 import java.io.{BufferedReader, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -19,8 +18,7 @@ import scala.util.Using
 final class GamescopeService private (
     entries: Ref[IO, Map[String, GamescopeService.ManagedEntry]],
     gate: Semaphore[IO],
-    config: IO[GamescopeConfig],
-    streams: BlockingStreamPool
+    config: IO[GamescopeConfig]
 ):
   import GamescopeService.*
 
@@ -215,8 +213,9 @@ final class GamescopeService private (
       backend = req.backend,
       maxLogLines = cfg.maxLogLines
     )
-    entry.startLogPump(streams)
     (entry, sockOpt)
+  }.flatTap { (entry, _) =>
+    entry.pumpLogs.start.void
   }
 
   private def waitInitialWindowOrCrash(
@@ -264,28 +263,13 @@ final class GamescopeService private (
         }
 
 object GamescopeService:
-  private val registry = new java.util.concurrent.ConcurrentHashMap[Path, GamescopeService]()
-
-  private[groot] def lookup(home: Path): Option[GamescopeService] =
-    Option(registry.get(home.toAbsolutePath.normalize()))
-
   def resource(
-      config: IO[GamescopeConfig],
-      home: Option[Path] = None,
-      streams: BlockingStreamPool = BlockingStreamPool.shared
+      config: IO[GamescopeConfig]
   ): Resource[IO, GamescopeService] =
     for
       entries <- Resource.eval(Ref.of[IO, Map[String, ManagedEntry]](Map.empty))
       gate <- Resource.eval(Semaphore[IO](1))
-      svc <- Resource.make(
-        IO {
-          val s = new GamescopeService(entries, gate, config, streams)
-          home.foreach(h => registry.put(h.toAbsolutePath.normalize(), s))
-          s
-        }
-      )(s =>
-        IO(home.foreach(h => registry.remove(h.toAbsolutePath.normalize(), s))) *> s.closeAll
-      )
+      svc <- Resource.make(IO(new GamescopeService(entries, gate, config)))(_.closeAll)
     yield svc
 
   private[gamescope] def buildCommandArgs(
@@ -367,7 +351,7 @@ object GamescopeService:
     @volatile var exitCode: Option[Int] = None
 
     private val logs = new ArrayDeque[String](math.min(maxLogLines, 64))
-    @volatile private var logFuture: java.util.concurrent.Future[?] = null
+    private val logDrained = new java.util.concurrent.CountDownLatch(1)
 
     process.onExit().thenAccept { p =>
       if endedAt.isEmpty then endedAt = Some(Instant.now().toString)
@@ -377,8 +361,8 @@ object GamescopeService:
 
     def isAlive: Boolean = process.isAlive
 
-    def startLogPump(streams: BlockingStreamPool): Unit =
-      logFuture = streams.submit(s"gamescope-log-$name") {
+    def pumpLogs: IO[Unit] =
+      IO.interruptible {
         try
           val reader = new BufferedReader(new InputStreamReader(process.getInputStream, UTF_8))
           var line = reader.readLine()
@@ -390,15 +374,14 @@ object GamescopeService:
             }
             line = reader.readLine()
         catch case _: Throwable => ()
+        finally logDrained.countDown()
       }
 
     def awaitLogDrain(maxWaitMs: Long): Unit =
-      val f = logFuture
-      if f != null then
-        try { val _ = f.get(maxWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
-        catch
-          case _: InterruptedException => Thread.currentThread().interrupt()
-          case _: Throwable            => ()
+      try { val _ = logDrained.await(maxWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+      catch
+        case _: InterruptedException => Thread.currentThread().interrupt()
+        case _: Throwable            => ()
 
     private def snapshotLogs(): Vector[String] =
       logs.synchronized(logs.iterator().asScala.toVector)

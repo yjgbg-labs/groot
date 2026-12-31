@@ -462,7 +462,7 @@ CPU 超限、超时、内存超限和脚本异常分别记录明确的错误码�
 工具树由 Scala `ProxyObject` / `ProxyExecutable` 直接注入每个 Context；Promise、JSON 对象和错误
 使用该 Context 的原生构造器创建，不加载额外的 JavaScript SDK 包装代码。
 框架通过只读 `app.endpoints` 列表公开端点声明、`exposedOn` 和各端点绑定的 HTTP 调用入口。
-`groot.core.graaljs.GraalCommandSdk(app)` 自行筛选暴露给 GraalJS 的端点，实现参数映射、同名校验、响应包装及 SDK 大小限制；
+`groot.graaljs.GraalCommandSdk(app)` 自行筛选暴露给 GraalJS 的端点，实现参数映射、同名校验、响应包装及 SDK 大小限制；
 这些 SDK 规则全部位于 `groot/core/graaljs`，框架继续负责 HTTP 校验、中间件和执行。
 工具方法统一使用小驼峰命名，例如 `schedule.list` 映射为 `tools.schedule.list()`，
 `graaljs.result` 映射为 `tools.graaljs.result({id})`。

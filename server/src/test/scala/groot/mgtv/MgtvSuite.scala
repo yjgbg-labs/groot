@@ -6,8 +6,8 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import framework.model.JsonModel
 import framework.rpcDsl.*
 import groot.core.config.ConfigLoader
-import groot.core.graaljs.GraalCommandSdk
-import groot.core.kv.KvService
+import groot.graaljs.GraalCommandSdk
+import groot.kv.KvService
 import io.circe.Json
 import java.net.{InetSocketAddress, URLDecoder}
 import java.nio.charset.StandardCharsets.UTF_8

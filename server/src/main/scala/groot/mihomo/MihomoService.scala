@@ -5,12 +5,12 @@ import cats.effect.std.{Dispatcher, Mutex, Queue}
 import cats.syntax.all.*
 import framework.rpc.{PlainText, SSE}
 import fs2.Stream
-import groot.core.shell.{ShellEnvironment, ShellRequest, ShellResult, ShellService}
+import groot.shell.{ShellEnvironment, ShellRequest, ShellResult, ShellService}
 import java.io.{BufferedReader, InputStreamReader}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import groot.core.http.JdkHttp
+import groot.http.JdkHttp
 import org.http4s.client.Client
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -395,7 +395,7 @@ object MihomoService:
   def resource(
     shell: ShellService,
     mihomoCfg: IO[MihomoConfig] = IO.pure(MihomoConfig()),
-    shellCfg: IO[groot.core.shell.ShellConfig] = IO.pure(groot.core.shell.ShellConfig()),
+    shellCfg: IO[groot.shell.ShellConfig] = IO.pure(groot.shell.ShellConfig()),
     httpClient: Option[java.net.http.HttpClient] = None
   ): Resource[IO, MihomoService] =
     for

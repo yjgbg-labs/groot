@@ -5,12 +5,12 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
 
-object SwayModule extends GrootModule[SwayService, SwayConfig]("sway", SwayConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, SwayConfig]): Resource[IO, SwayService] =
-    SwayService.resource(ctx.home, cfg.get)
+object SwayModule extends GrootModule[GrootHome, SwayService], Configured["sway", SwayConfig]:
+  override def service(home: GrootHome): ConfigRegistry ?=> Resource[IO, SwayService] =
+    SwayService.resource(home.path, currentConfig)
 
   override def routes(service: SwayService): CommandsScope ?=> Unit = commands("sway") {
     description("Direct Sway Wayland/XWayland windows between backstage and stage, arrange fullscreen/split/PiP layouts and capture grim screenshots")

@@ -4,12 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
+import java.net.http.HttpClient
 
-object MijiaModule extends GrootModule[MijiaService, MijiaConfig]("mijia", MijiaConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, MijiaConfig]): Resource[IO, MijiaService] =
-    MijiaService.resource(ctx.kv, config = cfg.get, httpClient = Some(ctx.http))
+object MijiaModule extends GrootModule[(KvService, HttpClient), MijiaService], Configured["mijia", MijiaConfig]:
+  override def service(in: (KvService, HttpClient)): ConfigRegistry ?=> Resource[IO, MijiaService] =
+    val (kv, http) = in
+    MijiaService.resource(kv, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: MijiaService): CommandsScope ?=> Unit = commands("mijia") {
     description("Control Xiaomi Mijia smart home devices via MIoT Spec, read multi-member body composition scales, and query Mi Fitness wearable health metrics")

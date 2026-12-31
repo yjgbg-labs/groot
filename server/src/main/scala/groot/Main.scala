@@ -1,21 +1,16 @@
 package groot
 
-import cats.effect.{Deferred, IO, IOApp, Resource}
-import cats.syntax.all.*
+import cats.effect.{IO, IOApp, Resource}
 import framework.rpcDsl.*
 import framework.runtime.DynamicServer
 import framework.validation.Contracts
-import groot.core.config.{ApplicationConfig, ConfigLoader, ConfigSection}
-import groot.core.graaljs.{GraalCommandSdk, GraalJsConfig, GraalManager}
-import groot.core.http.JdkHttp
-import groot.core.kv.{KvConfig, KvService}
-import groot.core.shell.{ShellConfig, ShellService}
+import groot.core.config.{ApplicationConfig, ConfigLoader, ConfigRegistry, ConfigSection}
 import scala.concurrent.duration.*
 
 object Main extends IOApp.Simple:
   val modules: Vector[GrootModule[?, ?]] = ModuleMacros.discover[GrootModule[?, ?]]
   val configSections: Vector[ConfigSection[?]] =
-    ApplicationConfig.ServerSection +: modules.flatMap(_.configSection)
+    ApplicationConfig.ServerSection +: modules.collect { case c: AnyConfigured => c.config }
 
   def run: IO[Unit] = (for
     home <- Resource.eval(IO(ApplicationConfig.defaultHome))
@@ -24,20 +19,11 @@ object Main extends IOApp.Simple:
       sections = configSections,
       pollInterval = 500.millis
     )
+    given ConfigRegistry = configs
     serverSignal = configs.signal(ApplicationConfig.ServerSection)
     initServerCfg <- Resource.eval(serverSignal.get)
     dynamicOverlay <- Resource.eval(DynamicOverlayRegistry.create)
-    http <- JdkHttp.clientResource()
-    kv <- KvService.resource(home, config = configs.get(KvConfig.Section))
-    shell <- ShellService.resource(home.resolve("shell"), config = configs.get(ShellConfig.Section), kv = Some(kv))
-    graaljs <- GraalManager.resource(
-      home.resolve("graaljs"),
-      commands = dynamicOverlay.sdk(serverSignal.get.map(_.toSettings)),
-      config = configs.signal(GraalJsConfig.Section)
-    )
-    streams <- BlockingStreamPool.resource()
-    ctx = ServerContext(home, configs, http, kv, shell, graaljs, streams, dynamicOverlay)
-    registrars <- modules.traverse(_.mount(ctx))
+    registrars <- ModuleMacros.assemble((GrootHome(home), dynamicOverlay))
   yield (initServerCfg, serverSignal, dynamicOverlay, registrars)).use { (initServerCfg, serverSignal, dynamicOverlay, registrars) =>
     val app = httpApp {
       server {

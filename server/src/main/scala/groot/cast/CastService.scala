@@ -5,12 +5,11 @@ import cats.effect.std.Dispatcher
 import cats.syntax.all.*
 import framework.model.JsonModel
 import framework.validation.Contracts
-import groot.ServerContext
 import groot.adb.{AdbService, ExecRequest, ScreenAction, ScreenRequest}
-import groot.core.kv.KvService
+import groot.kv.KvService
 import groot.gamescope.{GamescopeService, GamescopeSignalAction}
 import groot.mpv.*
-import groot.sway.{PresentMode, SwayModule, SwayService}
+import groot.sway.{PresentMode, SwayService}
 import io.circe.Json
 import io.circe.parser.parse
 import java.io.{ByteArrayOutputStream, InputStream, OutputStream}
@@ -33,35 +32,30 @@ private[cast] trait CastOrchestratorHooks:
   def dismissCastWindow(cfg: CastConfig, windowClass: String): IO[Unit]
 
 private[cast] object CastOrchestratorHooks:
-  def live(ctx: ServerContext, sway: SwayService): CastOrchestratorHooks = new CastOrchestratorHooks:
+  def live(adb: AdbService, gamescope: GamescopeService, sway: SwayService): CastOrchestratorHooks = new CastOrchestratorHooks:
     override def wakeDisplay(cfg: CastConfig): IO[Unit] =
       val target = cfg.adbTarget.trim
       if target.isEmpty then IO.unit
       else
-        AdbService.lookup(ctx.home) match
-          case None => IO.unit
-          case Some(adb) =>
-            adb.screen(ScreenRequest(target, ScreenAction.on)).flatMap { res =>
-              val cmd = cfg.adbHdmiCommand.trim
-              if cmd.nonEmpty && res.previousState == "ON" then
-                adb.exec(ExecRequest(target = target, command = cmd, timeout = Some("4s"))).attempt.void
-              else IO.unit
-            }.attempt.void
+        adb.screen(ScreenRequest(target, ScreenAction.on)).flatMap { res =>
+          val cmd = cfg.adbHdmiCommand.trim
+          if cmd.nonEmpty && res.previousState == "ON" then
+            adb.exec(ExecRequest(target = target, command = cmd, timeout = Some("4s"))).attempt.void
+          else IO.unit
+        }.attempt.void
 
     override def freezeRunningGames(cfg: CastConfig): IO[Unit] =
       if !cfg.autoFreezeGamescope then IO.unit
       else
-        GamescopeService.lookup(ctx.home) match
-          case None => IO.unit
-          case Some(gs) =>
-            gs.list(includeExited = false)
-              .flatMap { list =>
-                list.filter(_.state == "running").traverse_ { inst =>
-                  gs.signal(inst.name, GamescopeSignalAction.freeze).attempt.void
-                }
-              }
-              .attempt
-              .void
+        gamescope
+          .list(includeExited = false)
+          .flatMap { list =>
+            list.filter(_.state == "running").traverse_ { inst =>
+              gamescope.signal(inst.name, GamescopeSignalAction.freeze).attempt.void
+            }
+          }
+          .attempt
+          .void
 
     override def presentCastWindow(cfg: CastConfig, windowClass: String): IO[Unit] =
       if !cfg.autoPresent then IO.unit
@@ -1169,12 +1163,15 @@ final class CastService private (
 object CastService:
   val KvKey = "cast:receiver"
 
-  def resource(ctx: ServerContext, config: IO[CastConfig]): Resource[IO, CastService] =
-    val sway = new SwayService(ctx.home, ctx.config(SwayModule.config))
-    for
-      mpv <- MpvService.sharedResource(ctx.home, ctx.config(MpvModule.config), ctx.streams)
-      svc <- resourceWith(ctx.kv, mpv, CastOrchestratorHooks.live(ctx, sway), config)
-    yield svc
+  def resource(
+      kv: KvService,
+      mpv: MpvService,
+      sway: SwayService,
+      adb: AdbService,
+      gamescope: GamescopeService,
+      config: IO[CastConfig]
+  ): Resource[IO, CastService] =
+    resourceWith(kv, mpv, CastOrchestratorHooks.live(adb, gamescope, sway), config)
 
   private[cast] def resourceWith(
       kv: KvService,

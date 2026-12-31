@@ -5,13 +5,20 @@ import framework.http.ErrorBody
 import framework.rpc.CommandsScope
 import framework.rpcDsl.*
 import framework.validation.Contracts
-import fs2.concurrent.Signal
-import groot.core.graaljs.*
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, DynamicOverlayRegistry, GrootHome, GrootModule}
+import groot.core.config.{ApplicationConfig, ConfigRegistry}
 
-object GraalJsModule extends GrootModule[GraalManager, GraalJsConfig](GraalJsConfig.Section):
-  override def service(ctx: ServerContext, cfg: Signal[IO, GraalJsConfig]): Resource[IO, GraalManager] =
-    Resource.pure(ctx.graaljs)
+object GraalJsModule
+    extends GrootModule[(GrootHome, DynamicOverlayRegistry), GraalManager],
+      Configured["graaljs", GraalJsConfig]:
+  override def service(in: (GrootHome, DynamicOverlayRegistry)): ConfigRegistry ?=> Resource[IO, GraalManager] =
+    val (home, overlay) = in
+    val serverSettings = summon[ConfigRegistry].get(ApplicationConfig.ServerSection).map(_.toSettings)
+    GraalManager.resource(
+      home.resolve("graaljs"),
+      commands = overlay.sdk(serverSettings),
+      config = configSignal
+    )
 
   override def routes(manager: GraalManager): CommandsScope ?=> Unit = commands("graaljs") {
     description("Run isolated JavaScript tasks with CPU, timeout and memory limits")

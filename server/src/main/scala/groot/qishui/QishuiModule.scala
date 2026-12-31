@@ -4,12 +4,15 @@ import cats.effect.{IO, Resource}
 import framework.http.ErrorBody
 import framework.rpc.{CommandsScope, PlainText, SSE}
 import framework.rpcDsl.*
-import fs2.concurrent.Signal
-import groot.{GrootModule, ServerContext}
+import groot.{Configured, GrootHome, GrootModule}
+import groot.core.config.ConfigRegistry
+import groot.kv.KvService
+import java.net.http.HttpClient
 
-object QishuiModule extends GrootModule[QishuiService, QishuiConfig]("qishui", QishuiConfig()):
-  override def service(ctx: ServerContext, cfg: Signal[IO, QishuiConfig]): Resource[IO, QishuiService] =
-    QishuiService.liveResource(ctx, cfg.get)
+object QishuiModule extends GrootModule[(KvService, GrootHome, HttpClient), QishuiService], Configured["qishui", QishuiConfig]:
+  override def service(in: (KvService, GrootHome, HttpClient)): ConfigRegistry ?=> Resource[IO, QishuiService] =
+    val (kv, home, http) = in
+    QishuiService.resource(kv = kv, grootHome = home.path, config = currentConfig, httpClient = Some(http))
 
   override def routes(service: QishuiService): CommandsScope ?=> Unit = commands("qishui") {
     description("Search Qishui Music (汽水音乐) via Car OpenSDK protocol, log in via Douyin QR code, browse recommendations/playlists/recent tracks, and resolve up to 24-bit Lossless FLAC stream URLs and AES-128 CENC decryption keys")

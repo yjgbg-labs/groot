@@ -7,7 +7,6 @@ import fs2.compression.{Compression, InflateParams}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Base64
 import org.http4s.{Header, Headers, Method, Request, Response, Uri}
-import groot.core.http.JdkHttp
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
