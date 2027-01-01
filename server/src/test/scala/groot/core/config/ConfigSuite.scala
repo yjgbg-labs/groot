@@ -56,8 +56,8 @@ class ConfigSuite extends CatsEffectSuite:
     def loop: IO[Unit] = check.flatMap(ok => if ok then IO.unit else IO.sleep(40.millis) *> loop)
     loop.timeout(timeout)
 
-  test("ModuleMacros.discover finds all 35 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
-    assertEquals(Main.modules.size, 35)
+  test("ModuleMacros.discover finds all 36 GrootModule implementations, unique config sections, and mounts full OpenAPI app") {
+    assertEquals(Main.modules.size, 36)
     val keys = Main.configSections.map(_.key)
     assertEquals(keys.distinct.size, keys.size)
     assert(keys.contains("server"))
@@ -78,6 +78,7 @@ class ConfigSuite extends CatsEffectSuite:
     assert(keys.contains("cast"))
     assert(keys.contains("gamepad"))
     assert(keys.contains("singbox"))
+    assert(keys.contains("vod"))
 
     tempDir.use { dir =>
       (for
@@ -132,6 +133,10 @@ class ConfigSuite extends CatsEffectSuite:
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mgtv/stream"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/mgtv/play"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/bilibili/play"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/vod/status"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/vod/probe"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/vod/categories"))
+          _ = assert(parsed.getOpenAPI.getPaths.containsKey("/vod/sync"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/command/list"))
           _ = assert(parsed.getOpenAPI.getPaths.containsKey("/http"))
         yield ()
