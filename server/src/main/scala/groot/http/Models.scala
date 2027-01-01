@@ -5,7 +5,6 @@ import framework.validation.*
 
 final case class HttpConfig(
     @duration timeout: String = "30s",
-    @positive maxBytes: Int = 1024 * 1024,
     @min(0) @max(100) maxRedirects: Int = 20,
     @positive maxHeaderBytes: Int = 64 * 1024
 ) derives JsonModel, Validator

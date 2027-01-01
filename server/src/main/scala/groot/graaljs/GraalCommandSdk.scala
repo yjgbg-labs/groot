@@ -95,8 +95,7 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
       base.withEntity(text).putHeaders(Header.Raw(CIString("Content-Type"), media))
     }
     spec.httpApp(request).flatMap { response =>
-      response.body.take(GraalCommandSdk.maxBytes + 1L).compile.to(Array).flatMap { bytes => IO {
-        require(bytes.length <= GraalCommandSdk.maxBytes, "SDK response exceeds 1 MiB")
+      response.body.compile.to(Array).flatMap { bytes => IO {
         val text = new String(bytes, UTF_8)
         val media = response.contentType.map(value => s"${value.mediaType.mainType}/${value.mediaType.subType}").getOrElse("")
         val body = if bytes.isEmpty then Json.Null
@@ -120,7 +119,6 @@ final class GraalCommandSdk private (endpoints: Vector[Endpoint]):
     case _ => false
 
 object GraalCommandSdk:
-  val maxBytes = 1024 * 1024
   val empty: GraalCommandSdk = new GraalCommandSdk(Vector.empty)
 
   private[graaljs] final case class CommandNode(

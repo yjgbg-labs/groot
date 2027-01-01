@@ -177,8 +177,9 @@ class HttpSuite extends CatsEffectSuite:
     }
   }
 
-  test("layered decoding enforces the decoded size limit and leaves unsupported chains intact") {
-    val large = compress(compress(Array.fill[Byte](HttpService.maxBytes + 1)(65), gzip = true), gzip = false)
+  test("layered decoding handles multi-MiB payloads, surfaces corrupt streams, and leaves unsupported chains intact") {
+    val largePayload = Array.fill[Byte](2 * 1024 * 1024)(65)
+    val large = compress(compress(largePayload, gzip = true), gzip = false)
     val opaque = Array[Byte](0, 127, -128, -1)
     Ref.of[IO, Int](0).flatMap { active =>
       val client = Client[IO](request =>
@@ -193,8 +194,8 @@ class HttpSuite extends CatsEffectSuite:
       )
       val commands = sdk(new HttpService(client))
       for
-        result <- call(commands, HttpRequest("http://example.com/large"))
-        _ = assertEquals(result.hcursor.get[Int]("status"), Right(413))
+        decodedLarge <- http(commands, HttpRequest("http://example.com/large"))
+        _ = assertEquals(bytes(decodedLarge).length, largePayload.length)
         broken <- call(commands, HttpRequest("http://example.com/broken"))
         _ = assertEquals(broken.hcursor.get[Int]("status"), Right(400))
         _ <- List("unknown-list", "unknown-fields").traverse_ { path =>
@@ -247,26 +248,56 @@ class HttpSuite extends CatsEffectSuite:
     } }
   }
 
-  test("transport/SDK size limits and deadlines release the streamed response resource") {
-    Ref.of[IO, Int](0).flatMap { active =>
+  test("multi-MiB requests/responses pass through SDK and deadlines abort stalled mid-body chunked streams") {
+    val largeBytes = Array.fill[Byte](1536 * 1024)(65)
+    val resourceTest = Ref.of[IO, Int](0).flatMap { active =>
       val client = Client[IO](request => Resource.make(active.update(_ + 1))(_ => active.update(_ - 1)).as(
         Response[IO](Status.Ok).withBodyStream(request.uri.path.renderString match
-          case "/large" => Stream.chunk(Chunk.array(Array.fill[Byte](HttpService.maxBytes + 1)(65)))
-          case "/encoded" => Stream.chunk(Chunk.array(Array.fill[Byte](HttpService.maxBytes * 3 / 4)(65)))
+          case "/large" => Stream.chunk(Chunk.array(largeBytes))
+          case "/echo-len" => Stream.eval(request.body.compile.count.map(n => Chunk.array(n.toString.getBytes(UTF_8)))).unchunks
           case _ => Stream.eval(IO.never[Byte]))))
       val commands = sdk(new HttpService(client, 150.millis))
       for
-        large <- call(commands, HttpRequest("http://example.com/large"))
-        _ = assertEquals(large.hcursor.get[Int]("status"), Right(413))
-        encoded <- call(commands, HttpRequest("http://example.com/encoded")).attempt
-        _ = assert(encoded.swap.toOption.exists(_.getMessage.contains("1 MiB")))
+        large <- http(commands, HttpRequest("http://example.com/large"))
+        _ = assertEquals(bytes(large).length, largeBytes.length)
+        posted <- http(commands, HttpRequest("http://example.com/echo-len", "POST", body = Some("x" * (1536 * 1024))))
+        _ = assertEquals(text(posted), (1536 * 1024).toString)
         slow <- call(commands, HttpRequest("http://example.com/slow"))
         _ = assertEquals(slow.hcursor.get[Int]("status"), Right(504))
-        input <- call(commands, HttpRequest("http://example.com", "POST", body = Some("x" * (HttpService.maxBytes + 1))))
-        _ = assertEquals(input.hcursor.get[Int]("status"), Right(413))
         count <- active.get
       yield assertEquals(count, 0)
     }
+
+    // Real TCP mid-body chunked stall over JdkHttp.fromJdkClient: sends 200 + partial chunk, then hangs without closing
+    val stalledJdkTest = Resource.make(IO.blocking {
+      val latch = new java.util.concurrent.CountDownLatch(1)
+      val server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+      server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool())
+      server.createContext("/stall", exchange => {
+        exchange.sendResponseHeaders(200, 0L) // chunked transfer
+        val os = exchange.getResponseBody
+        os.write("partial-chunk".getBytes(UTF_8))
+        os.flush()
+        val _ = latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+      })
+      server.start()
+      (server, latch)
+    }) { (server, latch) =>
+      IO.blocking {
+        latch.countDown()
+        server.stop(0)
+      }
+    }.use { (server, _) =>
+      JdkHttp.http4sClientResource().use { jdkClient =>
+        val commands = sdk(new HttpService(jdkClient, 250.millis))
+        val port = server.getAddress.getPort
+        call(commands, HttpRequest(s"http://127.0.0.1:$port/stall")).timeout(3.seconds).map { stalled =>
+          assertEquals(stalled.hcursor.get[Int]("status"), Right(504), stalled.noSpaces)
+        }
+      }
+    }
+
+    resourceTest *> stalledJdkTest
   }
 
   test("the generic GraalJS SDK runs >64 http calls concurrently with other commands and cancels unawaited IO") {

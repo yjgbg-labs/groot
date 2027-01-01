@@ -2,7 +2,6 @@ package groot.graaljs
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher
-import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.LinkedBlockingQueue
 import org.graalvm.polyglot.{Context, Value}
 import org.graalvm.polyglot.proxy.ProxyExecutable
@@ -25,13 +24,8 @@ private[graaljs] final class GraalSdkSession(sdk: GraalCommandSdk, dispatcher: D
     bindings.install()
 
   private def submit(id: String, input: String, resolve: Value, reject: Value): Unit =
-    require(input.getBytes(UTF_8).length <= GraalCommandSdk.maxBytes, "SDK input exceeds 1 MiB")
     val parsed: IO[Option[io.circe.Json]] = if input.isEmpty then IO.pure(None) else IO.fromEither(io.circe.parser.parse(input)).map(Some(_))
-    val action = parsed.flatMap(sdk.call(id, _, context)).map { result =>
-      val json = result.noSpaces
-      require(json.getBytes(UTF_8).length <= GraalCommandSdk.maxBytes, "SDK response exceeds 1 MiB")
-      json
-    }
+    val action = parsed.flatMap(sdk.call(id, _, context)).map(_.noSpaces)
     sequence += 1
     val callId = sequence
     val (result, cancel) = dispatcher.unsafeToFutureCancelable(action)

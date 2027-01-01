@@ -72,18 +72,19 @@ class FsSuite extends CatsEffectSuite:
     }
   }
 
-  test("bounded reads enforce both the file-byte limit and generic SDK serialization limit") {
+  test("bounded reads enforce the file-byte limit while full maxBytes base64 reads succeed through SDK") {
     temporary().use { home =>
       val file = home.resolve("large")
       for
         _ <- IO.blocking(Files.write(file, Array.fill[Byte](FsService.maxBytes)(65)))
         exact <- service.read(file.toString)
         _ = assertEquals(exact.bytes, FsService.maxBytes)
+        base64Exact <- commands.call("fs.read", args("path" -> file.toString, "encoding" -> "base64"))
+        _ = assertEquals(base64Exact.hcursor.get[Int]("status"), Right(200))
         _ <- IO.blocking(Files.write(file, Array.fill[Byte](FsService.maxBytes + 1)(65)))
         _ <- status("read", args("path" -> file.toString), 413, "fs_limit")
-        _ <- IO.blocking(Files.write(file, Array.fill[Byte](FsService.maxBytes * 3 / 4)(65)))
-        sdkLimit <- commands.call("fs.read", args("path" -> file.toString, "encoding" -> "base64")).attempt
-      yield assert(sdkLimit.swap.toOption.exists(_.getMessage.contains("SDK response exceeds 1 MiB")))
+        _ <- status("read", args("path" -> file.toString, "encoding" -> "base64"), 413, "fs_limit")
+      yield ()
     }
   }
 
