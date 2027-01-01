@@ -211,7 +211,7 @@ class ConfigSuite extends CatsEffectSuite:
     assertEquals(notifyCfg.deliveryTimeout, "10s")
     assertEquals(notifyCfg.maxActiveTriggers, 128)
     assertEquals(kvCfg.file, "data/custom-kv.jsonl")
-    assertEquals(snap(SqliteModule.config).maxRows, 10000)
+    assertEquals(snap(SqliteModule.config).busyTimeoutMs, 5000)
     assertEquals(snap(FxTwitterModule.config).baseUrl, "https://api.fxtwitter.com")
     assertEquals(snap(TelegramModule.config).apiBase, "https://api.telegram.org")
   }

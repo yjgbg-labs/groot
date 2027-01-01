@@ -4,8 +4,8 @@ import cats.effect.{IO, Resource}
 import cats.effect.std.Mutex
 import cats.syntax.all.*
 import groot.kv.KvService
-import java.nio.channels.FileChannel
-import java.nio.file.{Files, Path, StandardOpenOption}
+import io.circe.Json
+import java.nio.file.{Files, Path}
 import java.util.UUID
 import scala.util.Using
 
@@ -88,11 +88,18 @@ final class SqliteService private (
     yield ()
   }
 
-  def execute(env: String, sql: String): IO[ExecuteResult] =
+  def execute(env: String, sql: String, params: Vector[Json] = Vector.empty): IO[ExecuteResult] =
     for
       cfg <- config
       environment <- serial(IO(entries.getOrElse(env, throw MissingEnvironment(env))))
-      res <- SqliteExecutor.execute(Path.of(environment.path), sql, cfg)
+      res <- SqliteExecutor.execute(Path.of(environment.path), sql, params, cfg)
+    yield res
+
+  def batch(env: String, sql: String, params: Vector[Vector[Json]]): IO[BatchResult] =
+    for
+      cfg <- config
+      environment <- serial(IO(entries.getOrElse(env, throw MissingEnvironment(env))))
+      res <- SqliteExecutor.batch(Path.of(environment.path), sql, params, cfg)
     yield res
 
 object SqliteService:
