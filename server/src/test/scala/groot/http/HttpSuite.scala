@@ -10,7 +10,6 @@ import io.circe.Json
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
-import java.util.Base64
 import java.util.zip.{DeflaterOutputStream, GZIPOutputStream}
 import munit.CatsEffectSuite
 import org.http4s.{Header, HttpApp, Method, Request, Response, Status, Uri}
@@ -43,9 +42,7 @@ class HttpSuite extends CatsEffectSuite:
     assertEquals(result.hcursor.get[Int]("status"), Right(200), result.noSpaces)
     IO.fromEither(JsonModel[HttpResponse].decoder.decodeJson(result.hcursor.downField("body").focus.get))
   }
-  private def bytes(response: HttpResponse): Array[Byte] = Base64.getDecoder.decode(response.bodyBase64)
-  private def text(response: HttpResponse): String = new String(bytes(response), UTF_8)
-  private def json(response: HttpResponse): Json = io.circe.parser.parse(text(response).stripPrefix("\ufeff")).toOption.get
+  private def json(response: HttpResponse): Json = io.circe.parser.parse(response.body.stripPrefix("\ufeff")).toOption.get
   private def compress(bytes: Array[Byte], gzip: Boolean): Array[Byte] =
     val out = new ByteArrayOutputStream
     val encoder = if gzip then new GZIPOutputStream(out) else new DeflaterOutputStream(out)
@@ -60,12 +57,11 @@ class HttpSuite extends CatsEffectSuite:
   private val echo = HttpApp[IO] { request => request.body.compile.to(Array).map { body =>
     val values = request.headers.headers.groupMap(_.name.toString.toLowerCase(java.util.Locale.ROOT))(_.value)
     val json = Json.obj("method" -> Json.fromString(request.method.name), "text" -> Json.fromString(new String(body, UTF_8)),
-      "bytes" -> Json.fromValues(body.map(b => Json.fromInt(b & 0xff))),
       "headers" -> Json.fromFields(values.map((k, v) => k -> Json.fromString(v.mkString(", ")))))
     Response[IO](Status.Ok).withEntity(json.noSpaces).putHeaders(header("Content-Type", "application/json"), header("X-Reply", "yes"))
   } }
 
-  test("the declared command preserves UTF-8, binary bodies, response metadata and request framing over HTTP") {
+  test("the declared command preserves UTF-8 bodies, response metadata and request framing over HTTP") {
     (serve(echo), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       for
@@ -79,13 +75,13 @@ class HttpSuite extends CatsEffectSuite:
         _ = assertEquals(first.get[String]("method"), Right("POST"))
         _ = assertEquals(first.downField("headers").get[String]("x-test"), Right("value"))
         _ = assertEquals(first.downField("headers").get[String]("content-type"), Right("text/plain;charset=UTF-8"))
-        binary <- http(commands, HttpRequest(url, "PUT", Map("x-duplicate" -> "one", "X-Duplicate" -> "two",
-          "Content-Length" -> "999", "Transfer-Encoding" -> "chunked"), Some("AH+A/w=="), BodyEncoding.base64))
-        data = json(binary).hcursor
-        _ = assertEquals(data.get[List[Int]]("bytes"), Right(List(0, 127, 128, 255)))
+        framed <- http(commands, HttpRequest(url, "PUT", Map("x-duplicate" -> "one", "X-Duplicate" -> "two",
+          "Content-Type" -> "application/json", "Content-Length" -> "999", "Transfer-Encoding" -> "chunked"), Some("{\"ok\":true}")))
+        data = json(framed).hcursor
+        _ = assertEquals(data.get[String]("text"), Right("{\"ok\":true}"))
         _ = assertEquals(data.downField("headers").get[String]("x-duplicate").map(_.split(", ").toSet), Right(Set("one", "two")))
-        _ = assertEquals(data.downField("headers").get[String]("content-length"), Right("4"))
-        _ = assert(!data.downField("headers").downField("content-type").succeeded)
+        _ = assertEquals(data.downField("headers").get[String]("content-length"), Right("11"))
+        _ = assertEquals(data.downField("headers").get[String]("content-type"), Right("application/json"))
         _ = assert(!data.downField("headers").downField("transfer-encoding").succeeded)
         reused <- http(commands, HttpRequest(url, headers = response.headers))
       yield assertEquals(json(reused).hcursor.downField("headers").get[String]("x-reply"), Right("yes"))
@@ -125,34 +121,32 @@ class HttpSuite extends CatsEffectSuite:
     }
   }
 
-  test("HTTP errors and empty responses remain data, gzip/deflate decode, and binary bytes are preserved") {
+  test("HTTP errors and empty responses remain data, and gzip/deflate decode to UTF-8") {
     def compressed(gzip: Boolean): Array[Byte] = compress("\ufeff{\"text\":\"中文\"}".getBytes(UTF_8), gzip)
     val app = HttpApp[IO] { request => IO.pure(request.uri.path.renderString match
       case "/missing" => Response[IO](Status.NotFound).withEntity("missing")
       case "/empty" => Response[IO](Status.NoContent)
-      case "/binary" => Response[IO](Status.Ok).withBodyStream(Stream.chunk(Chunk.array(Array[Byte](0, 127, -128, -1))))
       case path => Response[IO](Status.Ok).withBodyStream(Stream.chunk(Chunk.array(compressed(path == "/gzip"))))
         .putHeaders(header("Content-Encoding", if path == "/gzip" then "gzip" else "deflate"))) }
     (serve(app), HttpService.resource()).tupled.use { (url, service) =>
       val commands = sdk(service)
       for
         missing <- http(commands, HttpRequest(s"$url/missing"))
-        _ = assertEquals((missing.status, missing.ok, text(missing)), (404, false, "missing"))
+        _ = assertEquals((missing.status, missing.ok, missing.body), (404, false, "missing"))
         empty <- http(commands, HttpRequest(s"$url/empty"))
-        _ = assertEquals((empty.status, empty.bodyBase64), (204, ""))
+        _ = assertEquals((empty.status, empty.body), (204, ""))
         _ <- List("gzip", "deflate").traverse_ { encoding => http(commands, HttpRequest(s"$url/$encoding")).map { response =>
           assertEquals(json(response).hcursor.get[String]("text"), Right("中文"))
           assertEquals(response.headers("content-encoding"), encoding)
         } }
-        binary <- http(commands, HttpRequest(s"$url/binary"))
-        _ = assertEquals(bytes(binary).toVector, Vector[Byte](0, 127, -128, -1))
         head <- http(commands, HttpRequest(s"$url/gzip", "HEAD"))
-      yield assertEquals(head.bodyBase64, "")
+      yield assertEquals(head.body, "")
     }
   }
 
   test("content-coding lists and repeated headers decode in reverse order over HTTP") {
-    val plain = "中文🙂 layered response".getBytes(UTF_8)
+    val plainText = "中文🙂 layered response"
+    val plain = plainText.getBytes(UTF_8)
     val gzip = compress(plain, gzip = true)
     val deflate = compress(plain, gzip = false)
     val cases = List(
@@ -171,7 +165,7 @@ class HttpSuite extends CatsEffectSuite:
       val commands = sdk(service)
       cases.indices.toList.traverse_ { index =>
         http(commands, HttpRequest(s"$url/$index")).map { response =>
-          assertEquals(bytes(response).toVector, plain.toVector, s"case $index")
+          assertEquals(response.body, plainText, s"case $index")
         }
       }
     }
@@ -180,7 +174,8 @@ class HttpSuite extends CatsEffectSuite:
   test("layered decoding handles multi-MiB payloads, surfaces corrupt streams, and leaves unsupported chains intact") {
     val largePayload = Array.fill[Byte](2 * 1024 * 1024)(65)
     val large = compress(compress(largePayload, gzip = true), gzip = false)
-    val opaque = Array[Byte](0, 127, -128, -1)
+    val opaqueText = "uncompressed-br-fallback"
+    val opaque = opaqueText.getBytes(UTF_8)
     Ref.of[IO, Int](0).flatMap { active =>
       val client = Client[IO](request =>
         val (body, encodings) = request.uri.path.renderString match
@@ -195,12 +190,12 @@ class HttpSuite extends CatsEffectSuite:
       val commands = sdk(new HttpService(client))
       for
         decodedLarge <- http(commands, HttpRequest("http://example.com/large"))
-        _ = assertEquals(bytes(decodedLarge).length, largePayload.length)
+        _ = assertEquals(decodedLarge.body.length, largePayload.length)
         broken <- call(commands, HttpRequest("http://example.com/broken"))
         _ = assertEquals(broken.hcursor.get[Int]("status"), Right(400))
         _ <- List("unknown-list", "unknown-fields").traverse_ { path =>
           http(commands, HttpRequest(s"http://example.com/$path")).map { response =>
-            assertEquals(bytes(response).toVector, opaque.toVector)
+            assertEquals(response.body, opaqueText)
             assertEquals(response.headers("content-encoding"), "gzip, br")
           }
         }
@@ -225,8 +220,8 @@ class HttpSuite extends CatsEffectSuite:
         _ = assertEquals(response.headers("set-cookie"), cookies.mkString(", "))
         _ = assertEquals(response.headers("x-value"), "one, two")
         _ <- temporary.use { home => GraalManager.resource(home, IO.pure(commands), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager => run(manager, s"""
-          const result = await tools.http({url: "$url", method: "POST", body: "hello"});
-          if (result.body.bodyBase64 !== "aGVsbG8=") throw Error("body-only command input");
+          const result = await tools.http({url: "$url", method: "POST", body: "hello 中文"});
+          if (result.body.body !== "hello 中文") throw Error("body-only command input");
           const expected = ${Json.fromValues(cookies.map(Json.fromString)).noSpaces};
           if (JSON.stringify(result.body.setCookies) !== JSON.stringify(expected)) throw Error("cookie boundaries");
         """) } }
@@ -240,8 +235,7 @@ class HttpSuite extends CatsEffectSuite:
     val invalid = List(HttpRequest("relative"), HttpRequest("file:///tmp/file"), HttpRequest("ftp://example.com"),
       HttpRequest("http://user:pass@example.com"), HttpRequest("http://example.com", body = Some("")),
       HttpRequest("http://example.com", "CONNECT"), HttpRequest("http://example.com", headers = Map("bad name" -> "x")),
-      HttpRequest("http://example.com", headers = Map("x-bad" -> "injected\r\nheader")),
-      HttpRequest("http://example.com", "POST", body = Some("!"), bodyEncoding = BodyEncoding.base64), HttpRequest("http://example.com"))
+      HttpRequest("http://example.com", headers = Map("x-bad" -> "injected\r\nheader")), HttpRequest("http://example.com"))
     invalid.traverse_ { request => call(commands, request).map { result =>
       assertEquals(result.hcursor.get[Int]("status"), Right(400))
       assertEquals(result.hcursor.downField("body").get[String]("name"), Right("TypeError"))
@@ -259,9 +253,9 @@ class HttpSuite extends CatsEffectSuite:
       val commands = sdk(new HttpService(client, 150.millis))
       for
         large <- http(commands, HttpRequest("http://example.com/large"))
-        _ = assertEquals(bytes(large).length, largeBytes.length)
+        _ = assertEquals(large.body.length, largeBytes.length)
         posted <- http(commands, HttpRequest("http://example.com/echo-len", "POST", body = Some("x" * (1536 * 1024))))
-        _ = assertEquals(text(posted), (1536 * 1024).toString)
+        _ = assertEquals(posted.body, (1536 * 1024).toString)
         slow <- call(commands, HttpRequest("http://example.com/slow"))
         _ = assertEquals(slow.hcursor.get[Int]("status"), Right(504))
         count <- active.get
@@ -327,9 +321,9 @@ class HttpSuite extends CatsEffectSuite:
           const promise = tools.http({url:"http://example.com/arrive"});
           if (!(promise instanceof Promise)) throw Error("not a native Promise");
           const results = await Promise.all([promise, tools.arrive()]);
-          if (results[0].body.bodyBase64 !== "aHR0cA==" || results[1].body !== "tool") throw Error("concurrency");
+          if (results[0].body.body !== "http" || results[1].body !== "tool") throw Error("concurrency");
           const fanout = await Promise.all(Array.from({length:80}, () => tools.http({url:"http://example.com/fast"})));
-          if (fanout.length !== 80 || fanout.some(r => r.body.bodyBase64 !== "b2s=")) throw Error("fanout > 64 failed");
+          if (fanout.length !== 80 || fanout.some(r => r.body.body !== "ok")) throw Error("fanout > 64 failed");
           const pending = Array.from({length:80}, (_, i) => i % 2 ? tools.wait() : tools.http({url:"http://example.com/wait"}));
           if (pending.length !== 80) throw Error("pending dispatch");
           await tools.awaitWaiting();
@@ -391,9 +385,9 @@ class HttpSuite extends CatsEffectSuite:
         if (typeof http !== "undefined" || typeof fetch !== "undefined") throw Error("unexpected business global");
         if (typeof tools.fetch !== "undefined") throw Error("unexpected legacy fetch command");
         const result = await tools.http({url:"http://example.com"});
-        if (result.status !== 200 || result.body.status !== 404 || result.body.ok || result.body.bodyBase64 !== "bWlzc2luZw==") throw Error(JSON.stringify(result));
+        if (result.status !== 200 || result.body.status !== 404 || result.body.ok || result.body.body !== "missing") throw Error(JSON.stringify(result));
         for (const request of [{url:"relative"}, {url:"http://example.com", headers:{"bad name":"x"}},
-          {url:"http://example.com", method:"POST", body:"!", bodyEncoding:"base64"}]) {
+          {url:"http://example.com", body:"not-allowed-on-get"}]) {
           try { await tools.http(request); throw Error("missing command validation"); }
           catch(e) { if (e.name !== "ApiError" || e.response.status !== 400) throw e; }
         }

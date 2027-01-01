@@ -13,8 +13,8 @@ object HttpModule extends GrootModule[HttpClient, HttpService], Configured["http
 
   override def routes(service: HttpService): CommandsScope ?=> Unit = command[HttpResponse]("http") {
     exposeOn(graaljs)
-    description("Send an HTTP/HTTPS request with method, headers and optional UTF-8/base64 body; return buffered response bytes as base64")
-    val request = body[HttpRequest]("HTTP request; defaults to GET, string bodies use UTF-8, and bodyEncoding=base64 accepts binary data") { logSkip() }
+    description("Send an HTTP/HTTPS request with method, headers and optional UTF-8 body; return buffered UTF-8 response body")
+    val request = body[HttpRequest]("HTTP request; defaults to GET, string bodies and responses use UTF-8") { logSkip() }
     val invalid = response.json[HttpError](400) { description("Invalid request or failed HTTP connection") }
     val timeout = response.json[HttpError](504) { description("HTTP request exceeded its 30-second deadline") }
     recover {

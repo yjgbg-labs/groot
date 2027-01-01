@@ -202,30 +202,61 @@ class GraalSdkSuite extends CatsEffectSuite:
     }
   }
 
-  test("SQLite environments and SQL are available through the actual GraalJS command SDK") {
+  test("SQLite environments, parameterized execute and transactional batch are available through the GraalJS command SDK") {
     temporary.use { home =>
       groot.sqlite.SqliteService.resource(home.resolve("sqlite")).use { sqlite =>
         val app = httpApp { groot.sqlite.SqliteModule.routes(sqlite) }
         GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
           run(manager, """
             const env = await tools.sqlite.env.add({name: "from-js"});
-            const result = await tools.sqlite.execute({env: "from-js", sql:
-              "CREATE TABLE values_table(id INTEGER PRIMARY KEY, value); INSERT INTO values_table VALUES (1, 'hello'); SELECT value, 9223372036854775807 FROM values_table"
+            await tools.sqlite.execute({
+              env: "from-js",
+              sql: "CREATE TABLE values_table(id INTEGER PRIMARY KEY, value TEXT)"
             });
-            if (result.body.results[1].changes !== 1) throw Error("missing write count");
-            const row = result.body.results[2].rows[0];
-            if (row[0] !== "hello" || row[1] !== "9223372036854775807") throw Error("invalid SQL values");
+            const ins = (await tools.sqlite.execute({
+              env: "from-js",
+              sql: "INSERT INTO values_table VALUES (?, ?)",
+              params: [1, "hello"]
+            })).body;
+            if (ins.changes !== 1) throw Error("missing write count");
+
+            const batched = (await tools.sqlite.batch({
+              env: "from-js",
+              sql: "INSERT INTO values_table VALUES (?, ?)",
+              params: [[2, "world"], [3, "中文🙂"]]
+            })).body;
+            if (batched.changes !== 2) throw Error("missing batch count");
+
+            const queried = (await tools.sqlite.execute({
+              env: "from-js",
+              sql: "SELECT value, 9223372036854775807 AS large FROM values_table WHERE id = ?",
+              params: [1]
+            })).body;
+            const row = queried.rows[0];
+            if (row.value !== "hello" || row.large !== "9223372036854775807") throw Error("invalid SQL values");
+
             try {
-              await tools.sqlite.execute({env: "from-js", sql: "INSERT INTO values_table VALUES (1, 'duplicate')"});
+              await tools.sqlite.batch({
+                env: "from-js",
+                sql: "INSERT INTO values_table VALUES (?, ?)",
+                params: [[4, "rolled-back"], [1, "duplicate"]]
+              });
               throw Error("expected constraint failure");
             } catch (error) {
               if (error.name !== "ApiError" || error.response.status !== 409) throw error;
             }
+
+            const countRes = (await tools.sqlite.execute({
+              env: "from-js",
+              sql: "SELECT COUNT(*) AS cnt FROM values_table"
+            })).body;
+            if (countRes.rows[0].cnt !== 3) throw Error("batch rollback failed");
+
             await tools.sqlite.env.delete({name: "from-js"});
             await tools.sqlite.env.import({name: "imported", path: env.body.path});
             const entries = (await tools.sqlite.env.list()).body;
             if (entries.length !== 1 || entries[0].name !== "imported" || entries[0].managed) throw Error("invalid environments");
-            return row;
+            return [row.value, row.large];
           """).map { res =>
             assertEquals(res.state, "succeeded", res.error.toString)
             assertEquals(res.result, Some(Json.arr(Json.fromString("hello"), Json.fromString("9223372036854775807"))))

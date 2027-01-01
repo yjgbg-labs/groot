@@ -1,23 +1,16 @@
 package groot.sqlite
 
 import cats.effect.{IO, Resource}
-import cats.syntax.all.*
-import framework.model.JsonModel
-import framework.validation.Contracts
 import io.circe.Json
-import java.nio.charset.StandardCharsets.UTF_8
+import java.sql.{DriverManager, PreparedStatement, ResultSet, Types}
 import java.nio.file.Path
-import java.sql.{DriverManager, ResultSet}
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
-import org.sqlite.{ProgressHandler, SQLiteConfig, SQLiteConnection, SQLiteLimits, SQLiteOpenMode}
+import org.sqlite.{ProgressHandler, SQLiteConfig, SQLiteConnection, SQLiteOpenMode}
+import scala.collection.immutable.VectorMap
 import scala.util.Using
 
 private[sqlite] object SqliteExecutor:
-  val maxSqlBytes = 1024 * 1024
-  val maxResultBytes = 512 * 1024
-  val maxRows = 10000
-
   /** URI encoding preserves literal ?, # and Unicode in filenames; missing databases are never created. */
   def open(path: Path, readOnly: Boolean = false, busyTimeoutMs: Int = 5000): SQLiteConnection =
     Class.forName("org.sqlite.JDBC")
@@ -28,21 +21,18 @@ private[sqlite] object SqliteExecutor:
     config.enforceForeignKeys(true)
     DriverManager.getConnection(s"jdbc:sqlite:${path.toUri.toASCIIString}", config.toProperties).asInstanceOf[SQLiteConnection]
 
-  def execute(path: Path, sql: String, cfg: SqliteConfig = SqliteConfig()): IO[ExecuteResult] = IO.defer {
-    if sql.getBytes(UTF_8).length > cfg.maxSqlBytes then throw InvalidSqlite(s"SQL exceeds ${Contracts.formatBytes(cfg.maxSqlBytes.toLong)}")
-    val statements = SqlStatements.split(sql)
+  private def withConnection[A](path: Path, cfg: SqliteConfig)(work: (SQLiteConnection, AtomicBoolean) => A): IO[A] =
     Resource.fromAutoCloseable(IO.blocking(open(path, busyTimeoutMs = cfg.busyTimeoutMs))).use { connection =>
       // A cancelled observer interrupts the native worker and waits for it before closing the connection.
       IO.uncancelable { poll =>
         val cancelled = new AtomicBoolean(false)
         for
           _ <- IO.blocking {
-            connection.setLimit(SQLiteLimits.SQLITE_LIMIT_LENGTH, cfg.maxSqlBytes)
             ProgressHandler.setHandler(connection, 1000, new ProgressHandler {
               protected def progress(): Int = if cancelled.get() then 1 else 0
             })
           }
-          worker <- IO.blocking(run(connection, statements, cancelled, cfg))
+          worker <- IO.blocking(work(connection, cancelled))
             .guarantee(IO.blocking(ProgressHandler.clearHandler(connection))).attempt.start
           result <- poll(worker.joinWithNever).onCancel(
             IO { cancelled.set(true); connection.getDatabase.interrupt() } *> worker.join.void)
@@ -50,45 +40,154 @@ private[sqlite] object SqliteExecutor:
         yield value
       }
     }
+
+  def execute(path: Path, sql: String, params: Vector[Json] = Vector.empty, cfg: SqliteConfig = SqliteConfig()): IO[ExecuteResult] = IO.defer {
+    val statements = SqlStatements.split(sql)
+    if params.nonEmpty && statements.size != 1 then
+      throw InvalidSqlite("Parameterized sqlite.execute accepts exactly one SQL statement; use sqlite.batch for batch writes")
+    withConnection(path, cfg) { (connection, cancelled) =>
+      if params.nonEmpty then runParameterized(connection, statements.head, params, cancelled)
+      else runScript(connection, statements, cancelled)
+    }
   }
 
-  private def run(connection: SQLiteConnection, statements: Vector[String], cancelled: AtomicBoolean, cfg: SqliteConfig): ExecuteResult =
-    var bytes = 32L
-    var count = 0
-    def charge(size: Int): Unit =
-      bytes += size
-      if bytes > cfg.maxResultBytes then throw SqliteResultLimit(s"SQLite result exceeds ${cfg.maxResultBytes / 1024} KiB; select fewer columns or rows")
-    def checkCancelled(): Unit =
-      if cancelled.get() then throw new InterruptedException("SQLite execution cancelled")
-    val results = statements.map { sql =>
-      checkCancelled()
+  def batch(path: Path, sql: String, batchParams: Vector[Vector[Json]], cfg: SqliteConfig = SqliteConfig()): IO[BatchResult] = IO.defer {
+    val statements = SqlStatements.split(sql)
+    if statements.size != 1 then
+      throw InvalidSqlite("sqlite.batch accepts exactly one SQL statement")
+    withConnection(path, cfg) { (connection, cancelled) =>
+      runBatch(connection, statements.head, batchParams, cancelled)
+    }
+  }
+
+  private def checkCancelled(cancelled: AtomicBoolean): Unit =
+    if cancelled.get() then throw new InterruptedException("SQLite execution cancelled")
+
+  private def runScript(connection: SQLiteConnection, statements: Vector[String], cancelled: AtomicBoolean): ExecuteResult =
+    var totalChanges = 0L
+    var lastRows = Vector.empty[Map[String, Json]]
+    statements.foreach { stmtSql =>
+      checkCancelled(cancelled)
       Using.resource(connection.createStatement()) { statement =>
         val before = connection.getDatabase.total_changes()
-        val (columns, rows) = if statement.execute(sql) then
-          Using.resource(statement.getResultSet) { result =>
-            val metadata = result.getMetaData
-            val columns = (1 to metadata.getColumnCount).map(metadata.getColumnLabel).toVector
-            charge(Json.fromValues(columns.map(Json.fromString)).noSpaces.getBytes(UTF_8).length + 96)
-            val rows = Vector.newBuilder[Vector[Json]]
-            while result.next() do
-              checkCancelled()
-              count += 1
-              if count > cfg.maxRows then throw SqliteResultLimit(s"SQLite result exceeds ${cfg.maxRows} rows; use LIMIT")
-              val row = columns.indices.map(index => cell(result, index + 1)).toVector
-              charge(Json.fromValues(row).noSpaces.getBytes(UTF_8).length + 1)
-              rows += row
-            (columns, rows.result())
+        if statement.execute(stmtSql) then
+          Using.resource(statement.getResultSet) { rs =>
+            lastRows = readRows(rs, cancelled)
           }
-        else
-          charge(96)
-          (Vector.empty[String], Vector.empty[Vector[Json]])
-        StatementResult(columns, rows, connection.getDatabase.total_changes() - before)
+        totalChanges += (connection.getDatabase.total_changes() - before)
       }
     }
-    val result = ExecuteResult(results)
-    if JsonModel[ExecuteResult].encoder(result).noSpaces.getBytes(UTF_8).length > cfg.maxResultBytes then
-      throw SqliteResultLimit(s"SQLite result exceeds ${cfg.maxResultBytes / 1024} KiB")
-    result
+    ExecuteResult(lastRows, totalChanges)
+
+  private def runParameterized(
+      connection: SQLiteConnection,
+      sql: String,
+      params: Vector[Json],
+      cancelled: AtomicBoolean
+  ): ExecuteResult =
+    checkCancelled(cancelled)
+    Using.resource(connection.prepareStatement(sql)) { ps =>
+      bindParams(ps, params)
+      val before = connection.getDatabase.total_changes()
+      val rows =
+        if ps.execute() then Using.resource(ps.getResultSet)(rs => readRows(rs, cancelled))
+        else Vector.empty[Map[String, Json]]
+      val changes = connection.getDatabase.total_changes() - before
+      ExecuteResult(rows, changes)
+    }
+
+  private def runBatch(
+      connection: SQLiteConnection,
+      sql: String,
+      batchParams: Vector[Vector[Json]],
+      cancelled: AtomicBoolean
+  ): BatchResult =
+    checkCancelled(cancelled)
+    if batchParams.isEmpty then
+      // Validate statement syntax even on empty batch
+      Using.resource(connection.prepareStatement(sql))(_ => ())
+      BatchResult(0L)
+    else
+      Using.resource(connection.createStatement())(_.execute("BEGIN IMMEDIATE"))
+      var committed = false
+      try
+        val before = connection.getDatabase.total_changes()
+        Using.resource(connection.prepareStatement(sql)) { ps =>
+          val expected = ps.getParameterMetaData.getParameterCount
+          batchParams.foreach { rowParams =>
+            checkCancelled(cancelled)
+            ps.clearParameters()
+            bindParamsWithExpected(ps, rowParams, expected)
+            if ps.execute() then Using.resource(ps.getResultSet)(_ => ())
+          }
+        }
+        val changes = connection.getDatabase.total_changes() - before
+        Using.resource(connection.createStatement())(_.execute("COMMIT"))
+        committed = true
+        BatchResult(changes)
+      finally
+        if !committed then
+          try Using.resource(connection.createStatement())(_.execute("ROLLBACK"))
+          catch case _: Throwable => ()
+
+  private def bindParams(ps: PreparedStatement, params: Vector[Json]): Unit =
+    val expected = ps.getParameterMetaData.getParameterCount
+    bindParamsWithExpected(ps, params, expected)
+
+  private def bindParamsWithExpected(ps: PreparedStatement, params: Vector[Json], expected: Int): Unit =
+    if params.size != expected then
+      throw InvalidSqlite(s"Expected $expected SQL parameters, got ${params.size}")
+    var i = 0
+    while i < expected do
+      val idx = i + 1
+      val value = params(i)
+      if value.isNull then ps.setNull(idx, Types.NULL)
+      else
+        value.asBoolean match
+          case Some(b) => ps.setInt(idx, if b then 1 else 0)
+          case None =>
+            value.asNumber match
+              case Some(num) =>
+                num.toLong match
+                  case Some(l) => ps.setLong(idx, l)
+                  case None =>
+                    if num.toBigDecimal.exists(_.isWhole) then
+                      throw InvalidSqlite(s"SQL integer parameter at index $idx exceeds 64-bit range")
+                    val d = num.toDouble
+                    if !d.isFinite then throw InvalidSqlite(s"Non-finite numeric SQL parameter at index $idx")
+                    ps.setDouble(idx, d)
+              case None =>
+                value.asString match
+                  case Some(s) => ps.setString(idx, s)
+                  case None =>
+                    value.asObject match
+                      case Some(obj) if obj.size == 1 && obj.contains("base64") =>
+                        val b64 = obj("base64").flatMap(_.asString).getOrElse(
+                          throw InvalidSqlite(s"Invalid base64 BLOB object at parameter index $idx")
+                        )
+                        val bytes =
+                          try Base64.getDecoder.decode(b64)
+                          catch case _: IllegalArgumentException =>
+                            throw InvalidSqlite(s"Invalid base64 encoding at parameter index $idx")
+                        ps.setBytes(idx, bytes)
+                      case _ =>
+                        throw InvalidSqlite(s"Unsupported SQL parameter at index $idx: arrays/objects must be serialized as JSON strings")
+      i += 1
+
+  private def readRows(result: ResultSet, cancelled: AtomicBoolean): Vector[Map[String, Json]] =
+    val metadata = result.getMetaData
+    val colCount = metadata.getColumnCount
+    val columns = (1 to colCount).map(metadata.getColumnLabel).toArray
+    val rows = Vector.newBuilder[Map[String, Json]]
+    while result.next() do
+      checkCancelled(cancelled)
+      var builder = VectorMap.empty[String, Json]
+      var c = 0
+      while c < colCount do
+        builder = builder.updated(columns(c), cell(result, c + 1))
+        c += 1
+      rows += builder
+    rows.result()
 
   private def cell(rows: ResultSet, index: Int): Json = rows.getObject(index) match
     case null => Json.Null

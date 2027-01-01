@@ -9,15 +9,11 @@ final case class HttpConfig(
     @positive maxHeaderBytes: Int = 64 * 1024
 ) derives JsonModel, Validator
 
-enum BodyEncoding derives JsonModel:
-  case utf8, base64
-
 case class HttpRequest(
     url: String,
     method: String = "GET",
     headers: Map[String, String] = Map.empty,
-    body: Option[String] = None,
-    bodyEncoding: BodyEncoding = BodyEncoding.utf8
+    body: Option[String] = None
 ) derives JsonModel
 
 case class HttpResponse(
@@ -27,7 +23,7 @@ case class HttpResponse(
     ok: Boolean,
     redirected: Boolean,
     headers: Map[String, String],
-    bodyBase64: String,
+    body: String,
     setCookies: List[String]
 ) derives JsonModel
 

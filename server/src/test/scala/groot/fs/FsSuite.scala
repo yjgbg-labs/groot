@@ -379,8 +379,7 @@ class FsSuite extends CatsEffectSuite:
 
   test("GraalJS uses the ordinary fs SDK for http downloads and a complete file workflow") {
     temporary().use { home =>
-      val client = Client[IO](_ => Resource.pure(Response[IO](Status.Ok)
-        .withBodyStream(fs2.Stream.emits(Array[Byte](0, 127, -128, -1)))))
+      val client = Client[IO](_ => Resource.pure(Response[IO](Status.Ok).withEntity("中文🙂\nhello")))
       val app = httpApp { FsModule.routes(service); HttpModule.routes(new HttpService(client)) }
       GraalManager.resource(home.resolve("tasks"), IO.pure(GraalCommandSdk(app)), fs2.concurrent.Signal.constant(groot.graaljs.GraalJsConfig())).use { manager =>
         val root = Json.fromString(home.resolve("workflow").toString).noSpaces
@@ -389,15 +388,19 @@ class FsSuite extends CatsEffectSuite:
             if (typeof fs !== "undefined" || typeof http !== "undefined") throw Error("unexpected business global");
             const root = $root;
             await tools.fs.mkdir({path: root});
-            const reply = await tools.http({url: "https://example.com/binary"});
-            await tools.fs.write({path: root + "/binary", body: reply.body.bodyBase64, encoding: "base64"});
+            const reply = await tools.http({url: "https://example.com/text"});
+            if (reply.body.body !== "中文🙂\\nhello") throw Error("http utf8 mismatch");
+            await tools.fs.write({path: root + "/text", body: reply.body.body});
+            const readText = await tools.fs.read({path: root + "/text"});
+            if (readText.body.content !== "中文🙂\\nhello") throw Error("text file mismatch");
+            await tools.fs.write({path: root + "/binary", body: "AH+A/w==", encoding: "base64"});
             const data = await tools.fs.read({path: root + "/binary", encoding: "base64"});
             if (data.body.content !== "AH+A/w==" || data.body.bytes !== 4) throw Error("binary mismatch");
             await tools.fs.copy({from: root + "/binary", to: root + "/copied"});
             await tools.fs.move({from: root + "/copied", to: root + "/moved"});
             const stat = await tools.fs.stat({path: root + "/moved"});
             const list = await tools.fs.list({path: root});
-            if (stat.body.kind !== "file" || stat.body.size !== 4 || list.body.length !== 2) throw Error("metadata mismatch");
+            if (stat.body.kind !== "file" || stat.body.size !== 4 || list.body.length !== 3) throw Error("metadata mismatch");
             try { await tools.fs.read({path: root + "/missing"}); throw Error("missing error"); }
             catch (e) { if (e.name !== "ApiError" || e.response.status !== 404 || e.response.body.code !== "not_found") throw e; }
             await tools.fs.remove({path: root, recursive: true});

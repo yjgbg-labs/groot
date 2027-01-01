@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import fs2.{Chunk, Stream}
 import fs2.compression.{Compression, InflateParams}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.Base64
 import org.http4s.{Header, Headers, Method, Request, Response, Uri}
 import org.http4s.client.Client
 import org.typelevel.ci.CIString
@@ -26,10 +25,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
       throw HttpFailure("TypeError", s"http() does not support method ${method.name}")
     if (method == Method.GET || method == Method.HEAD) && input.body.nonEmpty then
       throw HttpFailure("TypeError", "http() request with GET/HEAD method cannot have body")
-    val body = input.body.map { text => input.bodyEncoding match
-      case BodyEncoding.utf8 => text.getBytes(UTF_8)
-      case BodyEncoding.base64 => Base64.getDecoder.decode(text)
-    }
+    val body = input.body.map(_.getBytes(UTF_8))
     if input.headers.size > 1024 then throw HttpFailure("TypeError", "http() accepts at most 1024 headers")
     val fields = input.headers.toVector.map { (rawName, rawValue) =>
       val name = rawName.toLowerCase(java.util.Locale.ROOT)
@@ -39,7 +35,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
         throw HttpFailure("TypeError", "http() has an invalid header name or value")
       name -> value
     }.groupMap(_._1)(_._2).toVector.map((name, values) => name -> values.mkString(", "))
-    val typed = if input.body.nonEmpty && input.bodyEncoding == BodyEncoding.utf8 && !fields.exists(_._1 == "content-type") then
+    val typed = if input.body.nonEmpty && !fields.exists(_._1 == "content-type") then
       fields :+ ("content-type" -> "text/plain;charset=UTF-8") else fields
     // Framing is computed from the buffered body, including when callers reuse response headers.
     val headers = Headers(typed.filterNot { (name, _) =>
@@ -80,7 +76,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
         // Preserve cookie boundaries: Expires and extension attributes can themselves contain commas.
         val setCookies = fields.collect { case field if field.name == CIString("Set-Cookie") => field.value }
         Right(HttpResponse(request.uri.renderString, response.status.code, response.status.reason,
-          response.status.isSuccess, redirects > 0, headers.toMap, Base64.getEncoder.encodeToString(bytes), setCookies))
+          response.status.isSuccess, redirects > 0, headers.toMap, new String(bytes, UTF_8), setCookies))
       }
     }.flatMap {
       case Left(next) => follow(next, redirects + 1, cfg)
