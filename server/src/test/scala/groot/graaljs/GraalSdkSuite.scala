@@ -316,23 +316,30 @@ class GraalSdkSuite extends CatsEffectSuite:
     }
   }
 
-  test("SDK response bounds reject cleanly, >64 concurrent calls succeed, and unawaited IO is cancelled") {
+  test("multi-MiB SDK inputs and responses, >64 concurrent calls, and unawaited IO cancellation succeed") {
     temporary.use { home =>
       for
         active <- Ref.of[IO, Int](0)
+        largeLen = 1200000
         app = httpApp {
-          command[PlainText]("large") { handle { IO.pure(PlainText("x" * (GraalCommandSdk.maxBytes + 1))) } }
+          command[PlainText]("large") {
+            val text = body.text("Large input")
+            handle { IO.pure(PlainText(s"${text.value.length}:${"y" * largeLen}")) }
+          }
           command[Int]("echoIdx") {
             val n = param[Int]("n", "index")
             handle { IO.sleep(10.millis).as(n.value) }
           }
           command[Unit]("wait") { handle { active.update(_ + 1).bracket(_ => IO.never[Unit])(_ => active.update(_ - 1)) } }
         }
-        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), defaultCfg).use { manager =>
+        largeTaskCfg = Signal.constant[IO, GraalJsConfig](GraalJsConfig(taskBytes = 16L * 1024 * 1024))
+        _ <- GraalManager.resource(home.resolve("data"), IO.pure(GraalCommandSdk(app)), largeTaskCfg).use { manager =>
           for
-            bounded <- run(manager, """
-              try { await tools.large(); throw Error("missing response bound"); }
-              catch (e) { if (!e.message.includes("1 MiB")) throw e; }
+            bounded <- run(manager, s"""
+              const echoed = (await tools.large("x".repeat($largeLen))).body;
+              if (!echoed.startsWith("${largeLen}:") || echoed.length !== ${largeLen + largeLen.toString.length + 1}) {
+                throw Error("unexpected large payload length: " + echoed.length);
+              }
               const fanout = await Promise.all(Array.from({length: 100}, (_, i) => tools.echoIdx({n: i})));
               if (fanout.length !== 100 || fanout[99].body !== 99) throw Error("fanout failed");
               const dangling = Array.from({length: 80}, () => tools.wait());

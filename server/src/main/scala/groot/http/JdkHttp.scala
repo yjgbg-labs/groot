@@ -1,9 +1,10 @@
 package groot.http
 
 import cats.effect.{IO, Resource}
+import cats.effect.kernel.Outcome
+import fs2.{Chunk, Stream}
 import groot.GrootModule
 import groot.core.config.ConfigRegistry
-import fs2.io.readInputStream
 import java.io.{ByteArrayOutputStream, InputStream}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
@@ -110,10 +111,28 @@ object JdkHttp extends GrootModule[Unit, HttpClient]:
             .flatMap { (name, vals) =>
               vals.asScala.map(v => Header.Raw(CIString(name), v))
             }
-          val bodyStream = readInputStream(IO.pure(resp.body()), chunkSize = 8192, closeAfterUse = false)
+          val bodyStream = cancellableInputStream(resp.body(), chunkSize = 8192)
           Response[IO](status = status, headers = Headers(rawHeaders), body = bodyStream)
         }
     }
+
+  /** Reads an `InputStream` on a detached blocking fiber so fiber cancellation immediately closes `in` to unblock mid-stream stalled reads. */
+  private def cancellableInputStream(in: InputStream, chunkSize: Int): Stream[IO, Byte] =
+    val closeIn = IO.blocking {
+      try in.close()
+      catch case _: Throwable => ()
+    }
+    Stream.repeatEval {
+      IO.defer {
+        val buf = new Array[Byte](chunkSize)
+        IO.blocking(in.read(buf)).attempt.start.bracketCase { reader =>
+          reader.joinWithNever.flatMap(IO.fromEither)
+        } {
+          case (reader, Outcome.Canceled()) => closeIn *> reader.cancel
+          case _                            => IO.unit
+        }.map(n => if n < 0 then None else Some(Chunk.array(buf, 0, n)))
+      }
+    }.unNoneTerminate.unchunks
 
   def readBounded(in: InputStream, maxBytes: Int, onLimit: => Throwable): Array[Byte] =
     try

@@ -39,9 +39,6 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
         throw HttpFailure("TypeError", "http() has an invalid header name or value")
       name -> value
     }.groupMap(_._1)(_._2).toVector.map((name, values) => name -> values.mkString(", "))
-    val size = input.url.getBytes(UTF_8).length.toLong + input.method.length +
-      fields.map((k, v) => k.length.toLong + v.getBytes(UTF_8).length).sum + body.fold(0)(_.length)
-    if size > cfg.maxBytes then throw HttpFailure("RangeError", s"http() request exceeds ${framework.validation.Contracts.formatBytes(cfg.maxBytes.toLong)}")
     val typed = if input.body.nonEmpty && input.bodyEncoding == BodyEncoding.utf8 && !fields.exists(_._1 == "content-type") then
       fields :+ ("content-type" -> "text/plain;charset=UTF-8") else fields
     // Framing is computed from the buffered body, including when callers reuse response headers.
@@ -76,7 +73,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
         }
         Left(next.withUri(target).withHeaders(Headers(stripped)))
       }
-      else readBody(request, response, cfg.maxBytes).map { bytes =>
+      else readBody(request, response).map { bytes =>
         val fields = response.headers.headers
         val headers = fields.groupMap(_.name.toString.toLowerCase(java.util.Locale.ROOT))(_.value)
           .toVector.sortBy(_._1).map { (name, values) => name -> values.mkString(", ") }
@@ -90,7 +87,7 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
       case Right(result) => IO.pure(result)
     }
 
-  private def readBody(request: Request[IO], response: Response[IO], capBytes: Int): IO[Array[Byte]] =
+  private def readBody(request: Request[IO], response: Response[IO]): IO[Array[Byte]] =
     val empty = request.method == Method.HEAD || Set(204, 205, 304).contains(response.status.code)
     val encodings = response.headers.headers.filter(_.name == CIString("Content-Encoding")).flatMap { field =>
       field.value.split(",").toList.map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty)
@@ -104,14 +101,9 @@ final class HttpService(client: Client[IO], timeout: FiniteDuration = 30.seconds
           case (body, _) => body
         }
       else response.body
-    bytes.take(capBytes.toLong + 1).compile.to(Array).flatMap { body =>
-      if body.length > capBytes then IO.raiseError(HttpFailure("RangeError", s"http() response exceeds ${framework.validation.Contracts.formatBytes(capBytes.toLong)}"))
-      else IO.pure(body)
-    }
+    bytes.compile.to(Array)
 
 object HttpService:
-  val maxBytes = 1024 * 1024
-
   def resource(
       config: IO[HttpConfig] = IO.pure(HttpConfig()),
       httpClient: Option[java.net.http.HttpClient] = None

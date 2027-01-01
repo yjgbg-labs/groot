@@ -174,7 +174,7 @@ class ConfigSuite extends CatsEffectSuite:
         |
         |http {
         |  timeout = 45s
-        |  maxBytes = 2MiB
+        |  maxRedirects = 12
         |}
         |
         |notifications {
@@ -207,7 +207,7 @@ class ConfigSuite extends CatsEffectSuite:
     assertEquals(graalCfg.isolateBytes, (128L + 24L * 8L) * 1024 * 1024)
     assertEquals(graalCfg.resources, Map("adb" -> 2d, "cpu" -> 150.5d))
     assertEquals(httpCfg.timeout, "45s")
-    assertEquals(httpCfg.maxBytes, 2 * 1024 * 1024)
+    assertEquals(httpCfg.maxRedirects, 12)
     assertEquals(notifyCfg.deliveryTimeout, "10s")
     assertEquals(notifyCfg.maxActiveTriggers, 128)
     assertEquals(kvCfg.file, "data/custom-kv.jsonl")
